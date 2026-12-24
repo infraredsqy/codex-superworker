@@ -1,7 +1,80 @@
 # Codex SuperWorker
 
-SuperWorker 的 Codex 本地插件，目前处于规划阶段。复用 DSH 的引擎与技能，参考 Antigravity 的单工具 MCP 接入。
+SuperWorker 的 Codex 本地插件。它把 DSH 的引擎与插件（`vendor/superworker-core/`）、整理好的技能（`skills/`）和一个 Node stdio 单工具 MCP（工具名 `superworker`）打在一起；运行时不依赖 Python、Antigravity、DSH 服务或开发机上的其他工程。
 
-第一阶段在隔离环境验证插件加载、读取流水线图、查询可用模型和安全预演，并单独验证 Codex 桌面能否创建原生会话。
+## 第一阶段能做什么、不能做什么
 
-只有用户能在正确的项目中看到会话并手动停止，才开放实际执行。执行须全程可见，失败后由用户决定是否重试。
+- **只读入口**：帮助、工作区识别（`version` / `doctor`）、基础查询（`plan`、`dag list/info/context/search/open/validate/help`、`cycle list/current/show`、`config list/get/describe`、`session list/show`、`instruction list`、`spark list`）。帮助请求也只对这套只读词/子词开放：帮助请求返回的帮助页顶部先给出第一阶段允许清单与禁用声明，下方随包上游帮助原文仅作只读参照。`cwd` 请传含 `.superworker` 的工作区根目录绝对路径（linked worktree 会解析回主树）。遇到缺失、相对路径、不存在的目录，或当前目录没有 `.superworker` 台账，工具会明确报错，并拒绝改去读用户目录或其他仓库。`--project` 只接受与 `cwd` 相同的路径。
+- **明确拒绝**：`init`、`register`、`migrate`、`hold`、`settle`、`advance`、`dispatch`、`handoff`、`clean-temp`、`hosts`、`merge-ledger`、`roster`、`issue`、`doctor --fix` 以及所有组写入子词（`dag add/update/rm/status/approve/revive/split/...`、`config set/unset`、`cycle create/start/add/pause/...`、`instruction add`、`spark add` 等）。拒绝只看词/子词是否在只读白名单，`help:true`、末尾 `--help`/`-h` 或把 `--help` 写在取值选项之后都不会放行；对未开放词/子词请求帮助同样被拒绝。拒绝发生在本进程调用引擎之前：不写台账、不占位、不开会话、不排队、不向 DSH/Antigravity 或任何后台转发。
+- **留给下游**：模型发现、完整预演（含 `dispatch --dry-run` 等）、真实派发/认领/收尾写入，以及独立的 Codex 桌面可见执行验证。本阶段不要用命令行、直接调引擎或其他宿主绕过限制。
+- 技能里的起跑、接力、派 subagent、执行循环、提交与推送说明已按只读边界脚本化改写：`sw-route`、`sw-conduct` 的 `SKILL.md` 与其他 15 份直接引用的动作/参考文档中，命中动作规则（写入/派发/执行循环/提交推送等命令词与祈使句，规则见差异文档）的行就地标记为上游语义；两份 `SKILL.md` 另有顶部只读边界与锚点补丁，其他 15 份文档还明文规定全文所有上游写入（含报告落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审）及提交/推送指令在本阶段一律不得执行，无论该行是否带标记；不得用原生 subagent、git 提交或推送代跑。上游只读事实保留，`vendor/` 下的完整激活指南逐字节保留。差异清单见 [docs/host-differences.md](docs/host-differences.md)。
+
+## 安装与在 Codex 中显式引用 `sw-route`
+
+要求：Node.js 26+（实测 `v26.15.0`）；支持本地插件的 Codex CLI（实测 `codex-cli 0.180.0-alpha.5.1`）。仓库根（或在源码检出里用 `scripts/pack.mjs --out <目录>` 打出的独立目录）本身既是插件根，也是本地 marketplace 根。
+
+```pwsh
+# 把 <插件目录> 换成本仓库检出根或打包产物目录的绝对路径
+codex plugin marketplace add <插件目录>
+codex plugin add codex-superworker@superworker-local
+codex plugin list --json    # installed=true, enabled=true
+```
+
+安装后 Codex 把插件技能列为带命名空间的名称 `codex-superworker:<技能名>`（例如 `codex-superworker:sw-route`），`skills/list` 返回的 `name` 与模型可见提示词里的技能清单都是这个名称。
+
+**显式引用 sw-route 的可复现方法**：
+
+1. 在 Codex 对话输入框键入 `$` 调出技能选择器（或 `/skills` 列表），选择 `codex-superworker:sw-route`；它会插入带插件前缀的完整名称 `$codex-superworker:sw-route`。请保留这个限定名；上游 DSH 的 `/sw-route` 斜杠写法在 Codex 里不适用。
+2. 后面写只读请求，例如：`$codex-superworker:sw-route 查看当前依赖图，只做查询`。
+3. 本阶段的 `sw-route` 只能读已有图；要求建图、改图、落线或起跑会被只读入口明确拒绝并如实告知未开放，这不是技能未加载。
+
+在源码检出根运行 `node tests/codex-isolated-acceptance.mjs` 会把打包产物装进一次性 `CODEX_HOME`，用真实 Codex 的插件目录、技能清单、`mcpServerStatus/list` 与 `mcpServer/tool/call` 验证 `codex-superworker:sw-route` 已识别且唯一工具 `superworker` 可调用。该验收入口只在源码检出里提供；`scripts/pack.mjs` 打出的发布件目录不含 `tests/`。
+
+## 单一 `superworker` 工具
+
+输入字段：`word`（词）、`args`（余下行，字符串数组）、`help`（`true` 查只读索引/只读词或子词的帮助页；对未开放词/子词的帮助请求也会被拒绝）、`cwd`（工作区根绝对路径；`help` 与 `version` 可省略）。例如 `{ "help": true }`、`{ "word": "dag", "args": ["list"], "cwd": "C:/path/to/project" }`、`{ "word": "config", "args": ["get", "max_agents"], "cwd": "..." }`、`{ "word": "plan", "cwd": "..." }`。帮助结果以「Codex 第一阶段只读帮助」声明开头（列明允许的只读词/子词与一律拒绝的写入/派发动作），随后附上游引擎帮助原文作只读参照；对 `dispatch`、`dag update` 等未开放词/子词即使带 `help:true` 或 `--help`/`-h` 也返回拒绝错误（`isError: true`）且不改动任何文件。错误统一以工具错误文本返回（`isError: true`）。
+
+## 同步、校验、打包
+
+> **以下命令仅在源码检出根执行**：`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`overlays/`、`package.json`。在打包出的独立目录里请只按上面的安装步骤使用 Codex 插件；发布件的加载与调用验证由隔离测试自行打包完成。
+
+只有同步时需要上游 `dsh-superworker` 检出（只读：不构建、不改写上游）。
+
+```pwsh
+# 占位符换成实际绝对路径：上游 dsh-superworker 检出（只读）与隔离的发布目录
+$upstream = 'C:/path/to/dsh-superworker'
+$out = 'C:/path/to/isolated/codex-superworker'
+node scripts/sync.mjs --upstream $upstream --lang zh
+node scripts/sync.mjs --upstream $upstream --lang zh --check   # 缺件/改动/多余文件检查
+node scripts/verify.mjs                                        # 离线核对 sync-manifest.json
+node scripts/pack.mjs --out $out                               # 打独立发布目录
+```
+
+- `--upstream` 可指定任意含 `packages/superworker-core` 的路径（Windows、空格路径与 linked Git worktree 均可）；缺省为仓库同级 `../dsh-superworker`，也可用 `SW_UPSTREAM_DIR`。`--lang zh|en` 默认 `zh`；`--root <dir>` 可把生成物写到别处做对照。
+- 同一上游重复同步的受管文件逐字节一致；`sync-manifest.json` 记录上游版本/commit、每个受管文件的 `origin`、大小、sha256、类型与实际应用的 `adaptations`，以及 overlay 来源哈希。`verify` 缺件/篡改/多余文件会失败并列出路径。
+- 生成物（`vendor/superworker-core/`、`skills/`、`sync-manifest.json`）不要手改；差异只改 `scripts/host-adaptation.mjs` 或 `overlays/<lang>/` 后重跑同步。上游锚点文本变化时同步会报出补丁 id 并拒绝写入。
+
+## 测试
+
+> **以下命令仅在源码检出根执行**：`npm test` 与 `npm run test:codex` 依赖源码检出里的 `package.json`、`tests/` 与 `scripts/`；`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`overlays/`、`package.json`，在发布件目录里不能运行这些测试命令。
+
+```pwsh
+npm test             # 快档：同步/溯源/缺件、MCP 帮助与查询对照 DSH、错误边界、拒绝副作用、宿主差异
+npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调用唯一 superworker 工具
+```
+
+`npm test` 不启动 Codex、不联网、不改用户配置；测试样本都在系统临时目录生成并在结束时清理。上游不在默认同级位置时设 `SW_UPSTREAM_DIR`。`test:codex` 可用 `SW_CODEX_EXE` 指定 Codex 可执行文件、`SW_ISOLATION_ROOT` 指定隔离父目录、`--evidence <file>` 导出完整证据 JSON。验收不依赖本机登录态（插件/技能/MCP 清单与 `mcpServer/tool/call` 均无需登录）；实际模型对话中的技能激活仍属独立桌面/账号验证范围。实测命令、计数与耗时见节点报告。
+
+## 目录
+
+`scripts/pack.mjs` 产物（发布件）包含安装与运行时需要的文件：
+
+- `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
+- `mcp/superworker-mcp.mjs`：Node stdio MCP 服务器（只读白名单与拒绝策略）。
+- `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件、整理后的技能、溯源清单）。
+- `docs/host-differences.md`：与上游同语言技能的逐项差异说明；`README.md`：本说明。
+
+以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
+
+- `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/host-adaptation.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包与宿主适配规则；`overlays/<lang>/` 是整份宿主动作文档来源。
+- `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:codex` 脚本。

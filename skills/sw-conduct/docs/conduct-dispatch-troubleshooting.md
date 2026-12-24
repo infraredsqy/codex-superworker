@@ -1,0 +1,11 @@
+# DSH 派发故障排查（上游只读参考）
+
+> 原文件是 DSH 宿主的派发故障排查手册（`no-session-service`、Sidecar 控制面、外部路由回传等）。Codex 第一阶段不运行 DSH 派发、不启动 Sidecar、不依赖模型兜底或自动恢复；以下只保留为上游只读参考。
+
+## 上游事实（不可在 Codex 第一阶段执行）
+
+- 外部路由没有完成回传与自动恢复：外部会话不上宿主事件总线，宿主不接收外部终止原因，等待与推进只由普通 plan/judge 路径决定（宿主只判定自己打开的会话）。
+- 上游派发被拒（`no-session-service`、`prompt-missing`、`open-failed`）时不写 `started` 认领，面板把错误 `detail` 显示给用户，自动接力记录告警但不抛到事件总线。
+- 若会话已打开但 `started` 认领写入失败，上游会报错并附带会话 ID，避免重复派发；恢复时按 `cycle retry <cycle> <node> --drop` → `hold` → `advance` 或普通 plan 路径处理。
+- 上游外部通道优先走 Sidecar 控制面，不可用时降级到 hub（鉴权失败直接拒绝）；遇 `approval-required` 时按宿主策略告警放行或拒绝。
+- 在 Codex 第一阶段，这些派发通道、Sidecar 与重试路径都不开放：生产入口只读，任何 `dispatch` / `advance` 直接拒绝，不会转发、排队、开聊或占位。

@@ -1,0 +1,5 @@
+# Canonical text form is LF in blobs and in the working tree. sync-manifest.json hashes raw
+# bytes, and the generated skills, vendored engine and scripts are all LF; keeping every text
+# file LF makes verify, npm test and pack reproducible on Windows checkouts where
+# core.autocrlf=true would otherwise convert them to CRLF.
+* text=auto eol=lf

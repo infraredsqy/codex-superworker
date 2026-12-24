@@ -1,0 +1,1360 @@
+{
+  "schemaVersion": 1,
+  "plugin": "codex-superworker",
+  "language": "zh",
+  "upstream": {
+    "package": "superworker-core",
+    "version": "0.0.0",
+    "commit": "09bd2e15aa95503aad53ec19bc2138ce7e24e8d0",
+    "corePath": "packages/superworker-core"
+  },
+  "overlays": {
+    "script": {
+      "path": "scripts/host-adaptation.mjs",
+      "sha256": "ac669d6f8112cc428202d2e0d0e176c4db891b60ebc1a5d093376139850cd666"
+    },
+    "replacements": [
+      {
+        "path": "overlays/zh/sw-conduct/docs/close-and-handoff.md",
+        "target": "skills/sw-conduct/docs/close-and-handoff.md",
+        "sha256": "56f80dc9a0a60841eebb03973d9d27767930209e3428aa2a26b5df7e450b5c12"
+      },
+      {
+        "path": "overlays/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
+        "target": "skills/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
+        "sha256": "260f1e0f4a911eb93099bae91ec875f5b47632d1f599c8d667176c6de7aedf38"
+      },
+      {
+        "path": "overlays/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
+        "target": "skills/sw-conduct/docs/conduct-dsh-dispatch.md",
+        "sha256": "fb9a1f5784282cae6079306192e4c4c25d60819e4a0c915bfa73c0c204f01cb6"
+      },
+      {
+        "path": "overlays/zh/sw-conduct/docs/startup.md",
+        "target": "skills/sw-conduct/docs/startup.md",
+        "sha256": "8753c7750290c26c408ae9c83603dd5ed0943174ea7c92005fdb93e652336612"
+      },
+      {
+        "path": "overlays/zh/sw-route/docs/cross-host.md",
+        "target": "skills/sw-route/docs/cross-host.md",
+        "sha256": "252dc4bc6a7238d1f479b3b2bea4c89d05f43d492b3ff86092c3c28bcfb020f4"
+      },
+      {
+        "path": "overlays/zh/sw-route/docs/cycle-launch.md",
+        "target": "skills/sw-route/docs/cycle-launch.md",
+        "sha256": "a9f1dfa0e8b7f27f12bba90f20ba4a3c874c574201770a15f65999d8ce7259cb"
+      }
+    ]
+  },
+  "skills": [
+    {
+      "method": "sw-conduct",
+      "plugin": "pipeline",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-instruct",
+      "plugin": "instruction",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-issue-discuss",
+      "plugin": "issue",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-issue-repair",
+      "plugin": "issue",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-issue-scan",
+      "plugin": "issue",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-review",
+      "plugin": "review",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-route",
+      "plugin": "pipeline",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-split",
+      "plugin": "file-split",
+      "lang": "zh"
+    },
+    {
+      "method": "sw-test-audit",
+      "plugin": "test-audit",
+      "lang": "zh"
+    }
+  ],
+  "files": [
+    {
+      "path": "skills/shared/subagents.md",
+      "bytes": 2361,
+      "sha256": "e719f67ed3b714f431261524afe9ab41ba03bed124a0db24b56e69070470f0c7",
+      "kind": "shared",
+      "origin": "packages/superworker-core/plugins/pipeline/shared/zh/subagents.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/shared/talking.md",
+      "bytes": 4381,
+      "sha256": "baf15fdd440c131021f645ce135dbdede7e9e32634af1367c1a513bdb23246d6",
+      "kind": "shared",
+      "origin": "packages/superworker-core/plugins/pipeline/shared/zh/talking.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/SKILL.md",
+      "bytes": 22046,
+      "sha256": "8299fb9148370016c4bfc095adedde851a3503a137e0ed623df1a230d320de67",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly",
+        "zh-conduct-redline-no-relay",
+        "zh-conduct-duty-no-relay",
+        "zh-conduct-mode-auto-no-relay",
+        "zh-conduct-close-override",
+        "zh-conduct-row6-not-executed",
+        "zh-conduct-row9-not-executed",
+        "zh-conduct-entry-override",
+        "zh-conduct-init-not-executed",
+        "zh-conduct-readall-override",
+        "zh-conduct-exec-override",
+        "zh-conduct-light-not-executed",
+        "zh-conduct-attach-not-executed",
+        "zh-conduct-report-override",
+        "zh-conduct-row1-not-executed",
+        "zh-conduct-row2-not-written",
+        "zh-conduct-row3-not-executed",
+        "zh-conduct-row4-readonly",
+        "zh-conduct-row5-readonly",
+        "zh-conduct-row7-not-executed",
+        "zh-conduct-row8-not-executed",
+        "zh-conduct-manual-not-executed",
+        "zh-conduct-refs-phase1",
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/anti-patterns.md",
+      "bytes": 4445,
+      "sha256": "ad5212b0c7c16c9dfd598e71689de24740f91f4b110b97754b975bbbf4722df1",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/anti-patterns.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/close-and-handoff.md",
+      "bytes": 2287,
+      "sha256": "56f80dc9a0a60841eebb03973d9d27767930209e3428aa2a26b5df7e450b5c12",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/close-and-handoff.md",
+      "adaptations": [
+        "overlay:overlays/zh/sw-conduct/docs/close-and-handoff.md"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
+      "bytes": 1387,
+      "sha256": "260f1e0f4a911eb93099bae91ec875f5b47632d1f599c8d667176c6de7aedf38",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
+      "adaptations": [
+        "overlay:overlays/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/conduct-dsh-dispatch.md",
+      "bytes": 1563,
+      "sha256": "fb9a1f5784282cae6079306192e4c4c25d60819e4a0c915bfa73c0c204f01cb6",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
+      "adaptations": [
+        "overlay:overlays/zh/sw-conduct/docs/conduct-dsh-dispatch.md"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/conduct-node-tags.md",
+      "bytes": 4704,
+      "sha256": "f8deaeaae2844b18983355d4c1f208c2068f1a6c61af4afde65a60a839c20a39",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-node-tags.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/conduct-state.md",
+      "bytes": 26197,
+      "sha256": "df9192f47d6b1d10309338d5c93427844b9f4120afd3ff4aefdbeeb70d4eac2b",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/git-and-worktree.md",
+      "bytes": 10670,
+      "sha256": "a4ba60b2d7759bfd44b883cdd0c2681b0e34ae4a5080799ef52f302fb4b42d66",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/review-fix.md",
+      "bytes": 6016,
+      "sha256": "0177fef275c724ec8ff63129b4b1fdaba5f2e0e25dede7d334b2f312632f7833",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/review-fix.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/docs/startup.md",
+      "bytes": 1893,
+      "sha256": "8753c7750290c26c408ae9c83603dd5ed0943174ea7c92005fdb93e652336612",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/startup.md",
+      "adaptations": [
+        "overlay:overlays/zh/sw-conduct/docs/startup.md"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/subagent-anti-patterns/execute.md",
+      "bytes": 5304,
+      "sha256": "35e7a1f5330c459ba602cc16f149a9d0d8945ef6d13a014fa8a9283274226f4b",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/execute.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/subagent-anti-patterns/review.md",
+      "bytes": 5088,
+      "sha256": "624b7189e9326e77a62adc5b130de0b55ebdac5488818aab1d7fd5e115615d34",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/review.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/subagent-prompts/execute.md",
+      "bytes": 5597,
+      "sha256": "1ee6027f0c9b6c5ad40f5dc10890e772ba6d99d197400fb2ab15f5950021c059",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/execute.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/subagent-prompts/fix.md",
+      "bytes": 5135,
+      "sha256": "faa6f35d8ba9ea3a7563d829e85309b6d9a7cc82cd9bdc4124384291f8a7e18c",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/fix.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-conduct/subagent-prompts/review.md",
+      "bytes": 6435,
+      "sha256": "3cd8a5eee9fa7e8362165fff3c68126a04bd12878116e52a3f72b0de35ff30cc",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/review.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-instruct/SKILL.md",
+      "bytes": 2512,
+      "sha256": "e92ff2e83ca82a9ce17fe83be140003e38cc9284c64675ad3acf8bf658a9ff75",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/instruction/skills/zh/sw-instruct/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-issue-discuss/SKILL.md",
+      "bytes": 4718,
+      "sha256": "3c2f70f5762966bfba9e69f00560f4663d64936a3994265229c5a9e8cc39bb95",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-issue-discuss/anti-patterns.md",
+      "bytes": 1334,
+      "sha256": "7de44e89137bc6f614ed7f26577fafa832799d1608065301e813d0a0ce9fbf76",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/anti-patterns.md"
+    },
+    {
+      "path": "skills/sw-issue-repair/SKILL.md",
+      "bytes": 6744,
+      "sha256": "69c4fba7a8fd08cd78cbee04671189d04329ada9b86382b18a2cda66a49d955e",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-issue-repair/anti-patterns.md",
+      "bytes": 2576,
+      "sha256": "30eae43e7294e82ba444e362314b8a775f9b3e9476440c5e154129f4ba11b65a",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/anti-patterns.md"
+    },
+    {
+      "path": "skills/sw-issue-repair/pool.md",
+      "bytes": 3547,
+      "sha256": "aec8a9bbd425ce71f0d5dc960f55accac09cf5f475f423d3005220acca6fbf72",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/pool.md"
+    },
+    {
+      "path": "skills/sw-issue-scan/SKILL.md",
+      "bytes": 4545,
+      "sha256": "484875e990f646109786533e3df07b937d0654d87b5d2bc69f56965929e9319b",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-issue-scan/anti-patterns.md",
+      "bytes": 2655,
+      "sha256": "882147d3ca2e1a3592bc495ac756f0e42f968712b9c69ca4394f12434191267d",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/anti-patterns.md"
+    },
+    {
+      "path": "skills/sw-issue-scan/scan.md",
+      "bytes": 3219,
+      "sha256": "5dd2fbb5d133b0e179032387cea3459a7d4450e7358aaaf0127b4dcec0e5934d",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/scan.md"
+    },
+    {
+      "path": "skills/sw-review/SKILL.md",
+      "bytes": 4872,
+      "sha256": "b373c155a4875e0aabf53760a158f23b9ad7a993f1d79089cfc4c51fd27d3391",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/review/skills/zh/sw-review/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-route/SKILL.md",
+      "bytes": 14523,
+      "sha256": "7c1d4719249c1ab5dbf59ef127c2396ee16ca2e76247e14ad4f8b9f30cdadac6",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly",
+        "zh-route-step5-no-launch",
+        "zh-route-boundary-no-launch",
+        "zh-route-flow-phase1",
+        "zh-route-role-phase1",
+        "zh-route-init-not-executed",
+        "zh-route-crosshost-not-executed",
+        "zh-route-config-write-not-executed",
+        "zh-route-color-not-executed",
+        "zh-route-choose-override",
+        "zh-route-landing-override",
+        "zh-route-edit-not-executed",
+        "zh-route-query-phase1",
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-route/anti-patterns.md",
+      "bytes": 7174,
+      "sha256": "1d823c8c5b3395c54eddd3560599bd2f5787504b3cbb1a28ef8dc5f17cfc28b9",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/anti-patterns.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-route/docs/align.md",
+      "bytes": 3081,
+      "sha256": "07c4606724eb21fd8a412233b76aefeb6f1a1620b0e3f9ad86bc63152d9ad8fc",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/align.md",
+      "adaptations": [
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-route/docs/cross-host.md",
+      "bytes": 1147,
+      "sha256": "252dc4bc6a7238d1f479b3b2bea4c89d05f43d492b3ff86092c3c28bcfb020f4",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cross-host.md",
+      "adaptations": [
+        "overlay:overlays/zh/sw-route/docs/cross-host.md"
+      ]
+    },
+    {
+      "path": "skills/sw-route/docs/cycle-launch.md",
+      "bytes": 1591,
+      "sha256": "a9f1dfa0e8b7f27f12bba90f20ba4a3c874c574201770a15f65999d8ce7259cb",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
+      "adaptations": [
+        "overlay:overlays/zh/sw-route/docs/cycle-launch.md"
+      ]
+    },
+    {
+      "path": "skills/sw-route/docs/node-spec.md",
+      "bytes": 9581,
+      "sha256": "213629436339ffa14bd8cb2867a800adeda063fa8807ff4ed69ef0743eb22b97",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/node-spec.md",
+      "adaptations": [
+        "zh-route-nodespec-debt-limit",
+        "zh-route-nodespec-landing-limit",
+        "qualify:phase1-action-lines"
+      ]
+    },
+    {
+      "path": "skills/sw-route/shared/superworker/philosophy.md",
+      "bytes": 3876,
+      "sha256": "9fdc03d598fb739ce0c8c2f261078815c46812c6f14a7321de04fd298469e976",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/shared/superworker/philosophy.md"
+    },
+    {
+      "path": "skills/sw-split/SKILL.md",
+      "bytes": 6903,
+      "sha256": "c8b779ef73e599432e1e262c204886c62bfed6b8b7a8150195abc7a302eb4b02",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/file-split/skills/zh/sw-split/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-split/tools/slice.mjs",
+      "bytes": 4831,
+      "sha256": "e49c1d2be2073804701f3ea1f9df82e00a0a19b3370afe54aeab86d5428ccab6",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/file-split/skills/zh/sw-split/tools/slice.mjs"
+    },
+    {
+      "path": "skills/sw-test-audit/SKILL.md",
+      "bytes": 9239,
+      "sha256": "8e9d319238b8dbdea319e3ea4b4876902e734c03d6793cd66a6bfe6d9ac2c86c",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/SKILL.md",
+      "adaptations": [
+        "banner:phase1-readonly"
+      ]
+    },
+    {
+      "path": "skills/sw-test-audit/anti-patterns.md",
+      "bytes": 3519,
+      "sha256": "820c3242fd6cb4ab9e46c52b7509ca1727903c6a653f45927f8e9ab3fe1d015b",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/anti-patterns.md"
+    },
+    {
+      "path": "skills/sw-test-audit/compression-criteria.md",
+      "bytes": 5007,
+      "sha256": "30f4e315432afe7612b577ad3c32531d953eb4ac5fc3e415cdc1a3bf9e6b49de",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/compression-criteria.md"
+    },
+    {
+      "path": "skills/sw-test-audit/garbage-patterns.md",
+      "bytes": 5405,
+      "sha256": "a6d5a2ad97680b1ab07c71db10cfc4ed20bcaa75de2da2e7ba5e644629ce0561",
+      "kind": "skill",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/garbage-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/dist/index.d.mts",
+      "bytes": 180187,
+      "sha256": "2df489e5ebea632f2860dcf0be9e47369eb9f7cce0cee1acbe7a5fc30d50c27b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/dist/index.d.mts"
+    },
+    {
+      "path": "vendor/superworker-core/dist/index.mjs",
+      "bytes": 772759,
+      "sha256": "b30e5f9ee0fe77a5acb332b4286061106ce546be684a5b397914d3fe5d60d728",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/dist/index.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/dist/merge-ledger.mjs",
+      "bytes": 89289,
+      "sha256": "3bc917138bcdd1df963b1b02ed16666f81a0a8862f83d7b6f4381d9a1754646b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/dist/merge-ledger.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/package.json",
+      "bytes": 793,
+      "sha256": "50ff01db711ffb57de22c15fa78cdfb2b9a3b8e29364d11af7bba2f20702701b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/package.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/AGENTS.md",
+      "bytes": 2023,
+      "sha256": "7adcd141f6dff1b2c1ea018b7e02a601b1d251d2be9d8f6e17ff107257af7e3f",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/AGENTS.md",
+      "bytes": 1094,
+      "sha256": "7b417a7d4f99adbfe46ae735d29454d90af7842720a9d8f5329e03dec12484b2",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/docs/en/code.md",
+      "bytes": 4479,
+      "sha256": "96ab80637dc014927b76ec4972d2fdd7dc934a0485ce05e284916a0f6b764077",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/docs/en/code.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/docs/en/doc-sync.md",
+      "bytes": 1947,
+      "sha256": "6648f68520de41b1f44b3e15094c569c4cdb69eba9dcdc93c68bcb096ea46188",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/docs/en/doc-sync.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/docs/zh/code.md",
+      "bytes": 4100,
+      "sha256": "bdc20dc43c646fe6982e6a78a4bc11f1cc6736c7198e3e003e4b3037c9ce68a1",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/docs/zh/code.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/docs/zh/doc-sync.md",
+      "bytes": 1894,
+      "sha256": "ec9e7e06d9096c1cc3ce1ced4bb2e964b5b1e1b1b68f7d921b3e364d6942988b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/docs/zh/doc-sync.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/impl.mjs",
+      "bytes": 817,
+      "sha256": "f09f5b306bf5ad440a728b5a1528366967dbf11044ff19def8d8f7cc93f07919",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/code/plugin.json",
+      "bytes": 1302,
+      "sha256": "bb1857607e5cc9cdf94aebefbcaf2834e245929cb58c6008abfc72005b228906",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/code/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/AGENTS.md",
+      "bytes": 948,
+      "sha256": "e6bcdf7bb420ddcff3d308c3b7176f6fa99ed18b6a3862acbb6c6195d66fe80f",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/docs/design.md",
+      "bytes": 6781,
+      "sha256": "74980e4c2f0164b93bc0b67208e32a672229a260d6361755fb3c59b0bb61cd26",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/docs/design.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/impl.mjs",
+      "bytes": 28416,
+      "sha256": "e99a786625e011e4c18784be0220d8787cb10e37931c16d227e61a1b3f0aa705",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/plugin.json",
+      "bytes": 1763,
+      "sha256": "cccb12a93d329a3c84a5f20a7b86d6b5ac7af84f80bd8b0447169cf8df862c08",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/skills/en/sw-split/SKILL.md",
+      "bytes": 6827,
+      "sha256": "e5f100845fb228b3ddb64366e8d1add56817a7ac96f0435ee2fb1b60d287ec46",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/skills/en/sw-split/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/skills/en/sw-split/tools/slice.mjs",
+      "bytes": 4925,
+      "sha256": "c5fed22217c59e8ba56eba939368ae6328f017773ee1ea18b45e4ffdff9678bf",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/skills/en/sw-split/tools/slice.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/skills/zh/sw-split/SKILL.md",
+      "bytes": 6039,
+      "sha256": "77bd3ff7579f63798d0ae77bfa1d712fdcba3ffe4409f365e9b8ae927f9242f7",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/skills/zh/sw-split/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/file-split/skills/zh/sw-split/tools/slice.mjs",
+      "bytes": 4831,
+      "sha256": "e49c1d2be2073804701f3ea1f9df82e00a0a19b3370afe54aeab86d5428ccab6",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/file-split/skills/zh/sw-split/tools/slice.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/AGENTS.md",
+      "bytes": 942,
+      "sha256": "3ac9d07b24c9ac9a603d6681a2601b5730f9791d912956e626b5b944f679f079",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/impl.mjs",
+      "bytes": 1059,
+      "sha256": "6099fc2f1232096ced48decf6a70ae1c31e18301e24ccb753cf3768e7b3c555b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/plugin.json",
+      "bytes": 376,
+      "sha256": "a490868ea7bb854c6b7959fcd749bae197cb4e7d0bb07684afa096bbd90ac73a",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/skills/en/sw-instruct/SKILL.md",
+      "bytes": 1794,
+      "sha256": "8b8f0ebe7ecded2215f3e6aaa1987756b405d0b4fb90d8fb6a9af8affcce396d",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/skills/en/sw-instruct/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/skills/zh/sw-instruct/SKILL.md",
+      "bytes": 1648,
+      "sha256": "261ed8c2e7d221c268e70c7f99d491bc40786e33093d2a572178cdc99b588f22",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/skills/zh/sw-instruct/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/tools/commands.mjs",
+      "bytes": 27102,
+      "sha256": "66f37f40cfe750184ce5c32df98f4ce1af77f27475b02ccc01d824ba35ea38ca",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/tools/commands.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/instruction/tools/storage.mjs",
+      "bytes": 8315,
+      "sha256": "e19cd9965b41d4fb9aa172a18d18fe24a9930940b510f009ad830e5a754c8157",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/instruction/tools/storage.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/AGENTS.md",
+      "bytes": 1249,
+      "sha256": "4cb7026e8c2f785562ffb9ddb1750461f3fee08c91fce0207d7938b733b77848",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/impl.mjs",
+      "bytes": 19102,
+      "sha256": "c2491c4512bb93cb333ddef46cb2f9d4edf3eacfaf47f89ea64380fe6ccc2eff",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/plugin.json",
+      "bytes": 2145,
+      "sha256": "d66816b9fbdb4061dd46907749d358f43c77ce069ea2f06e3dc7cb8649f12b72",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-discuss/SKILL.md",
+      "bytes": 4185,
+      "sha256": "429f73802a3d70566663355b8d784a9f7e5f336363a77fc9a2c1a0695e31c1a3",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-discuss/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-discuss/anti-patterns.md",
+      "bytes": 1460,
+      "sha256": "4e86939decb2376f1cfc3038577cdb1a99906a1cde684fa8a54611c28280151d",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-discuss/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-repair/SKILL.md",
+      "bytes": 6466,
+      "sha256": "abc416b121c40971236007b1273c0a1d14d7276b8fa7e4b65fb8cca5813706da",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-repair/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-repair/anti-patterns.md",
+      "bytes": 2821,
+      "sha256": "0b005a07e61bff0ddc9a5ef0a42559f45f76a4cac53dc47fc5cd2f7011f6bf71",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-repair/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-repair/pool.md",
+      "bytes": 3878,
+      "sha256": "a6ce0570787848d65c9f138ed14fc844c3facd22296c25e2d671986d88b9d13b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-repair/pool.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-scan/SKILL.md",
+      "bytes": 4084,
+      "sha256": "414b610c129eff94169974cf0de9555614cdf999905b9f0cee92750ff5d4562b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-scan/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-scan/anti-patterns.md",
+      "bytes": 3002,
+      "sha256": "89c72face3b5f53dcb6a80bff21403a3dd2854187b291018b4ecc1ac49ee0243",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-scan/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/en/sw-issue-scan/scan.md",
+      "bytes": 3463,
+      "sha256": "24306851be672fc1b41dbd05bb561403cde53ebfe1325fb66ef6f9533c8c0a12",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/en/sw-issue-scan/scan.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/SKILL.md",
+      "bytes": 3900,
+      "sha256": "14e085756489bf294f22e3607b2c3c2dc7044b0040ab4fdfc8da2ce2740f9a2c",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/anti-patterns.md",
+      "bytes": 1338,
+      "sha256": "3ca7d9aecbc6a9df25e2f56b18b16d417bd0d280199bc5c3c121253ffd59ab2e",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
+      "bytes": 5952,
+      "sha256": "c91a6b46ff1b558ef8749e04ce1eb903fef5eaad8d568e8a53bbaa5c93a6aefd",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-repair/anti-patterns.md",
+      "bytes": 2580,
+      "sha256": "ce448290270b678e8f583f68eea8c392f18d2192647f7ecfe517aa3f522efcee",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-repair/pool.md",
+      "bytes": 3547,
+      "sha256": "aec8a9bbd425ce71f0d5dc960f55accac09cf5f475f423d3005220acca6fbf72",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/pool.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-scan/SKILL.md",
+      "bytes": 3685,
+      "sha256": "17f4b61fc9f95fe1cc1ae5426bfd0722b703df4bd97b583ac5a6bb7e0249b7de",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-scan/anti-patterns.md",
+      "bytes": 2663,
+      "sha256": "453549dc7984b8ab96b5c3e357aa1616bc7efad026e6de4a9923086059e5eb35",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/skills/zh/sw-issue-scan/scan.md",
+      "bytes": 3223,
+      "sha256": "2b5cf181703a2af08e16b972a833c0060db7c2ea5c1c304fe7b5033e9a102f0f",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/scan.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/tools/commands.mjs",
+      "bytes": 43174,
+      "sha256": "b62373cb75450e6cd55f6061afca4d07f8ef18f1db61176bd731a1ee05bd52c9",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/tools/commands.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/issue/tools/storage.mjs",
+      "bytes": 9778,
+      "sha256": "0abac6e79c74bcb53600b5a3bd6367416fa804e0d97d6e2ee402cc58be2b121f",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/issue/tools/storage.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/AGENTS.md",
+      "bytes": 1059,
+      "sha256": "990b3ad4cb59643003a63fb86e096e98c02e2adc665fa409bf5907682a344bde",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/impl.mjs",
+      "bytes": 825,
+      "sha256": "ffa3573ac4a69c903065774257dffbb3d1783a47591b6f8539562dfcdfee0e86",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/plugin.json",
+      "bytes": 926,
+      "sha256": "c8d4235f927d2abf697f70011ca4d18ef7aab699d53a43ca993dce6ccbe3e082",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/shared/en/subagents.md",
+      "bytes": 1442,
+      "sha256": "a84b9342719c7ebb45ee6423d6fe509a01d35d91bb71c08e620dde8d4b0fe985",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/shared/en/subagents.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/shared/en/talking.md",
+      "bytes": 4080,
+      "sha256": "afeddd2ad55860063d565afc9e2f3322142be80352a1c9e588dc664f141eda51",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/shared/en/talking.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/shared/zh/subagents.md",
+      "bytes": 1331,
+      "sha256": "ec61c45889dffac661ede3487320b5eda3b4643a7a5f095b8abc8bb67af17b7f",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/shared/zh/subagents.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/shared/zh/talking.md",
+      "bytes": 3641,
+      "sha256": "d04163abc4a83435480a38ee6fe0cd0be973ceb087e43418d274a61c1c7df5c3",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/shared/zh/talking.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/SKILL.md",
+      "bytes": 16786,
+      "sha256": "038ba96b2bcdd3d6e6e250c6dd676ef25fb7483b02e03d7df55b7ee5482dc9ae",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/anti-patterns.md",
+      "bytes": 3889,
+      "sha256": "f731620ce22add2605414f1a2b591e6d249f69ce5092a8303b77252315dfa2a4",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/close-and-handoff.md",
+      "bytes": 4560,
+      "sha256": "d76b9736e1526858091cd3291cb956aaa21d041db53105ee2021a28ae888428a",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/close-and-handoff.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
+      "bytes": 2232,
+      "sha256": "c2d2cb86d8bfa3c5ac653ba47e045d9aee77f3508f00276d5fc93e125b648469",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-dispatch-troubleshooting.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-dsh-dispatch.md",
+      "bytes": 2468,
+      "sha256": "39b340574a94c22889b7d199e9800347d5d96f20c74672660f275e33b0a08aae",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-dsh-dispatch.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-node-tags.md",
+      "bytes": 4026,
+      "sha256": "08063268eff7091d5a0dba19ce59d8d04295bfb3325a6ae8d7beb15cb1ad663c",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-node-tags.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md",
+      "bytes": 25451,
+      "sha256": "f69fbcd74e945f2602d42f568e2e6a0544a3a1273a7c6a9f3c3ebe2e89e87822",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md",
+      "bytes": 7978,
+      "sha256": "bc766d194b724033fce523895923d2c143e3400094e56649e9abaf1b96949b0b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/review-fix.md",
+      "bytes": 4603,
+      "sha256": "7e3e0880afe568ca073e6148054ac08ba54b151dc1904ad6423918a3c49b7769",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/review-fix.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/startup.md",
+      "bytes": 3083,
+      "sha256": "7ee920c86521f31e0a6332ae3113294fa466ccdb1c065b0196e6af694c89687b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/startup.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/execute.md",
+      "bytes": 4971,
+      "sha256": "8fbf75a985a979641c248910795753e1f0a4b8f18a330094423d0c8f707648a0",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/execute.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/review.md",
+      "bytes": 4998,
+      "sha256": "1c644a41a2c73300eb40ad0b3d2a6adf4738556fcf4e3e2486cce5fb65112c68",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-anti-patterns/review.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-prompts/execute.md",
+      "bytes": 4947,
+      "sha256": "f59008f867e198958a8a222a95991a2243f97723647bcd248eafe53f18adb6ae",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-prompts/execute.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-prompts/fix.md",
+      "bytes": 4262,
+      "sha256": "6e199947912b134259b330201c034b7a130c74c30939096d5a131f61fd794e96",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-prompts/fix.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-prompts/review.md",
+      "bytes": 6075,
+      "sha256": "e5d4c8cd999294d7f61e4cc20642a7aeee026b8c81bcb4c222954db13ebf6e89",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/subagent-prompts/review.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/SKILL.md",
+      "bytes": 11730,
+      "sha256": "e6ae26407c0173ca584c56be485b8b8970b9d6ba7d844c2cbad2a4e0fbf84c5a",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/anti-patterns.md",
+      "bytes": 6967,
+      "sha256": "9c40290e989fba8860fa58125e9dc0e008830df1ccb5c90afdf2a00543340132",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/docs/align.md",
+      "bytes": 2869,
+      "sha256": "d59739824e00ff959dee72ace8a25ae19163000c33023cc6dd49fc1b3c1b1cee",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/docs/align.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/docs/cross-host.md",
+      "bytes": 2359,
+      "sha256": "9d2319cf8b2b28d97c8eccfc6837fdb017e36c84513a8b93ca1891b3280dda1e",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/docs/cross-host.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/docs/cycle-launch.md",
+      "bytes": 4467,
+      "sha256": "0a53b845f784b933e54d7cf6786b367ecc6086cf21bd0d5bdd8fd90570fef71d",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/docs/cycle-launch.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/docs/node-spec.md",
+      "bytes": 9085,
+      "sha256": "cdfd1117b70a0b7f7b6cb4d8be4872597e565f2a8430d2e9c1eed853756f9b56",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/docs/node-spec.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/shared/superworker/philosophy.md",
+      "bytes": 4313,
+      "sha256": "2b049b185e4863d722ec01b23c5d6c533b9191d8b405f2a2d7e87cdb47b079dc",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/shared/superworker/philosophy.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md",
+      "bytes": 15843,
+      "sha256": "ea18e06a35068e1e60d22421f5f96d6f404d52da9dc5d3611588141b0fa49c92",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/anti-patterns.md",
+      "bytes": 3593,
+      "sha256": "9d4e3009d1dc3634ba0c2bb240eecc1fd5807bd60b64468d5e1d64d08c185448",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/close-and-handoff.md",
+      "bytes": 4370,
+      "sha256": "dd4e306dfda51a1bcb6a783a91251c56226b01742cb9914a878770d2e8414590",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/close-and-handoff.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
+      "bytes": 1944,
+      "sha256": "0258e0350cafe436c3631f2af66b3c7ca84676fe89f5308055646dc897c4fdb0",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
+      "bytes": 2361,
+      "sha256": "3267ce370fe2cc54a43fede09c8f2aca322bee45c4dcb523c49dcb6abfc2537b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-node-tags.md",
+      "bytes": 3682,
+      "sha256": "6b0238bbf0ba7db2a54f26b05897930b8c8b46819c8517087e4a8b34baa223dc",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-node-tags.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md",
+      "bytes": 24123,
+      "sha256": "ea08d7da778b85d936cd23861353e5830c5b6e34c2bb38f90dc95411757c28e9",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md",
+      "bytes": 7374,
+      "sha256": "2a92e4818c3f45c543ab22bd988157983f13359da978381101b898e1fb0da913",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/review-fix.md",
+      "bytes": 4580,
+      "sha256": "b68840b93d192440b99688ee01b6a7ae7178fe11f91fd57d2f5efcfc56d62eea",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/review-fix.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/startup.md",
+      "bytes": 2965,
+      "sha256": "fda4bb8d1d683dbdd4d534fd8a139616b6aec6233d77666c16569c6faf4ef0af",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/startup.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/execute.md",
+      "bytes": 4448,
+      "sha256": "3b4aeeb08adcdea00253fe1cbe6c2ec1f684bc01dc4a1311cae15009bc54ba45",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/execute.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/review.md",
+      "bytes": 4464,
+      "sha256": "017f18ee84f0d138deb273a6484cebb3d9d3bc35bf272ac07aac51f3ee385500",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-anti-patterns/review.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/execute.md",
+      "bytes": 4567,
+      "sha256": "1589b551f7a455e46e077bade2aa5c9780903986803c0767c665bf5b3cf96bc6",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/execute.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/fix.md",
+      "bytes": 4163,
+      "sha256": "2e8f75aea199d9691317855c770704f543a364e5f4591dcc2648621bb611de12",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/fix.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/review.md",
+      "bytes": 5579,
+      "sha256": "398be27770909b6a297165e9a40393ddb343733cff706d098be1ea6dea617841",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/subagent-prompts/review.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md",
+      "bytes": 10907,
+      "sha256": "794cd06a9afce6318e5b12963bcfd8ab948a42d496a79068b315f2b3a3223b32",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/anti-patterns.md",
+      "bytes": 6380,
+      "sha256": "8d9bbe205198e630dca37cf3ff4601808e67bb7a671e7f56d8df27b930b3749b",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/align.md",
+      "bytes": 2417,
+      "sha256": "cf7ed260be85d3457631e7df2f224610adf4b10bc44a32de21ba90915f3bdbce",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/align.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cross-host.md",
+      "bytes": 2198,
+      "sha256": "5b5d8e9fc8e06eddb301bfd65a01b8d34c0e27e2418fa88b606acc58ccc23b9a",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cross-host.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
+      "bytes": 4238,
+      "sha256": "84c1bf011c270940ad38085143b8244edc3540d962761e9d2dfa2df4d02504bf",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/node-spec.md",
+      "bytes": 8208,
+      "sha256": "16d7778ffd091d8e911c31fa12576469a7825cd63ee5c745f0ef99f72e0035a5",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/node-spec.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/shared/superworker/philosophy.md",
+      "bytes": 3876,
+      "sha256": "9fdc03d598fb739ce0c8c2f261078815c46812c6f14a7321de04fd298469e976",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/shared/superworker/philosophy.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/review/AGENTS.md",
+      "bytes": 911,
+      "sha256": "e118c7d71ef09499f4a65c232902ac839df3a49534f0e95575bdb4a8590c00fe",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/review/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/review/impl.mjs",
+      "bytes": 14962,
+      "sha256": "33ee022b29dd16aa5d1b228b7605b7f0ab75f5f27dd61e15eac932b8ccfe7451",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/review/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/review/plugin.json",
+      "bytes": 715,
+      "sha256": "ae4f7b46108fbe1f6dde3ac86d53e808223db120fd52ffa0d47e96e8237ccbf8",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/review/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/review/skills/en/sw-review/SKILL.md",
+      "bytes": 4478,
+      "sha256": "2619defb0171c512e004ee5e04f4def42d7d44ce8e341b657d9767228b453c6f",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/review/skills/en/sw-review/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/review/skills/zh/sw-review/SKILL.md",
+      "bytes": 4008,
+      "sha256": "daf800470500996fa0ffc73be7471c44185090b8ba829acdda04a2436df6769d",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/review/skills/zh/sw-review/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/review/tools/round.mjs",
+      "bytes": 2179,
+      "sha256": "c37491f30d4d4e10bfce6ba0c9f91b7d50dd5bece2e57a0df67b4ddb64cf38f1",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/review/tools/round.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/spark/AGENTS.md",
+      "bytes": 1124,
+      "sha256": "161ba5dbe15eff4516f703c98523b59e569307f8b79fa19444b1ce1710fa6283",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/spark/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/spark/impl.mjs",
+      "bytes": 1099,
+      "sha256": "2d1102d67765c3e46a97706bb06d0d4049dafabdb6f79be0206d0e2d2d7a0fb3",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/spark/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/spark/plugin.json",
+      "bytes": 324,
+      "sha256": "680e4edb908590e7c571d57f13dffa909530e4b961b3e8f43e10b49a48eb5e14",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/spark/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/spark/tools/commands.mjs",
+      "bytes": 17216,
+      "sha256": "2b7db9982de386af8b20e3d3cc1c13b3b119304cd2ec44712926b0d985fbd562",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/spark/tools/commands.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/spark/tools/storage.mjs",
+      "bytes": 6136,
+      "sha256": "2b7f89044120b5f26188f65440e80213859e3229af7eb12e4d3dabca507d357a",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/spark/tools/storage.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/AGENTS.md",
+      "bytes": 748,
+      "sha256": "b63d94b26eb6d82089dfe74c9071da9ae89d5557175b543b1b2a873da6c06454",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/AGENTS.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/docs/design.md",
+      "bytes": 4432,
+      "sha256": "79a0214f46cee8997e7e16825492d6226058ee520c5a982444cae9c8565c97db",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/docs/design.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/impl.mjs",
+      "bytes": 14806,
+      "sha256": "670f1a2018a23fc3f7671086509ab1c1722ed45748826f7ccbe11c806899202e",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/impl.mjs"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/plugin.json",
+      "bytes": 2688,
+      "sha256": "d60f0cc7dca34b92098db7418bd0ad1cb0b8d132cd2a7db54b9b4d692c2e23e1",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/plugin.json"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/en/sw-test-audit/SKILL.md",
+      "bytes": 9048,
+      "sha256": "2dca98a6d8769ff294d83b47673afb2c51c4fe3833c307f6d71f166ac8b0a7e6",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/en/sw-test-audit/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/en/sw-test-audit/anti-patterns.md",
+      "bytes": 3649,
+      "sha256": "71b447c7be691a479c035767d018b85601f9d066a2b477326966426798143384",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/en/sw-test-audit/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/en/sw-test-audit/compression-criteria.md",
+      "bytes": 5084,
+      "sha256": "166094c10b3b6d52e27638c20cf592dfbe9e15b0ab1e2d34170147292f07eaa3",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/en/sw-test-audit/compression-criteria.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/en/sw-test-audit/garbage-patterns.md",
+      "bytes": 5602,
+      "sha256": "31d705c03575234c4d51cdc3a3e692545b69ee46014efd1482c76ab116969174",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/en/sw-test-audit/garbage-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/SKILL.md",
+      "bytes": 8395,
+      "sha256": "959f7fdf9a533679a037f73bf9dd2e899ea7fc5ec2e323ebfbcb6ec018ad9182",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/SKILL.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/anti-patterns.md",
+      "bytes": 3531,
+      "sha256": "016ff3a56d11fec04cbed41111abaa864f57bfba7037427bbcd1bedf9c031255",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/anti-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/compression-criteria.md",
+      "bytes": 5011,
+      "sha256": "1fb2d5eab2626d5c2edc1fa4e6bf40cab5f35b906831282c83be5b5a93c6bec3",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/compression-criteria.md"
+    },
+    {
+      "path": "vendor/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/garbage-patterns.md",
+      "bytes": 5413,
+      "sha256": "38fd7f23ee51fadd2a4b86bf203eb863008690cb83d47c80d3f949dd366a50d5",
+      "kind": "vendored",
+      "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/garbage-patterns.md"
+    }
+  ]
+}

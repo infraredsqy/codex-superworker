@@ -1,0 +1,493 @@
+/**
+ * Scripted host adaptations for the skills synced from DSH `superworker-core`.
+ *
+ * Nothing here edits upstream. The sync script copies the chosen upstream-language skills,
+ * applies the banner to every SKILL.md, anchors each patch below to exact upstream text (a missing
+ * anchor fails the sync rather than silently drifting), and overlays the wholly rewritten
+ * host-action documents under `overlays/<lang>/`. The read-only upstream facts stay in the
+ * generated skills; only the Codex phase-1 action boundary and start/relay instructions differ.
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+export const SUPPORTED_LANGS = ['en', 'zh']
+
+const ZH_BANNER = [
+  '> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别与基础查询。所有写入、认领、收尾、派发、接力与跨宿主命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、`dispatch`、`advance`、`hosts` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。',
+].join('\n')
+
+const EN_BANNER = [
+  '> **Codex phase-1 boundary (this plugin production entry overrides anything below)**: this Codex plugin exposes a **read-only entry** only — help, workspace identification and basic queries. Every write, claim, close, dispatch, relay or cross-host word (`init`, `config set`, `dag add`, `cycle start`, `hold`, `handoff`, `settle`, `dispatch`, `advance`, `hosts`, ...) is refused by the entry; no session is opened, queued, parked or forwarded to DSH, Antigravity or another host. Never bypass this with the command line, direct engine calls or another host. Upstream flows and read-only facts below are kept as reference; every imperative below about writing, creating/editing nodes, dispatching subagents, running the execution loop, committing or pushing is upstream semantics only — Codex phase 1 does not execute or expose it and never substitutes native subagents, git commits or pushes; tell the user honestly that the phase does not expose it.',
+].join('\n')
+
+const ZH_ROUTE_STEP5_FIND = [
+  '先看是否立刻起跑（默认起跑，除非用户说明「先别跑」）：',
+  '- **立刻起跑（默认）**：**读 [`docs/cycle-launch.md`](docs/cycle-launch.md)**，严格按「落线 → 提交 → `plan` / `preflight` 校验 → 起跑 / 交钥匙」执行。',
+  '- **暂不起跑**：跳过落线与起跑，完成下方提交并回报拓扑与提交 SHA。',
+].join('\n')
+
+const ZH_ROUTE_STEP5_REPLACE = [
+  '看用户是否要求立刻起跑。**Codex 第一阶段一律不起跑**：',
+  '- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start/create/add`、`hold`、`dispatch`、`advance` 与 `cycle preflight` 都会被只读入口拒绝，宿主不会开新会话；不得改用命令行、DSH、Antigravity 或后台服务代跑。只向用户如实说明只读入口可以查图，但落线、起跑与交钥匙尚未开放；[`docs/cycle-launch.md`](docs/cycle-launch.md) 仅作上游语义的只读参考（已由 Codex 适配覆盖）。',
+  '- **暂不起跑**：不落线、不起跑；本阶段同样不写入图或记录，只做只读查询与汇报。',
+].join('\n')
+
+const ZH_ROUTE_BOUNDARY_FIND = '- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话）。不亲自执行节点或改工程代码。'
+
+const ZH_ROUTE_BOUNDARY_REPLACE = '- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话；上游语义；Codex 第一阶段不执行/不开放）。不亲自执行节点或改工程代码。'
+
+const ZH_CONDUCT_REDLINE_FIND = '4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时你交票即止，由宿主开启下一棒。'
+
+const ZH_CONDUCT_REDLINE_REPLACE = '4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。上游语义里管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时交票即止。**Codex 第一阶段例外（优先）**：生产入口只读，插件不会也无法开启下一棒；不得调用 `dispatch` / `advance`，不得改走命令行或其他宿主，只能向用户如实说明接力未开放。'
+
+const ZH_CONDUCT_DUTY_FIND = '> 职责：把单个 DAG 节点从准备带到收尾（准备 → 执行 → 按激活指南执行附加阶段 → 收尾），再决定派发下一棒或停手'
+
+const ZH_CONDUCT_DUTY_REPLACE = '> 职责：把单个 DAG 节点从准备带到收尾（准备 → 执行 → 按激活指南执行附加阶段 → 收尾），再决定派发下一棒或停手（上游语义；Codex 第一阶段不执行/不开放）'
+
+const ZH_CONDUCT_MODE_AUTO_FIND = '| `auto` | 跑 | 自动接力，交票即止；仅卡死或需求冲突时上报用户 |'
+
+const ZH_CONDUCT_MODE_AUTO_REPLACE = '| `auto` | 跑 | 自动接力，交票即止；仅卡死或需求冲突时上报用户（上游语义；Codex 第一阶段不执行/不开放） |'
+
+const ZH_CONDUCT_CLOSE_ANCHOR = '按顺序执行以下 9 步（仅第 1、2 步并行）：'
+
+const ZH_CONDUCT_CLOSE_OVERRIDE = [
+  ZH_CONDUCT_CLOSE_ANCHOR,
+  '',
+  '> **Codex 第一阶段收尾覆盖规则（优先于下表与相关文档）**：本阶段生产入口只读。第 6 步的 `handoff`/`settle`、依赖关节点记录的写入、第 9 步的 `advance` 接力都会被拒绝或不可执行；宿主不会自动接力。不要调用它们，也不得改用命令行、DSH、Antigravity 或后台服务代跑。收尾只汇总只读结果并向用户说明写入、关节点与接力未开放；下表及 `docs/` 里关于这些命令的文字仅作上游语义的只读参考。',
+].join('\n')
+
+const ZH_CONDUCT_ROW6_FIND = '| 6. 关节点 | 仅 `[pipeline]` 派发执行：`handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |'
+
+const ZH_CONDUCT_ROW6_REPLACE = '| 6. 关节点 | **Codex 第一阶段不执行**（入口只读，`handoff`/`settle` 被拒绝；见上方覆盖规则）。上游语义参考：仅 `[pipeline]` 派发执行 `handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |'
+
+const ZH_CONDUCT_ROW9_FIND = '| 9. 推进 | 执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |'
+
+const ZH_CONDUCT_ROW9_REPLACE = '| 9. 推进 | **Codex 第一阶段不执行**：`advance` 被只读入口拒绝，宿主不会自动接力，也不得改用命令行或其他宿主（见上方覆盖规则）。上游语义参考：执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |'
+
+const EN_ROUTE_STEP5_FIND = [
+  'Check whether to run immediately (default unless the user says "not yet"):',
+  '- **Run immediately (default)**: **read [`docs/cycle-launch.md`](docs/cycle-launch.md)** and follow its exact order—land cycle → commit → verify `plan` / `preflight` → start / hand over keys.',
+  '- **Not running now**: skip landing and launching; make the commit below and report the SHA and topology.',
+].join('\n')
+
+const EN_ROUTE_STEP5_REPLACE = [
+  'Check whether the user asked to run now. **In Codex phase 1 nothing launches**:',
+  '- **Run immediately (upstream default)**: **do not execute in this phase**. `cycle start/create/add`, `hold`, `dispatch`, `advance` and `cycle preflight` are all refused by the read-only entry, and no host opens a session; do not bypass with the command line, DSH, Antigravity or a background service. Tell the user honestly that the read-only entry can query the graph but landing, launching and key hand-over are not exposed; [`docs/cycle-launch.md`](docs/cycle-launch.md) is kept only as upstream reference (overlaid for Codex).',
+  '- **Not running now**: no landing, no launch; this phase also writes no graph or records — only read-only queries and reports.',
+].join('\n')
+
+const EN_CONDUCT_REDLINE_FIND = '4. **One layer of subagents only**: subagents you dispatch must never dispatch further subagents. Pipeline continuation happens via new sessions opened by the host—when the plan returns `dispatch`, hand off and stop.'
+
+const EN_CONDUCT_REDLINE_REPLACE = '4. **One layer of subagents only**: subagents you dispatch must never dispatch further subagents. Upstream, pipeline continuation happens via new sessions opened by the host—when the plan returns `dispatch`, hand off and stop. **Codex phase-1 exception (takes precedence)**: the production entry is read-only; this plugin neither can nor will open the next baton. Never call `dispatch` / `advance` and never route around this via the command line or another host; only tell the user plainly that relay is not available in this phase.'
+
+const EN_CONDUCT_CLOSE_ANCHOR = 'Execute these 9 steps in order (only Steps 1 and 2 run in parallel):'
+
+const EN_CONDUCT_CLOSE_OVERRIDE = [
+  EN_CONDUCT_CLOSE_ANCHOR,
+  '',
+  '> **Codex phase-1 close-out override (takes precedence over the table and related docs)**: the production entry is read-only. Step 6 `handoff`/`settle`, writes that depend on close records, and Step 9 `advance` relay are refused or not executable; the host will not relay automatically. Do not call them and never route around this via the command line, DSH, Antigravity or a background service. Close out by summarizing only read-only results and telling the user that writes, closing and relay are not exposed; the table and `docs/` text about those commands remain only as upstream semantic reference.',
+].join('\n')
+
+const EN_CONDUCT_ROW6_FIND = '| 6. Close node | Pipeline (`[pipeline]`) only: `handoff --form` → `handoff` → `settle` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)); complete any post-`settle` cleanup required by active guides before running `advance` |'
+
+const EN_CONDUCT_ROW6_REPLACE = '| 6. Close node | **Not executed in Codex phase 1** (read-only entry refuses `handoff`/`settle`; see the override above). Upstream reference: Pipeline (`[pipeline]`) only: `handoff --form` → `handoff` → `settle` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)); complete any post-`settle` cleanup required by active guides before running `advance` |'
+
+const EN_CONDUCT_ROW9_FIND = '| 9. Advance | Run `advance --cycle <cycle> --json` and follow its `action` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)) |'
+
+const EN_CONDUCT_ROW9_REPLACE = '| 9. Advance | **Not executed in Codex phase 1**: `advance` is refused by the read-only entry, the host will not relay automatically, and the command line or another host must not be used instead (see the override above). Upstream reference: run `advance --cycle <cycle> --json` and follow its `action` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)) |'
+
+// Phase-1 in-place qualifiers for the remaining actionable lines of sw-route/sw-conduct
+// (review-2 m3): every write/execution-loop/commit/push instruction below is either rewritten to
+// a read-only summary or explicitly marked as upstream semantics that phase 1 does not execute.
+const ZH_ROUTE_FLOW_NOTE_FIND = '先判别用户请求属于哪种场景，只走对应分支、只读需要的模块：'
+
+const ZH_ROUTE_FLOW_NOTE_REPLACE = [
+  ZH_ROUTE_FLOW_NOTE_FIND,
+  '',
+  '> **Codex 第一阶段流程限定**：以下流程中只有「纯查图」分支可按只读查询执行；改图、建图、落节点、配置写入、派 subagent 与提交推送都是上游语义，本阶段不执行/不开放，遇到这类请求只如实向用户说明未开放。',
+].join('\n')
+
+const ZH_ROUTE_ROLE_FIND = '- **需求落图**：对齐目标、分析价值与依赖，确认后落成节点'
+
+const ZH_ROUTE_ROLE_REPLACE = '- **需求落图**（上游语义；Codex 第一阶段只读，不建节点、不写台账、不执行/不开放）：对齐目标、分析价值与依赖，确认后落成节点'
+
+const ZH_ROUTE_INIT_FIND = '2. **冷启动初始化**：若当前工作区无 `.superworker/` 台账，先执行 `init`（工作区根目录有歧义时先向用户确认）。'
+
+const ZH_ROUTE_INIT_REPLACE = '2. **冷启动初始化**（上游语义；Codex 第一阶段不执行/不开放）：若当前工作区无 `.superworker/` 台账，上游会先执行 `init`（工作区根目录有歧义时先向用户确认）。本阶段 `init`/`register`/`migrate` 均被只读入口拒绝，缺台账时只如实说明尚未初始化、无法建图或查询，不得改用命令行或其他宿主建台账。'
+
+const ZH_ROUTE_CROSSHOST_FIND = '- **涉及跨宿主 / 多模型路由时**：先读 [`docs/cross-host.md`](docs/cross-host.md) 再探测宿主与配置模型。若 `config describe` 返回了 `roster:` 块，按其中保存的 `(host, model)` 偏好选型（常规规划期间不要顺手改写花名册）。'
+
+const ZH_ROUTE_CROSSHOST_REPLACE = `${ZH_ROUTE_CROSSHOST_FIND}（跨宿主探测、路由配置与花名册写入均为上游语义；Codex 第一阶段不执行/不开放）`
+
+const ZH_ROUTE_CONFIG_WRITE_FIND = '**取得用户明确批准后才能写入配置和创建节点**。'
+
+const ZH_ROUTE_CONFIG_WRITE_REPLACE = '**取得用户明确批准后才能写入配置和创建节点**（上游语义；Codex 第一阶段不执行/不开放）。'
+
+const ZH_ROUTE_COLOR_FIND = '请用户二选一——**并入已有线**或**新开一条线**（具体命令见 [`docs/cycle-launch.md`](docs/cycle-launch.md)），并一并拍板第一步查出的 `unassigned` 节点去向。'
+
+const ZH_ROUTE_COLOR_REPLACE = `${ZH_ROUTE_COLOR_FIND}（归线/开线的写入属上游语义；Codex 第一阶段不执行/不开放）`
+
+const ZH_ROUTE_CHOOSE_HEADING = '#### 为每项任务选路'
+
+const ZH_ROUTE_CHOOSE_REPLACE = [
+  ZH_ROUTE_CHOOSE_HEADING,
+  '',
+  '> **Codex 第一阶段选路限定**：下表与「落笔前压缩」是上游选路语义；本阶段不派 subagent 执行任务、不建节点/不改图、不写任何台账，只能按只读查询汇报现状。',
+].join('\n')
+
+const ZH_ROUTE_LANDING_HEADING = '### 第四步：落地'
+
+const ZH_ROUTE_LANDING_REPLACE = [
+  ZH_ROUTE_LANDING_HEADING,
+  '',
+  '> **Codex 第一阶段落地限定（优先于本小节全部条目）**：本阶段只允许只读查询。以下「执行『现在就做』/新增节点/修改图」都是上游写入与执行循环语义：不派 subagent 执行任务、不执行 `dag add --from-file` 或其他 `dag`/`cycle`/`config` 写入、不改图或删节点、不提交；遇到这类请求只如实向用户说明未开放。',
+].join('\n')
+
+const ZH_ROUTE_EDIT_FIND = '- **修改图**：标题、`mode`、`weight` 均可改。连边、去边、删节点前先查上下游并告知用户受影响连接，改完复核拓扑。删节点会连带删除 spec，存在下游依赖时工具会拒绝，仅用户明确要求「连边一起断」才绕过。节点自身状态仅 `todo` / `shelved` / `completed`，禁止替 `sw-conduct` 手动标 `completed`。'
+
+const ZH_ROUTE_EDIT_REPLACE = `${ZH_ROUTE_EDIT_FIND}（以上修改图动作均为上游语义；Codex 第一阶段只读，不执行改图、连边、删节点或任何写入）`
+
+const ZH_ROUTE_QUERY_HEADING_FIND = '## 查询模式\n'
+
+const ZH_ROUTE_QUERY_HEADING_REPLACE = '## 查询模式（Codex 第一阶段可执行）\n'
+
+const ZH_CONDUCT_ENTRY_ANCHOR = '## 开局入口\n\n管线命令统一经 `superworker` 工具调用'
+
+const ZH_CONDUCT_ENTRY_REPLACE = [
+  '## 开局入口',
+  '',
+  '> **Codex 第一阶段入口限定**：以下上游入口方式在本阶段都只做只读查询与向用户如实汇报；不执行准备写入、不派 subagent、不写 `run.md`/`report.md`、不提交或推送。',
+  '',
+  '管线命令统一经 `superworker` 工具调用',
+].join('\n')
+
+const ZH_CONDUCT_INIT_FIND = '先确认当前工作区在项目根（`.superworker/` 的父目录）；若 `.superworker/` 尚未初始化（缺 `.gitignore` 与 `.gitattributes`），先执行一次 `init`。'
+
+const ZH_CONDUCT_INIT_REPLACE = '先确认当前工作区在项目根（`.superworker/` 的父目录）。**Codex 第一阶段只读限定（上游语义）**：若 `.superworker/` 尚未初始化（缺 `.gitignore` 与 `.gitattributes`），上游会先执行一次 `init`；本阶段 `init`/`register`/`migrate` 被只读入口拒绝，不执行/不开放，缺台账时只如实说明尚未初始化，不得改用命令行或其他宿主建台账。'
+
+const ZH_CONDUCT_READALL_HEADING = '### 2. 一次读齐'
+
+const ZH_CONDUCT_READALL_REPLACE = [
+  ZH_CONDUCT_READALL_HEADING,
+  '',
+  '> **Codex 第一阶段只读限定**：本节的查询命令均只读且可执行；其中要求在 `run.md` 等位置写记录、落盘或后续写报告的内容属于上游准备/执行语义，本阶段不写盘，只在对话中汇报只读结果。',
+].join('\n')
+
+const ZH_CONDUCT_EXEC_ANCHOR = '## 执行循环\n\n派发 subagent 后**不要轮询等待**'
+
+const ZH_CONDUCT_EXEC_REPLACE = [
+  '## 执行循环',
+  '',
+  '> **Codex 第一阶段执行循环限定（优先于本节、角色卡与附加指南）**：生产入口只读，本阶段不派 Execute/Review/Fix/Doc-sync 等任何 subagent，不启动子代理执行任务，不跑附加阶段的写入/验证/报告落盘，也不得用原生 subagent 工具把上游执行循环当作已开放能力；本节与 `subagent-prompts/*` 只作上游语义参考，实际只做只读查询与向用户汇报。',
+  '',
+  '派发 subagent 后**不要轮询等待**',
+].join('\n')
+
+const ZH_CONDUCT_LIGHT_FIND = '- **`light` 节点**：你自己完成实施、核验与写 `report.md`。'
+
+const ZH_CONDUCT_LIGHT_REPLACE = '- **`light` 节点**（上游语义；Codex 第一阶段不执行/不开放）：上游由你亲自完成实施、核验与写 `report.md`；本阶段不实施、不核验写入、不写报告，只做只读查询并如实汇报。'
+
+const ZH_CONDUCT_ATTACH_FIND = '- 若 `config describe` 返回的激活指南要求在执行后运行附加阶段，按该指南的规则执行；若无此类激活指南或已被 `method` 跳过，直接进入收尾。'
+
+const ZH_CONDUCT_ATTACH_REPLACE = `${ZH_CONDUCT_ATTACH_FIND}（上游附加阶段；Codex 第一阶段不执行其中的写入、派发、验证或报告落盘，指南仅作只读参考）`
+
+const ZH_CONDUCT_REPORT_HEADING = '### 报告规范'
+
+const ZH_CONDUCT_REPORT_REPLACE = [
+  ZH_CONDUCT_REPORT_HEADING,
+  '',
+  '> **Codex 第一阶段只读限定**：以下报告落盘规范属于上游执行循环语义；本阶段不创建或写入 `report.md`、`run.md` 等文件，只在对话中汇报只读查询结果。',
+].join('\n')
+
+const ZH_CONDUCT_ROW1_FIND = '| 1. 收尾前指南动作 | 若已加载的指南声明了收尾前动作，按指南执行；否则跳过 |'
+
+const ZH_CONDUCT_ROW1_REPLACE = '| 1. 收尾前指南动作 | **Codex 第一阶段不执行**（只读入口，不跑收尾前写入/清理；指南仅作上游参考） |'
+
+const ZH_CONDUCT_ROW2_FIND = '| 2. 写 `run.md` | 在主树写 `.superworker/nodes/<uuid>/run.md`（四节：做了什么、自主决策清单、已知未解决项、已核事实 + 改动清单与报告路径；若有第 1 步产物一并补入）。「已核事实」仅记录本轮运行事实（工作树路径、出口分支、验证读数、项目约定、已加载指南路径），不抄录 `config` 配置值 |'
+
+const ZH_CONDUCT_ROW2_REPLACE = '| 2. 写 `run.md` | **Codex 第一阶段不写盘**：上游在主树写 `.superworker/nodes/<uuid>/run.md`（四节：做了什么、自主决策清单、已知未解决项、已核事实 + 改动清单与报告路径；若有第 1 步产物一并补入）。本阶段只在对话中汇报只读结果，不创建或写入 `run.md` |'
+
+const ZH_CONDUCT_ROW3_FIND = '| 3. 提交 / 合回 | 按激活指南完成合回与提交；若无隔离分支要求且处于 git 仓库，直接提交（非 git 工作区跳过） |'
+
+const ZH_CONDUCT_ROW3_REPLACE = '| 3. 提交 / 合回 | **Codex 第一阶段不执行**：上游按激活指南完成合回与提交（`git commit`/merge/squash）；本阶段不提交、不合回、不写任何 git 记录，也不得改用原生提交动作代跑 |'
+
+const ZH_CONDUCT_ROW4_FIND = '| 4. 最终核验 | 按激活指南与 `spec.md` 完成判定逐条核验交付物、命令读数与格式标准 |'
+
+const ZH_CONDUCT_ROW4_REPLACE = '| 4. 最终核验 | **Codex 第一阶段仅只读核验**：上游按激活指南与 `spec.md` 完成判定逐条核验交付物、命令读数与格式标准；本阶段不执行上游验证/构建写入，只做只读查询核对 |'
+
+const ZH_CONDUCT_ROW5_FIND = '| 5. 自查 | 核对指令清单无遗漏；交付物、报告集、`.superworker/nodes/<uuid>/temp/` 各归其位（`temp/` 永不进版本库） |'
+
+const ZH_CONDUCT_ROW5_REPLACE = '| 5. 自查 | **Codex 第一阶段不产生交付物或报告集**：上游核对指令清单、交付物与报告集归档；本阶段只核对只读查询读数并如实向用户说明未开放项 |'
+
+const ZH_CONDUCT_ROW7_FIND = '| 7. 提交记录 | 若存在 `.superworker/.git`，提交关节点产生的图、cycle 与交接单（否则记录留在本机） |'
+
+const ZH_CONDUCT_ROW7_REPLACE = '| 7. 提交记录 | **Codex 第一阶段不执行**：上游若存在 `.superworker/.git`，会提交关节点产生的图、cycle 与交接单；本阶段不提交记录仓库，也不改任何台账 |'
+
+const ZH_CONDUCT_ROW8_FIND = '| 8. Push | 若当前处于 git 仓库且存在远端，推送所有应推提交（遇冲突先还原现场再上报）；**全部推成功后才进入第 9 步** |'
+
+const ZH_CONDUCT_ROW8_REPLACE = '| 8. Push | **Codex 第一阶段不执行**：上游在 git 仓库存在远端时推送所有应推提交；本阶段不推送任何远端、不改写仓库历史，也不得改用原生推送动作代跑 |'
+
+const ZH_CONDUCT_MANUAL_FIND = '- **手动触发（无 `[pipeline]`）**：跳过第 6、9 步，完成提交推送并向用户汇报产物位置即可。'
+
+const ZH_CONDUCT_MANUAL_REPLACE = `${ZH_CONDUCT_MANUAL_FIND}（上游语义；Codex 第一阶段不执行提交、推送或收尾写入，只做只读查询并汇报）`
+
+const ZH_CONDUCT_REFS_HEADING = '## 参照与反模式'
+
+const ZH_CONDUCT_REFS_REPLACE = [
+  ZH_CONDUCT_REFS_HEADING,
+  '',
+  '> **Codex 第一阶段参照限定**：以下被引用文档、角色卡与激活指南都是上游语义参考；其中的写入、派 subagent、执行循环、提交与推送指令在本阶段不执行/不开放，实际只读边界以顶部边界与工具为准。',
+].join('\n')
+
+const ZH_ROUTE_NODESPEC_TAIL_NOTE = [
+  '> **Codex 第一阶段清债节点限定**：`doctor` 查询可用；以下在 `spec.md` 中写 `method:`、建节点、染线（`dag add` / `cycle add`）都是上游语义，本阶段不执行/不开放。',
+].join('\n')
+
+const ZH_ROUTE_NODESPEC_TAIL_HEADING = '## 清债节点（`method:`）'
+
+const ZH_ROUTE_NODESPEC_TAIL_REPLACE = `${ZH_ROUTE_NODESPEC_TAIL_HEADING}\n\n${ZH_ROUTE_NODESPEC_TAIL_NOTE}`
+
+const ZH_ROUTE_NODESPEC_LANDING_HEADING = '## 节点落地规范（标题、建点与连边）'
+
+const ZH_ROUTE_NODESPEC_LANDING_REPLACE = [
+  ZH_ROUTE_NODESPEC_LANDING_HEADING,
+  '',
+  '> **Codex 第一阶段落地限定**：以下建点、写 `intention.md`/`spec.md`、`dag add --from-file`、`dag depend`、染线等全是上游写入语义，本阶段只读、不执行/不开放；其中标题与规格写法仅作只读参考。',
+].join('\n')
+
+/** Anchor patches (each `find` must occur exactly once in the target generated file). */
+export const PATCHES = {
+  zh: [
+    { id: 'zh-route-step5-no-launch', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_STEP5_FIND, replace: ZH_ROUTE_STEP5_REPLACE },
+    { id: 'zh-route-boundary-no-launch', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_BOUNDARY_FIND, replace: ZH_ROUTE_BOUNDARY_REPLACE },
+    { id: 'zh-conduct-redline-no-relay', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_REDLINE_FIND, replace: ZH_CONDUCT_REDLINE_REPLACE },
+    { id: 'zh-conduct-duty-no-relay', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_DUTY_FIND, replace: ZH_CONDUCT_DUTY_REPLACE },
+    { id: 'zh-conduct-mode-auto-no-relay', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_MODE_AUTO_FIND, replace: ZH_CONDUCT_MODE_AUTO_REPLACE },
+    { id: 'zh-conduct-close-override', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_CLOSE_ANCHOR, replace: ZH_CONDUCT_CLOSE_OVERRIDE },
+    { id: 'zh-conduct-row6-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW6_FIND, replace: ZH_CONDUCT_ROW6_REPLACE },
+    { id: 'zh-conduct-row9-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW9_FIND, replace: ZH_CONDUCT_ROW9_REPLACE },
+    { id: 'zh-route-flow-phase1', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_FLOW_NOTE_FIND, replace: ZH_ROUTE_FLOW_NOTE_REPLACE },
+    { id: 'zh-route-role-phase1', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_ROLE_FIND, replace: ZH_ROUTE_ROLE_REPLACE },
+    { id: 'zh-route-init-not-executed', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_INIT_FIND, replace: ZH_ROUTE_INIT_REPLACE },
+    { id: 'zh-route-crosshost-not-executed', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_CROSSHOST_FIND, replace: ZH_ROUTE_CROSSHOST_REPLACE },
+    { id: 'zh-route-config-write-not-executed', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_CONFIG_WRITE_FIND, replace: ZH_ROUTE_CONFIG_WRITE_REPLACE },
+    { id: 'zh-route-color-not-executed', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_COLOR_FIND, replace: ZH_ROUTE_COLOR_REPLACE },
+    { id: 'zh-route-choose-override', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_CHOOSE_HEADING, replace: ZH_ROUTE_CHOOSE_REPLACE },
+    { id: 'zh-route-landing-override', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_LANDING_HEADING, replace: ZH_ROUTE_LANDING_REPLACE },
+    { id: 'zh-route-edit-not-executed', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_EDIT_FIND, replace: ZH_ROUTE_EDIT_REPLACE },
+    { id: 'zh-route-query-phase1', file: 'skills/sw-route/SKILL.md', find: ZH_ROUTE_QUERY_HEADING_FIND, replace: ZH_ROUTE_QUERY_HEADING_REPLACE },
+    { id: 'zh-conduct-entry-override', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ENTRY_ANCHOR, replace: ZH_CONDUCT_ENTRY_REPLACE },
+    { id: 'zh-conduct-init-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_INIT_FIND, replace: ZH_CONDUCT_INIT_REPLACE },
+    { id: 'zh-conduct-readall-override', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_READALL_HEADING, replace: ZH_CONDUCT_READALL_REPLACE },
+    { id: 'zh-conduct-exec-override', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_EXEC_ANCHOR, replace: ZH_CONDUCT_EXEC_REPLACE },
+    { id: 'zh-conduct-light-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_LIGHT_FIND, replace: ZH_CONDUCT_LIGHT_REPLACE },
+    { id: 'zh-conduct-attach-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ATTACH_FIND, replace: ZH_CONDUCT_ATTACH_REPLACE },
+    { id: 'zh-conduct-report-override', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_REPORT_HEADING, replace: ZH_CONDUCT_REPORT_REPLACE },
+    { id: 'zh-conduct-row1-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW1_FIND, replace: ZH_CONDUCT_ROW1_REPLACE },
+    { id: 'zh-conduct-row2-not-written', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW2_FIND, replace: ZH_CONDUCT_ROW2_REPLACE },
+    { id: 'zh-conduct-row3-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW3_FIND, replace: ZH_CONDUCT_ROW3_REPLACE },
+    { id: 'zh-conduct-row4-readonly', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW4_FIND, replace: ZH_CONDUCT_ROW4_REPLACE },
+    { id: 'zh-conduct-row5-readonly', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW5_FIND, replace: ZH_CONDUCT_ROW5_REPLACE },
+    { id: 'zh-conduct-row7-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW7_FIND, replace: ZH_CONDUCT_ROW7_REPLACE },
+    { id: 'zh-conduct-row8-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_ROW8_FIND, replace: ZH_CONDUCT_ROW8_REPLACE },
+    { id: 'zh-conduct-manual-not-executed', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_MANUAL_FIND, replace: ZH_CONDUCT_MANUAL_REPLACE },
+    { id: 'zh-conduct-refs-phase1', file: 'skills/sw-conduct/SKILL.md', find: ZH_CONDUCT_REFS_HEADING, replace: ZH_CONDUCT_REFS_REPLACE },
+    { id: 'zh-route-nodespec-debt-limit', file: 'skills/sw-route/docs/node-spec.md', find: ZH_ROUTE_NODESPEC_TAIL_HEADING, replace: ZH_ROUTE_NODESPEC_TAIL_REPLACE },
+    { id: 'zh-route-nodespec-landing-limit', file: 'skills/sw-route/docs/node-spec.md', find: ZH_ROUTE_NODESPEC_LANDING_HEADING, replace: ZH_ROUTE_NODESPEC_LANDING_REPLACE },
+  ],
+  en: [
+    { id: 'en-route-step5-no-launch', file: 'skills/sw-route/SKILL.md', find: EN_ROUTE_STEP5_FIND, replace: EN_ROUTE_STEP5_REPLACE },
+    { id: 'en-conduct-redline-no-relay', file: 'skills/sw-conduct/SKILL.md', find: EN_CONDUCT_REDLINE_FIND, replace: EN_CONDUCT_REDLINE_REPLACE },
+    { id: 'en-conduct-close-override', file: 'skills/sw-conduct/SKILL.md', find: EN_CONDUCT_CLOSE_ANCHOR, replace: EN_CONDUCT_CLOSE_OVERRIDE },
+    { id: 'en-conduct-row6-not-executed', file: 'skills/sw-conduct/SKILL.md', find: EN_CONDUCT_ROW6_FIND, replace: EN_CONDUCT_ROW6_REPLACE },
+    { id: 'en-conduct-row9-not-executed', file: 'skills/sw-conduct/SKILL.md', find: EN_CONDUCT_ROW9_FIND, replace: EN_CONDUCT_ROW9_REPLACE },
+  ],
+}
+
+/**
+ * Companion action documents directly referenced by sw-route/sw-conduct. Their upstream text is
+ * kept as the read-only reference. Every line matching the phase-1 action rule (plus the anchored
+ * rewrites) gets an in-place marker, and each non-SKILL document gets a localized phase-1 note
+ * after its H1 stating that EVERY upstream write, dispatch, execution-loop, commit or push
+ * instruction in the document is excluded in this phase, whether or not its line carries the
+ * marker. Shell code blocks in `git-and-worktree.md` also get an in-block comment so the fenced
+ * commands cannot be mistaken for runnable instructions.
+ */
+export const PHASE1_ACTION_DOCS = Object.freeze([
+  'skills/sw-route/SKILL.md',
+  'skills/sw-route/docs/align.md',
+  'skills/sw-route/docs/node-spec.md',
+  'skills/sw-route/anti-patterns.md',
+  'skills/shared/subagents.md',
+  'skills/shared/talking.md',
+  'skills/sw-conduct/SKILL.md',
+  'skills/sw-conduct/anti-patterns.md',
+  'skills/sw-conduct/docs/conduct-state.md',
+  'skills/sw-conduct/docs/conduct-node-tags.md',
+  'skills/sw-conduct/docs/review-fix.md',
+  'skills/sw-conduct/docs/git-and-worktree.md',
+  'skills/sw-conduct/subagent-prompts/execute.md',
+  'skills/sw-conduct/subagent-prompts/review.md',
+  'skills/sw-conduct/subagent-prompts/fix.md',
+  'skills/sw-conduct/subagent-anti-patterns/execute.md',
+  'skills/sw-conduct/subagent-anti-patterns/review.md',
+])
+
+const ACTION_LINE_PATTERNS = [
+  /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster|hosts)\b/i,
+  /config\s+(?:set|unset)\b/,
+  /\bdag\s+(?:add|update|rm|split|status|approve|revive|depend|undepend)\b/,
+  /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm|preflight)\b/,
+  /\b(?:spark|instruction|issue)\s+(?:add|update|promote|done|drop|resolve|reject|acknowledge|remove|mark|revive|rm)\b/,
+  /\bdoctor\b[^\n]*--fix/,
+  /\bgit(?: -C \S+)?\s+(?:add|commit|push|pull|rebase|merge|rm|worktree|branch|reset|checkout|clean|fetch|clone)\b/i,
+  /\b(?:commit|push|pull|rebase|merge|squash|worktree)\b/i,
+  /派/,
+  /提交|推送|合回|合入|拉取|执行循环/,
+  // Chinese imperatives that hand the conductor/reviewer an execution-loop or dispatch step
+  // without naming a CLI verb (review-3 m2): self-execution of a light node, pre-execution
+  // preparation, merging subagent work, checking a subagent report, and review/fix continuation.
+  /你亲自|亲自执行/,
+  /完成前置检查|隔离准备|执行前准备/,
+  /合并任务[^\n]*子\s*agent/,
+  /核对四项|要求补交/,
+  /按顺序执行以下/,
+  /修完(?:回|不再)|不再回审/,
+  /执行最后一轮 Fix|持续执行 Review/,
+  /重跑一次复审/,
+  /跑完循环与收尾/,
+  /记入[^\n]*自主决策清单/,
+  /记入[^\n]*已知未解决项/,
+]
+
+function phase1ActionMarker(lang) {
+  return lang === 'en'
+    ? ' (upstream semantics; Codex phase 1 does not execute or expose this)'
+    : '（上游语义；Codex 第一阶段不执行/不开放）'
+}
+
+function phase1DocNote(lang) {
+  return lang === 'en'
+    ? '> **Codex phase-1 read-only qualification (applies in place)**: this document is upstream action/flow reference. EVERY upstream instruction in the full text about writing (config, ledger, review/fix/run/report files or any other disk output), creating or editing nodes/graphs, dispatching subagents, running the execution loop (implementation, verification, repair, review or fix rounds), committing or pushing must not be executed in this phase, whether or not its line carries the trailing marker "upstream semantics; Codex phase 1 does not execute or expose this"; a marked line only repeats that same limit in place. Never replace such instructions with the command line, another host, native subagent tools, git commit or git push. Only read-only queries and honest reporting to the user apply.'
+    : '> **Codex 第一阶段只读限定（就地适用）**：本文是上游动作/流程参考。全文所有上游写入（配置、台账、review/fix/run/report 等任何落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送指令，无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询与如实向用户汇报仍可用。'
+}
+
+function isActionLine(line) {
+  // “派生态” and “派生” are state-machine adjectives, not dispatch instructions.
+  // Markdown links and `.md` filenames are references, not commands to run.
+  const probe = line
+    .replace(/\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/[\w./\\:-]+\.md\b/g, '')
+    .replace(/派生态|派生/g, '')
+  return ACTION_LINE_PATTERNS.some((pattern) => pattern.test(probe))
+}
+
+function qualifyActionText(text, lang, { insertNote }) {
+  const marker = phase1ActionMarker(lang)
+  const lines = text.split('\n')
+  const out = []
+  let inFrontmatter = lines[0] !== undefined && lines[0].trim() === '---'
+  let inCode = false
+  let insertedNote = !insertNote
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    const trimmed = line.trim()
+    if (inFrontmatter) {
+      out.push(line)
+      if (index > 0 && trimmed === '---') inFrontmatter = false
+      continue
+    }
+    if (trimmed.startsWith('```')) {
+      if (!inCode) {
+        inCode = true
+        out.push(line)
+        const langTag = trimmed.slice(3).trim().toLowerCase()
+        if (['pwsh', 'powershell', 'sh', 'bash', 'console'].includes(langTag)) {
+          out.push(lang === 'en'
+            ? '# upstream semantics only; Codex phase 1 does not execute these commands'
+            : '# 上游语义；Codex 第一阶段不执行/不开放（以下代码仅作上游参考，不得执行）')
+        }
+      } else {
+        inCode = false
+        out.push(line)
+      }
+      continue
+    }
+    if (inCode) {
+      out.push(line)
+      continue
+    }
+    if (!insertedNote && line.startsWith('# ')) {
+      out.push(line, '', phase1DocNote(lang), '')
+      insertedNote = true
+      continue
+    }
+    if (trimmed === '' || line.includes('第一阶段') || /phase[- ]?1/i.test(line)) {
+      out.push(line)
+      continue
+    }
+    if (isActionLine(line)) {
+      if (/^\s*\|.*\|\s*$/.test(line)) out.push(line.replace(/\|\s*$/, ` ${marker} |`))
+      else out.push(`${line}${marker}`)
+    } else {
+      out.push(line)
+    }
+  }
+  return out.join('\n')
+}
+
+export function qualifyPhase1ActionDocs(files, lang) {
+  const notes = new Set(PHASE1_ACTION_DOCS.filter((rel) => !/\/SKILL\.md$/.test(rel)))
+  for (const rel of PHASE1_ACTION_DOCS) {
+    const bytes = files.get(rel)
+    if (bytes === undefined) throw new Error(`phase-1 action document missing from generated skills: ${rel}`)
+    const qualified = qualifyActionText(bytes.toString('utf8'), lang, { insertNote: notes.has(rel) })
+    files.set(rel, Buffer.from(qualified, 'utf8'))
+  }
+}
+
+export function bannerFor(lang) {
+  if (lang === 'zh') return ZH_BANNER
+  if (lang === 'en') return EN_BANNER
+  throw new Error(`unsupported skill language: ${lang} (expected en or zh)`)
+}
+
+export function patchesFor(lang) {
+  const patches = PATCHES[lang]
+  if (patches === undefined) throw new Error(`unsupported skill language: ${lang} (expected en or zh)`)
+  return patches
+}
+
+/** Every file under `overlays/<lang>/`, keyed by its slash-separated path relative to that dir. */
+export function readReplacements(lang, repoRoot = REPO_ROOT) {
+  if (!SUPPORTED_LANGS.includes(lang)) throw new Error(`unsupported skill language: ${lang} (expected ${SUPPORTED_LANGS.join(' or ')})`)
+  const root = join(repoRoot, 'overlays', lang)
+  if (!existsSync(root) || !statSync(root).isDirectory()) {
+    throw new Error(`overlay directory not found for language ${lang}: ${root}`)
+  }
+  const out = new Map()
+  const walk = (dir) => {
+    const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.isFile()) {
+        const rel = relative(root, full).split(sep).join('/')
+        out.set(rel, { sourcePath: full, relativeSource: `overlays/${lang}/${rel}`, bytes: readFileSync(full) })
+      }
+    }
+  }
+  walk(root)
+  return out
+}
+
+/** Insert a banner right after the SKILL.md YAML frontmatter closes. */
+export function insertAfterFrontmatter(text, banner, label = 'SKILL.md') {
+  if (!text.startsWith('---\n')) throw new Error(`${label}: missing opening frontmatter fence`)
+  const close = text.indexOf('\n---\n', 4)
+  if (close < 0) throw new Error(`${label}: missing closing frontmatter fence`)
+  const insertAt = close + '\n---\n'.length
+  return `${text.slice(0, insertAt)}\n${banner}\n${text.slice(insertAt)}`
+}

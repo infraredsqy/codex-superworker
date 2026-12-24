@@ -1,0 +1,63 @@
+{
+  "name": "test-audit",
+  "summary": "a crossed test-suite time line inserts a node into the graph",
+  "enable_knob": "test_audit",
+  "timing": "close",
+  "action": "insert",
+  "requires": ["code"],
+  "knobs": {
+    "test_audit": {
+      "kind": "switch",
+      "default": "on",
+      "summary": "whether a crossed test-suite time line inserts a node at the close"
+    },
+    "test_seconds_limit": {
+      "kind": "number",
+      "default": 60,
+      "summary": "the default single-round verification wall clock (seconds) the next close must read below"
+    },
+    "test_audit_delete": {
+      "kind": "word",
+      "values": ["conservative", "strict"],
+      "default": "conservative",
+      "summary": "how test-audit handles gray-area tests (brittle UI/layout/snapshot or redundant cases): conservative preserves and reports them, strict deletes them"
+    },
+    "test_audit_split": {
+      "kind": "switch",
+      "default": "on",
+      "summary": "whether test-audit may split or demote slow valid tests into a slow lane when deletion and speedup cannot bring the default round-trip under the line"
+    },
+    "test_audit_host": {
+      "kind": "word",
+      "default": null,
+      "layers": ["cycle", "project", "global"],
+      "summary": "which host the inserted audit node opens on; unset follows the line and project generic host, then the driving host"
+    },
+    "test_audit_model": {
+      "kind": "routes",
+      "default": null,
+      "layers": ["cycle", "project", "global"],
+      "summary": "which model the inserted audit node opens with, per host: a map of host name to that host's own bound selection -- the route, with an optional thinking effort beside it (an effort never lands without its model, and restating a model without one resets to the model's default effort); unset follows the line and project generic model, then the host's own default"
+    },
+    "test_audit_on_offline": {
+      "kind": "word",
+      "values": ["skip", "fallback", "wait"],
+      "default": "skip",
+      "layers": ["cycle", "project", "global"],
+      "summary": "what this close does when the routed host is offline: skip the insert and keep the main line moving, fall back to the driving host and re-resolve the model, or insert anyway and wait for the host"
+    }
+  },
+  "readings": {
+    "test_seconds": {
+      "source": "ticket",
+      "when_knob": "test_seconds_limit",
+      "ask": "the measured wall-clock seconds of the project's default single-round verification command (fast lane if split, otherwise full suite; estimating is not allowed)"
+    }
+  },
+  "metrics": {
+    "test_seconds": {
+      "line": "test_seconds_limit",
+      "method": "sw-test-audit"
+    }
+  }
+}

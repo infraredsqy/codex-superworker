@@ -1,0 +1,20 @@
+{
+  "name": "superworker-local",
+  "interface": {
+    "displayName": "SuperWorker Local"
+  },
+  "plugins": [
+    {
+      "name": "codex-superworker",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

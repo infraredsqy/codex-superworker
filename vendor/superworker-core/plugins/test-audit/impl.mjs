@@ -1,0 +1,266 @@
+/**
+ * The test-audit plugin's own implementation: the judgement, plus the node's own body (the reading,
+ * the threshold, the dedupe identity, the body verbatim).
+ *
+ * The core loads this file **by path**, so it is a module of its own: it and the `plugin.json` beside
+ * it (this plugin's declaration) are the two things in one folder, and beyond that it imports nothing
+ * from this repository — everything it can touch is in the `ctx` handed to it (`PluginContext`):
+ *
+ *     await ctx.knob(name)      the effective value of one knob down the whole chain
+ *     await ctx.reading(key)    the number one declared reading answers with (the one the ticket reports)
+ *     ctx.nodesInsertedBy(id)   the ids of unresolved nodes (todo or shelved) that one dedupe identity inserted
+ *     ctx.crossesLine(value, line) whether one reading crosses the line in force (the one `>=`
+ *                              comparison, in the ctx seam)
+ *     ctx.maintenanceSpec(id, words) the engine's one maintenance-spec skeleton, rendered from this
+ *                              metric's own words (the PROSE pairing below)
+ *     ctx.specPath(nodeId)      where one node's spec.md lands (this tree's own layout, not a guess here)
+ *     ctx.cycle / ctx.nodeId / ctx.sig / ctx.dag / ctx.target
+ *
+ * **This file is this plugin's own.** Pairing the declaration with the prose table below, assembling
+ * the offer, writing the node's title and the words the spec hands in — all of it is here; the
+ * comparison against the line and the generated spec skeleton are the ctx seam's (`ctx.crossesLine`,
+ * `ctx.maintenanceSpec`), so the two plugins in this batch that judge a metric cannot disagree about
+ * the comparison or the sections. The other one (the one watching the issue pool) carries its own
+ * copy of the remaining machinery: this thing is not shared between plugins, and it is not lifted
+ * into the core either. The one piece that *is* shared besides those seams is the declaration
+ * reading: it is the engine's (`await ctx.base.declaration(import.meta.url)`, see
+ * `src/plugins/base.ts`), so this folder keeps no reader of its own and the object shape test below
+ * only reads the tables it takes out of that declaration. The core merges names, looks for
+ * collisions, and turns an offer into a node in `src/plugins/insertion.ts`. Whether this plugin is
+ * asked at all is the host's two gates (`enable_knob`, and the declaration's `requires` against the
+ * installed parents) — no judgement of that lives here.
+ *
+ * `offer(ctx)` is the whole contract between it and the core: the insertion wanted right now (title,
+ * dedupe identity, body builder, plus its own two lines), or `null` — the common one. It never writes a
+ * file, never opens a session, and never throws because a number is missing: a close whose metric has
+ * no readable number gets `null` here, which is where "a close without the plugin is the same bytes as
+ * before" comes from. The line itself carries a factory default in the declaration (60), so even a
+ * zero-config close asks for the reading and judges against 60; only a metric whose `default` is
+ * `null` closes unasked and unjudged.
+ *
+ * **A number may be missing, and a number that cannot be read counts as "not known this pass".** The
+ * line lives in its own knob (`knobs.test_seconds_limit` in the declaration, judged at whichever layer
+ * of the chain states it), and the ticket carries the wall clock the session measured. Reading a
+ * missing number as 0 would make a real debt look paid off, so it reads as absent.
+ */
+
+// ── The declaration beside it ────────────────────────────────────────────────
+// The names (which reading is taken, which line it is compared against, what the dedupe method is
+// called) live in `plugin.json` and are never copied a second time here; the engine reads it
+// (`ctx.base.declaration(import.meta.url)`) and this file only pairs the answer with the prose below.
+// A declaration that cannot be read equals no judgement this round for this plugin (the same path as
+// blowing up inside `offer`).
+
+/** The object shape of one declared entry; an entry that does not fit counts as an empty table (declaration problems are doctor's to report, this file only has to not throw). */
+function objectOf(value) {
+  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value)
+    ? value
+    : {};
+}
+
+// ── The body: what this metric measures ──────────────────────────────────────
+// The declaration carries the mechanical half (which line it is compared against, what the dedupe
+// method is called); this is where only the prose lives, and a metric the
+// declaration names but this file does not know is not judged (a declared reading nobody knows is
+// doctor's to report).
+//
+// `where` says where the number comes from, so the node that receives it knows whether to measure or
+// to look. `subject` / `criterion` / `remedy` are the mechanical completion rule the generated spec
+// carries: what the number pulled back under the line is, what the next close must read, and what to
+// run to see it.
+
+const PROSE = {
+  test_seconds: {
+    unit: 's',
+    subject: "the default single-round verification wall clock (seconds)",
+    where:
+      "the note's `outputs.reading.test_seconds` (measured by the session that ran the " +
+      'default verification command: fast lane if split, otherwise full suite)',
+    criterion: "the next closing note's `reading.test_seconds` must be **below**",
+    remedy:
+      'run the default verification command the project docs settle on (fast lane if split, ' +
+      'otherwise full suite) and **measure** it (never estimate), then report the measured seconds in the note',
+  },
+};
+
+// ── The reading: the number the worker reports ───────────────────────────────
+
+// A number is a number and nothing else counts: the context's `reading` cell refuses a boolean (a
+// decision JSON spells out) and a string (a guess out of prose is the road that makes a threshold
+// fire on the wrong evidence), and `ctx.crossesLine` refuses a half that is not a number — a
+// missing number is "not known this pass", never 0.
+
+// ── Metrics: the declaration's names, plus the prose here ────────────────────
+
+/** The metrics the declaration accepts, merged with the prose above, in the declaration's own order; a metric with no prose here cannot be written out and is skipped. */
+function metrics(decl) {
+  const declared = objectOf(decl.metrics);
+  const readings = objectOf(decl.readings);
+  const out = [];
+  for (const [key, spec] of Object.entries(declared)) {
+    const prose = PROSE[key];
+    if (prose === undefined || spec === null || typeof spec !== 'object' || Array.isArray(spec)) {
+      continue;
+    }
+    // The source cell is checked for its shape only, the same half the sibling plugin (the one
+    // watching the issue pool) checks: a reading that names no source is not served (doctor reports
+    // it), so this metric is not judged. No fallback source is invented, and the cell rides on
+    // nothing: the metric answers `reading` / `line` / `method`. Whether the core serves the word
+    // the cell does name is the registry's question (`readingsOf` asks `servedSources` as well), and
+    // it is doctor's to report.
+    if (typeof objectOf(readings[key]).source !== 'string') continue;
+    out.push({ ...prose, ...spec, reading: key });
+  }
+  return out;
+}
+
+// ── Judgement ────────────────────────────────────────────────────────────────
+
+/**
+ * One metric's `[number, line]`, `null` when either half is missing.
+ *
+ * The comparison is the ctx seam's (`ctx.crossesLine`): the line is the last acceptable number, and
+ * reading exactly it means the debt is at the ceiling and the insertion should fire — and a half
+ * that is not a number is no crossing, never a guess.
+ */
+function wired(ctx, metric, values, lines) {
+  const value = values.get(metric.reading);
+  const line = lines.get(metric.line);
+  return ctx.crossesLine(value, line) ? [value, line] : null;
+}
+
+/** The insertion wanted right now, or `null`. */
+export async function offer(ctx) {
+  const decl = await ctx.base.declaration(import.meta.url);
+  if (decl === null) return null;
+  const declared = metrics(decl);
+  if (declared.length === 0) return null;
+
+  const lines = new Map();
+  for (const metric of declared) {
+    const value = await ctx.knob(metric.line);
+    if (value !== null && value !== undefined) lines.set(metric.line, value);
+  }
+  if (lines.size === 0) {
+    // The declaration states the factory line (60), so even a zero-config close reads a line and
+    // judges against it; "never configured, never asked, never judged" is the shape of a metric
+    // whose `default` is `null`, not this one. This branch answers only when the knob cannot be
+    // read at all — a guard, not a live zero-config path.
+    return null;
+  }
+
+  // No switch is read here: `enable_knob` is the host's gate in one place (`enabled()` in
+  // `src/plugins/host.ts`), which skips a plugin whose switch is off before this door is asked, and
+  // counts an unreadable switch as off.
+
+  const values = new Map();
+  for (const metric of declared) {
+    // The context's `reading` cell answers a number or nothing; the numeric check is its own (and
+    // `crossesLine`'), so a string or a boolean on the ticket never becomes a reading here.
+    const got = await ctx.reading(metric.reading);
+    if (got !== null) values.set(metric.reading, got);
+  }
+  if (values.size === 0) return null;
+
+  for (const metric of declared) {
+    const got = wired(ctx, metric, values, lines);
+    if (got === null) continue;
+    if (ctx.nodesInsertedBy(metric.method).length > 0) {
+      // One identity, one live node: while this metric's node is still open, the next crossing waits.
+      continue;
+    }
+    const [value, line] = got;
+    const hit = { ...metric, value, at: line };
+    hit.title = title(hit, ctx.base);
+    // What comes back is a function: the node's uuid decides where its body lands, and the uuid only
+    // exists once the node does. The body is the ctx seam's one maintenance-spec skeleton
+    // (`ctx.maintenanceSpec`), rendered from this metric's own words.
+    const words = specWords(ctx, hit);
+    hit.spec_of = (nodeId) => ctx.maintenanceSpec(nodeId, words);
+    return offerText(ctx, hit);
+  }
+  return null;
+}
+
+/**
+ * The rehearsal of `offer`: this gate only reads (the knobs and the ticket's own number), so the same question
+ * answers the same way on a rehearsal context. A rehearsal's `ctx.run` refuses — this file never calls it.
+ */
+export const offer_preview = offer;
+
+/** One number written the way the reader sees it: the engine's one spelling of it (`ctx.base.numberText`), plus the unit. */
+function shown(base, value, unit) {
+  return `${base.numberText(value)}${unit}`;
+}
+
+/** This crossing, as the core reads it: what to insert, plus the few sentences around it. */
+function offerText(ctx, hit) {
+  const target = objectOf(ctx.target);
+  const targetId = typeof target.id === 'string' ? target.id : '';
+  const closed = typeof ctx.nodeId === 'string' ? ctx.nodeId : '';
+  const reading = shown(ctx.base, hit.value, hit.unit);
+  const line = shown(ctx.base, hit.at, hit.unit);
+  const cycleId = objectOf(ctx.cycle).id;
+  const note =
+    `${hit.subject} read ${reading}, over the line ${line} in force for this close ` +
+    `(the \`${hit.line}\` knob): a node is inserted between the just-closed ${closed.slice(0, 8)} ` +
+    `and the ${target.title || targetId} it had picked. No session was opened, ` +
+    `and the inserted node is not pinned: which node the next dispatch picks is the usual ` +
+    `ranking's call (on a line that fills several slots, this same close may have pinned ` +
+    `the rest of its fill). After committing and pushing: ` +
+    `\`plan --cycle ${cycleId} --json\`, then \`hold <that node> --cycle ${cycleId}\` and ` +
+    `\`dispatch ${cycleId}\` — or the composed \`advance --cycle ${cycleId}\`.`;
+  return {
+    title: hit.title,
+    identity: hit.method,
+    spec_of: hit.spec_of,
+    why: `${hit.reading} = ${reading} (line ${line})`,
+    note,
+  };
+}
+
+// ── The node's own body ──────────────────────────────────────────────────────
+
+/** The node's title: which reading was measured, which line, one line of words for people. */
+function title(hit, base) {
+  return `Maintenance: ${hit.subject} = ${shown(base, hit.value, hit.unit)}, ` +
+    `over the line ${shown(base, hit.at, hit.unit)}`;
+}
+
+/** What this debt's next judgement reads: the wall clock only the session that ran the verification can measure, and the ticket's form points this field out. */
+function closingReading(hit, base) {
+  return `- in the note's \`-o\`, carry \`"reading": {"${hit.reading}": <measured number>}\`` +
+    ' (the form points this slot out), so the next close can judge whether it is back ' +
+    'under the line.\n';
+}
+
+/** The policy words of this metric's own section ("How to do it"): the two knobs the work must respect, handed to the ctx seam's skeleton as the section's extra bullets. */
+const POLICY_BULLETS = [
+  '- respect the active `test_audit_delete` (`conservative` / `strict`) and `test_audit_split` (`on` / `off`) ' +
+  'knobs; if those constraints prevent pulling the reading under the line, report `failed` with the measured ' +
+  'seconds and leave this debt out in the open.',
+];
+
+/**
+ * The words this metric hands the engine's one maintenance-spec skeleton (`ctx.maintenanceSpec`):
+ * the PROSE pairing above, the read and the line in force, the closing paragraph of this metric's
+ * own (what the next close reads), and the policy bullets of its own section. The sections and the
+ * landing path are the seam's; no project function name, file path or line number of this project is
+ * handed in — which files to touch is the node's own business, and a guessed template is a template
+ * that lies.
+ */
+function specWords(ctx, hit) {
+  return {
+    subject: hit.subject,
+    where: hit.where,
+    value: hit.value,
+    unit: hit.unit ?? '',
+    line: hit.at,
+    lineKnob: hit.line,
+    method: hit.method,
+    criterion: hit.criterion,
+    remedy: hit.remedy,
+    closingReading: closingReading(hit, ctx.base),
+    howExtras: POLICY_BULLETS,
+  };
+}

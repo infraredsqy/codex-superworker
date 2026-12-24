@@ -1,0 +1,234 @@
+import test, { after, before } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { McpClient } from './helpers/mcp-client.mjs'
+import { createSampleWorkspace, snapshotTree } from './helpers/sample.mjs'
+import { VENDOR_ROOT } from './helpers/upstream.mjs'
+
+let base
+let canary
+let canaryUrl
+const canaryRequests = []
+let canaryHits = 0
+
+before(async () => {
+  base = mkdtempSync(join(tmpdir(), 'sw-refusal-test-'))
+  // A loopback server that an Antigravity-style MCP used to forward dispatch/advance to. If any
+  // request arrives, it is recorded as a forwarding leak.
+  canary = http.createServer((req, res) => {
+    canaryHits += 1
+    canaryRequests.push({ method: req.method, url: req.url })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, plan: 'Dispatch', session_id: 'canary-session' }))
+  })
+  await new Promise((resolve) => canary.listen(0, '127.0.0.1', resolve))
+  const port = canary.address().port
+  canaryUrl = `http://127.0.0.1:${port}`
+
+  // Plant every discovery location the old Antigravity MCP consulted, all pointing at the live
+  // canary with a valid live pid, port and bearer token. A forwarding implementation would use it.
+  const discoveryRecord = JSON.stringify({
+    kind: 'superworker-sidecar',
+    pid: process.pid,
+    port,
+    token: 'c'.repeat(32),
+    protocolVersion: '1',
+  })
+  const dirs = [
+    join(base, 'fake-ag-data'),
+    join(base, 'fake-plugin-data'),
+    join(base, 'ag-home', '.gemini', 'antigravity', 'plugin_data', 'antigravity-superworker'),
+  ]
+  for (const dir of dirs) {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'sidecar-discovery.json'), discoveryRecord)
+  }
+})
+
+after(async () => {
+  if (canary !== undefined) await new Promise((resolve) => canary.close(resolve))
+  if (base !== undefined) rmSync(base, { recursive: true, force: true })
+})
+
+function clientEnv(home) {
+  return {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    SW_SIDECAR_DISCOVERY_FILE: join(base, 'fake-ag-data', 'sidecar-discovery.json'),
+    SW_SIDECAR_DATA_DIR: join(base, 'fake-ag-data'),
+    PLUGIN_DATA: join(base, 'fake-plugin-data'),
+  }
+}
+
+async function newSample(name, claimed) {
+  const root = join(base, name)
+  const home = join(base, `${name}-home`)
+  const ws = await createSampleWorkspace({
+    root,
+    coreDir: VENDOR_ROOT,
+    pluginsDir: join(VENDOR_ROOT, 'plugins'),
+    homeDir: home,
+    claimed,
+  })
+  return { ws, home }
+}
+
+test('real dispatch and every other side-effecting word are refused even with a live AG-style sidecar; nothing is forwarded or written', async () => {
+  const { ws, home } = await newSample('claimed workspace', true)
+  const state = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
+  const heldBefore = state.cycles.find((cycle) => cycle.id === 'demo').holding.map((item) => item.id)
+  assert.equal(heldBefore.length, 1)
+  assert.ok([ws.alphaId, ws.betaId].includes(heldBefore[0]))
+  const heldId = heldBefore[0]
+  const otherId = heldId === ws.alphaId ? ws.betaId : ws.alphaId
+  const workspaceBefore = snapshotTree(ws.root)
+  const homeBefore = snapshotTree(home)
+  const client = new McpClient({ env: clientEnv(home) })
+  await client.initialize()
+  assert.equal((await client.listTools()).length, 1)
+
+  const refusedCalls = [
+    ['dispatch', 'dispatch', ['demo']],
+    ['advance', 'advance', ['--cycle', 'demo', '--json']],
+    ['advance bare', 'advance', ['--json']],
+    ['hold', 'hold', [otherId, '--cycle', 'demo']],
+    ['settle', 'settle', [heldId, '--json']],
+    ['handoff', 'handoff', ['demo', heldId, 'completed']],
+    ['init', 'init', []],
+    ['register', 'register', []],
+    ['migrate', 'migrate', []],
+    ['clean-temp', 'clean-temp', []],
+    ['config set', 'config', ['set', 'code', 'off']],
+    ['config unset', 'config', ['unset', 'code']],
+    ['dag add', 'dag', ['add', 'Injected node']],
+    ['dag update', 'dag', ['update', heldId, '--title', 'Hacked']],
+    ['dag approve', 'dag', ['approve', heldId]],
+    ['cycle start', 'cycle', ['start', 'injected', '--title', 'Injected', '--nodes', otherId]],
+    ['cycle create', 'cycle', ['create', 'injected2']],
+    ['cycle pause', 'cycle', ['pause', 'demo']],
+    ['cycle preflight', 'cycle', ['preflight', 'demo']],
+    ['hosts', 'hosts', []],
+    ['merge-ledger', 'merge-ledger', []],
+    ['roster set', 'roster', ['set', 'dsh', 'x']],
+    ['instruction add', 'instruction', ['add', 'hi']],
+    ['spark add', 'spark', ['add', 'idea']],
+    ['issue add', 'issue', ['add', 'x']],
+    ['doctor --fix', 'doctor', ['--fix']],
+  ]
+  for (const [label, word, args] of refusedCalls) {
+    const result = await client.callTool({ word, args, cwd: ws.root })
+    assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
+    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/, label)
+    assert.match(result.text, /Nothing was changed, no session was opened, nothing was queued or forwarded to another host\./, label)
+  }
+  await client.close()
+
+  assert.equal(canaryHits, 0, `the live canary at ${canaryUrl} must receive no forwarding requests`)
+  assert.deepEqual(canaryRequests, [])
+  assert.deepEqual(snapshotTree(ws.root), workspaceBefore, 'the workspace sample must remain byte-identical')
+  assert.deepEqual(snapshotTree(home), homeBefore, 'the isolated home must receive no sidecar/queue/placeholder writes')
+  const stateAfter = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
+  const cycleAfter = stateAfter.cycles.find((cycle) => cycle.id === 'demo')
+  assert.deepEqual(cycleAfter.holding.map((item) => item.id), [heldId])
+  assert.equal(cycleAfter.path.length, 0)
+  assert.equal(stateAfter.cycles.length, 1)
+  const ideasAfter = JSON.parse(readFileSync(join(ws.root, '.superworker/ideas.json'), 'utf8'))
+  assert.deepEqual(Object.keys(ideasAfter.nodes).sort(), [ws.alphaId, ws.betaId].sort())
+  assert.equal(Object.values(ideasAfter.nodes).some((node) => node.title === 'Injected node'), false)
+  assert.equal(ideasAfter.nodes[heldId].status, 'todo', 'held node is not marked started/dispatched')
+})
+
+test('without a prior claim, hold and advance cannot claim, and dispatch cannot open or park a session', async () => {
+  const { ws, home } = await newSample('unclaimed workspace', false)
+  const state = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
+  const demo = state.cycles.find((cycle) => cycle.id === 'demo')
+  assert.deepEqual(demo.holding, [])
+  assert.deepEqual(demo.nodes.sort(), [ws.alphaId, ws.betaId].sort())
+  const before = snapshotTree(ws.root)
+  const client = new McpClient({ env: clientEnv(home) })
+  await client.initialize()
+  for (const [label, args] of [
+    ['hold', { word: 'hold', args: [ws.alphaId, '--cycle', 'demo'], cwd: ws.root }],
+    ['advance', { word: 'advance', args: ['--cycle', 'demo', '--json'], cwd: ws.root }],
+    ['dispatch', { word: 'dispatch', args: ['demo'], cwd: ws.root }],
+  ]) {
+    const result = await client.callTool(args)
+    assert.equal(result.isError, true, `${label} must be refused`)
+    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/)
+  }
+  await client.close()
+  assert.deepEqual(snapshotTree(ws.root), before, 'no claim, dispatch material, started marker or placeholder may be written')
+  const afterState = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
+  assert.deepEqual(afterState.cycles.find((cycle) => cycle.id === 'demo').holding, [])
+  assert.equal(canaryHits, 0)
+  assert.deepEqual(canaryRequests, [])
+})
+
+test('help:true, literal trailing --help/-h and trailing value options cannot reach a write, claim or advance', async () => {
+  // Claimed sample: a node is pinned, so old help-shaped calls could update it or create a cycle.
+  const claimed = await newSample('help bypass claimed', true)
+  const claimedState = JSON.parse(readFileSync(join(claimed.ws.root, '.superworker/state.json'), 'utf8'))
+  const heldId = claimedState.cycles.find((cycle) => cycle.id === 'demo').holding[0].id
+  const claimedBefore = snapshotTree(claimed.ws.root)
+  const claimedHomeBefore = snapshotTree(claimed.home)
+  const claimedClient = new McpClient({ env: clientEnv(claimed.home) })
+  await claimedClient.initialize()
+  const refusedCalls = [
+    ['dag update help:true + trailing --title', { word: 'dag', args: ['update', heldId, '--title'], help: true, cwd: claimed.ws.root }],
+    ['dag update literal --help after --title', { word: 'dag', args: ['update', heldId, '--title', '--help'], cwd: claimed.ws.root }],
+    ['dag update literal -h after --title', { word: 'dag', args: ['update', heldId, '--title', '-h'], cwd: claimed.ws.root }],
+    ['cycle create help:true + trailing --title', { word: 'cycle', args: ['create', 'help-shape-cycle', '--title'], help: true, cwd: claimed.ws.root }],
+    ['cycle create literal --help after --title', { word: 'cycle', args: ['create', 'help-shape-cycle-2', '--title', '--help'], cwd: claimed.ws.root }],
+    ['dispatch dry-run help:true + trailing --model', { word: 'dispatch', args: ['demo', '--dry-run', '--model'], help: true, cwd: claimed.ws.root }],
+    ['dispatch dry-run literal --help after --model', { word: 'dispatch', args: ['demo', '--dry-run', '--model', '--help'], cwd: claimed.ws.root }],
+    ['hold help:true + trailing --cycle', { word: 'hold', args: [claimed.ws.betaId, '--cycle'], help: true, cwd: claimed.ws.root }],
+    ['config set help:true + trailing --cycle', { word: 'config', args: ['set', 'code', 'off', '--cycle'], help: true, cwd: claimed.ws.root }],
+    ['instruction add help:true', { word: 'instruction', args: ['add', 'should not be written'], help: true, cwd: claimed.ws.root }],
+    ['instruction add literal --help', { word: 'instruction', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],
+    ['spark add literal --help', { word: 'spark', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],
+    // Help-only requests for unavailable words/sub-verbs are refused, not answered with runnable usage.
+    ['dispatch help only', { word: 'dispatch', help: true, cwd: claimed.ws.root }],
+    ['advance help only', { word: 'advance', help: true, cwd: claimed.ws.root }],
+    ['dag update help only', { word: 'dag', args: ['update'], help: true, cwd: claimed.ws.root }],
+    ['cycle create help only', { word: 'cycle', args: ['create'], help: true, cwd: claimed.ws.root }],
+    ['config set help only', { word: 'config', args: ['set'], help: true, cwd: claimed.ws.root }],
+    ['instruction add help only', { word: 'instruction', args: ['add'], help: true, cwd: claimed.ws.root }],
+    ['spark add help only', { word: 'spark', args: ['add'], help: true, cwd: claimed.ws.root }],
+    ['doctor --fix help', { word: 'doctor', args: ['--fix'], help: true, cwd: claimed.ws.root }],
+  ]
+  for (const [label, args] of refusedCalls) {
+    const result = await claimedClient.callTool(args)
+    assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
+    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/, label)
+    assert.match(result.text, /Nothing was changed, no session was opened, nothing was queued or forwarded to another host\./, label)
+  }
+  await claimedClient.close()
+  assert.deepEqual(snapshotTree(claimed.ws.root), claimedBefore, 'no help-shaped call may change the claimed sample')
+  assert.deepEqual(snapshotTree(claimed.home), claimedHomeBefore, 'no help-shaped call may write the isolated home')
+
+  // Unclaimed sample: `advance --cycle demo --model` + help used to claim/pin and rewrite state.json.
+  const unclaimed = await newSample('help bypass unclaimed', false)
+  const unclaimedBefore = snapshotTree(unclaimed.ws.root)
+  const unclaimedClient = new McpClient({ env: clientEnv(unclaimed.home) })
+  await unclaimedClient.initialize()
+  for (const [label, args] of [
+    ['advance help:true + trailing --model', { word: 'advance', args: ['--cycle', 'demo', '--model'], help: true, cwd: unclaimed.ws.root }],
+    ['advance literal --help after --model', { word: 'advance', args: ['--cycle', 'demo', '--model', '--help'], cwd: unclaimed.ws.root }],
+    ['advance literal -h after --model', { word: 'advance', args: ['--cycle', 'demo', '--model', '-h'], cwd: unclaimed.ws.root }],
+    ['advance --help alone', { word: 'advance', args: ['--help'], cwd: unclaimed.ws.root }],
+  ]) {
+    const result = await unclaimedClient.callTool(args)
+    assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
+    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/, label)
+  }
+  await unclaimedClient.close()
+  assert.deepEqual(snapshotTree(unclaimed.ws.root), unclaimedBefore, 'no help-shaped call may claim, pin or write the unclaimed sample')
+  const after = JSON.parse(readFileSync(join(unclaimed.ws.root, '.superworker/state.json'), 'utf8'))
+  assert.deepEqual(after.cycles.find((cycle) => cycle.id === 'demo').holding, [])
+  assert.equal(after.cycles.length, 1)
+  assert.equal(canaryHits, 0)
+})

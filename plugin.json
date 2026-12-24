@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "codex-superworker",
+  "version": "0.1.0",
+  "description": "SuperWorker for Codex: the DSH engine and skills bundled locally with one read-only superworker stdio tool (phase 1 never dispatches).",
+  "author": {
+    "name": "codex-superworker"
+  },
+  "keywords": [
+    "superworker",
+    "pipeline",
+    "codex"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "SuperWorker",
+        "shortDescription": "Read SuperWorker pipelines locally; phase 1 is read-only and never dispatches.",
+        "longDescription": "Bundles the DSH SuperWorker engine, plugins, activation guides and skills for Codex. The single superworker tool answers help, workspace checks and read-only pipeline queries. Real dispatch, claiming and writes are refused in this phase.",
+        "developerName": "codex-superworker",
+        "category": "Productivity",
+        "capabilities": [
+          "Read"
+        ]
+      }
+    }
+  }
+}

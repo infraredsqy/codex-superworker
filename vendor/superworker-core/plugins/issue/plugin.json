@@ -1,0 +1,65 @@
+{
+  "name": "issue",
+  "summary": "a crossed issue-pool line inserts a node into the graph",
+  "enable_knob": "issue_pool",
+  "timing": "close",
+  "action": "insert",
+  "requires": ["code"],
+  "commands": {
+    "issue": {
+      "summary": "the issue pool",
+      "keep_name": false
+    }
+  },
+  "sources": {
+    "pool": {
+      "by": "pool_weight"
+    }
+  },
+  "files": [
+    "tools/commands.mjs",
+    "tools/storage.mjs"
+  ],
+  "knobs": {
+    "issue_pool": {
+      "kind": "switch",
+      "default": "off",
+      "summary": "whether a crossed issue-pool line inserts a node at the close"
+    },
+    "issue_pool_weight_limit": {
+      "kind": "number",
+      "default": 40,
+      "summary": "the issue pool's weighted sum the next close must read below"
+    },
+    "issue_pool_host": {
+      "kind": "word",
+      "default": null,
+      "layers": ["cycle", "project", "global"],
+      "summary": "which host the inserted maintenance node opens on; unset follows the line and project generic host, then the driving host"
+    },
+    "issue_pool_model": {
+      "kind": "routes",
+      "default": null,
+      "layers": ["cycle", "project", "global"],
+      "summary": "which model the inserted maintenance node opens with, per host: a map of host name to that host's own bound selection -- the route, with an optional thinking effort beside it (an effort never lands without its model, and restating a model without one resets to the model's default effort); unset follows the line and project generic model, then the host's own default"
+    },
+    "issue_pool_on_offline": {
+      "kind": "word",
+      "values": ["skip", "fallback", "wait"],
+      "default": "skip",
+      "layers": ["cycle", "project", "global"],
+      "summary": "what this close does when the routed host is offline: skip the insert and keep the main line moving, fall back to the driving host and re-resolve the model, or insert anyway and wait for the host"
+    }
+  },
+  "readings": {
+    "issue_pool_weight": {
+      "source": "pool"
+    }
+  },
+  "metrics": {
+    "issue_pool_weight": {
+      "line": "issue_pool_weight_limit",
+      "method": "sw-issue-repair"
+    }
+  }
+}
