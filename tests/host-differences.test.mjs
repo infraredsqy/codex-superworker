@@ -317,10 +317,13 @@ test('every action-rule line in the 17 qualified docs is qualified and every ful
   // production rule is weakened without updating this invariant, the regenerated docs lose their
   // markers and this scan goes red.
   const actionPatterns = [
-    /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster|hosts)\b/i,
+    // `hosts` and `cycle preflight` are exposed read-only planning queries in this phase, so lines
+    // naming them are no longer marked as unexecutable upstream semantics (kept in lockstep with
+    // scripts/host-adaptation.mjs).
+    /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster)\b/i,
     /config\s+(?:set|unset)\b/,
     /\bdag\s+(?:add|update|rm|split|status|approve|revive|depend|undepend)\b/,
-    /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm|preflight)\b/,
+    /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm)\b/,
     /\b(?:spark|instruction|issue)\s+(?:add|update|promote|done|drop|resolve|reject|acknowledge|remove|mark|revive|rm)\b/,
     /\bdoctor\b[^\n]*--fix/,
     /\bgit(?: -C \S+)?\s+(?:add|commit|push|pull|rebase|merge|rm|worktree|branch|reset|checkout|clean|fetch|clone)\b/i,

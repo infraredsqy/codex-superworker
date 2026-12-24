@@ -2,17 +2,21 @@
 /**
  * The Codex SuperWorker plugin's only MCP server: one stdio tool named `superworker`.
  *
- * Phase 1 is deliberately read-only. The tool answers help, `version`, `doctor`, `plan` and an
- * allowlist of pure workspace queries by calling the bundled DSH engine in this process. Every
- * other word or sub-verb is refused here by the read-only policy, before the engine or any child
- * process is touched: help flags and `help:true` never authorize a refused word, and there is no
- * session opener, no sidecar discovery, no HTTP forwarding, no queue and no placeholder record.
+ * Phase 1 is deliberately read-only. The tool answers help, `version`, `doctor`, `plan`, the
+ * read-only planning surface (graph queries, `hosts` discovery with targeted per-host model
+ * catalogs, `cycle preflight` selection checks and the no-side-effect `dispatch <cycle>
+ * --dry-run` rehearsal) by calling the bundled DSH engine in this process. Every other word or
+ * sub-verb is refused here by the read-only policy, before the engine or any child process is
+ * touched: help flags and `help:true` never authorize a refused word, and there is no session
+ * opener, no sidecar discovery for forwarding, no HTTP forwarding, no queue and no placeholder
+ * record.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createHostsProbe } from './hosts-probe.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(MODULE_DIR, '..')
@@ -22,12 +26,12 @@ const TOOL_NAME = 'superworker'
 const HELP_WORDS = new Set(['help', '--help', '-h'])
 
 /** Top-level words that never write and never touch a host. */
-export const READ_ONLY_TOP = Object.freeze(['version', 'doctor', 'plan'])
+export const READ_ONLY_TOP = Object.freeze(['version', 'doctor', 'plan', 'hosts'])
 
 /** The only sub-verbs exposed per group/plugin command in phase 1. */
 export const READ_ONLY_SUBVERBS = Object.freeze({
   dag: Object.freeze(['list', 'info', 'context', 'search', 'open', 'validate', 'help']),
-  cycle: Object.freeze(['list', 'current', 'show']),
+  cycle: Object.freeze(['list', 'current', 'show', 'preflight']),
   config: Object.freeze(['list', 'get', 'describe']),
   session: Object.freeze(['show', 'list']),
   instruction: Object.freeze(['list']),
@@ -46,8 +50,8 @@ function readOnlySubverbsOf(word) {
 
 /** Words whose effects are intentionally refused in phase 1 (for a precise refusal message). */
 const SIDE_EFFECT_WORDS = new Set([
-  'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'dispatch', 'clean-temp',
-  'handoff', 'hosts', 'merge-ledger', 'roster', 'issue',
+  'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'clean-temp',
+  'handoff', 'merge-ledger', 'roster', 'issue',
 ])
 
 const INPUT_SCHEMA = {
@@ -209,6 +213,20 @@ export function evaluatePolicy(argv = []) {
     return { allowed: true, scope: 'workspace' }
   }
   if (word === 'plan') return { allowed: true, scope: 'workspace' }
+  if (word === 'hosts') return { allowed: true, scope: 'hosts' }
+  if (word === 'dispatch') {
+    // Only the engine's own rehearsal is exposed: `dispatch <cycle> --dry-run` opens nothing,
+    // claims nothing and writes nothing. A real dispatch — with or without any help flag — is
+    // refused here, and every other spelling of the rehearsal flag is refused with it.
+    if (!list.slice(1).includes('--dry-run')) {
+      return {
+        allowed: false,
+        scope: 'refused',
+        reason: '`dispatch` would open real sessions and is refused in the read-only phase-1 entry; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed',
+      }
+    }
+    return { allowed: true, scope: 'workspace', word, sub: 'dry-run' }
+  }
   const subverbs = readOnlySubverbsOf(word)
   if (subverbs !== undefined) {
     const rest = list.slice(1)
@@ -261,9 +279,9 @@ function helpArgvOf(args = {}) {
 /** The phase-1 allowed/refused notice placed ahead of upstream help reference text. */
 export function phaseOneHelpNotice(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return '> **Codex phase-1 read-only help (takes precedence over the upstream reference below)**: this plugin production entry currently exposes only these read-only capabilities — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan`, and `dag list|info|context|search|open|validate|help`, `cycle list|current|show`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`. Every other word and sub-verb (including `init`, `register`, `migrate`, `hold`, `settle`, `advance`, `dispatch`, `clean-temp`, `handoff`, `hosts`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config set`, `config unset`, `dag add`, `dag update`, `dag rm`, `dag split`, `cycle create`, `cycle start`, `cycle add`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop` and any unlisted writing/dispatching sub-verb) is refused in this phase: no ledger write, no claim or placeholder, no session opened, nothing queued or forwarded. A help request for a refused word or sub-verb is refused too. The text below is the bundled upstream engine\'s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
+    return '> **Codex phase-1 read-only help (takes precedence over the upstream reference below)**: this plugin production entry currently exposes only these read-only capabilities — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), and `dispatch <cycle> --dry-run` (a no-side-effect dispatch rehearsal: nothing claimed, nothing written, no session opened). Every other word and sub-verb (including `init`, `register`, `migrate`, `hold`, `settle`, `advance`, `dispatch` without `--dry-run`, `clean-temp`, `handoff`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config set`, `config unset`, `dag add`, `dag update`, `dag rm`, `dag split`, `cycle create`, `cycle start`, `cycle add`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop` and any unlisted writing/dispatching sub-verb) is refused in this phase: no ledger write, no claim or placeholder, no session opened, nothing queued or forwarded. A help request for a refused word or sub-verb is refused too. Host and model listings are planning readings only: listing a model does not mean execution capability exists, and this entry never dispatches anything. The text below is the bundled upstream engine\'s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
   }
-  return '> **Codex 第一阶段只读帮助（优先于下方上游参考）**：本插件生产入口目前只开放以下只读能力——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`，以及 `dag list|info|context|search|open|validate|help`、`cycle list|current|show`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`。其余词与子词（包括 `init`、`register`、`migrate`、`hold`、`settle`、`advance`、`dispatch`、`clean-temp`、`handoff`、`hosts`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config set`、`config unset`、`dag add`、`dag update`、`dag rm`、`dag split`、`cycle create`、`cycle start`、`cycle add`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词）在本阶段一律被拒绝：不写台账、不认领或占位、不开会话、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
+  return '> **Codex 第一阶段只读帮助（优先于下方上游参考）**：本插件生产入口目前只开放以下只读能力——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），以及 `dispatch <cycle> --dry-run`（无副作用的派发预演：不认领、不落盘、不开会话）。其余词与子词（包括 `init`、`register`、`migrate`、`hold`、`settle`、`advance`、不带 `--dry-run` 的 `dispatch`、`clean-temp`、`handoff`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config set`、`config unset`、`dag add`、`dag update`、`dag rm`、`dag split`、`cycle create`、`cycle start`、`cycle add`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词）在本阶段一律被拒绝：不写台账、不认领或占位、不开会话、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，本入口不会派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
 }
 
 /**
@@ -353,7 +371,7 @@ function projectOverridesOf(argv) {
  * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot` and `language`;
  * the production stdio entry uses the packaged vendor root and the engine's normal home default.
  */
-export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, language, pluginRoot = PLUGIN_ROOT, gitRunner = hostGitRunner() } = {}) {
+export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, language, pluginRoot = PLUGIN_ROOT, gitRunner = hostGitRunner(), hostsProbe } = {}) {
   let enginePromise
   const getEngine = () => {
     if (enginePromise === undefined) {
@@ -364,6 +382,10 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
   const metadataPromise = readPluginMetadata()
   const pluginsDir = join(vendorRoot, 'plugins')
   const neutralRoot = pluginRoot
+  // One probe per handler: door discovery, targeted per-host model catalogs (the driving host's
+  // local Codex catalog included) and the read-only preflight checks `cycle preflight` asks for.
+  // Tests may hand a complete probe in; production builds the real one.
+  const probe = hostsProbe ?? createHostsProbe(homeDir === undefined ? {} : { homeDir })
 
   async function callTool(rawArguments) {
     const validated = validateToolArguments(rawArguments)
@@ -421,6 +443,29 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       return { result: engineResult(outcome) }
     }
 
+    // Host discovery and targeted model catalogs: machine-level planning reads. cwd is optional —
+    // given, it only feeds the workspace's own route settings into the effort warnings.
+    if (policy.scope === 'hosts') {
+      let root = neutralRoot
+      if (args.cwd !== undefined && args.cwd.trim() !== '') {
+        const dir = validateAbsoluteDirectory(args.cwd, 'cwd')
+        if (!dir.ok) return { result: toolError(`Invalid arguments for superworker: ${dir.error}. Nothing was run.`) }
+        root = dir.path
+      }
+      const outcome = await engine.answer(argv, {
+        root,
+        pluginsDir,
+        packageRoot: vendorRoot,
+        drivingHost: 'codex',
+        language: chosenLanguage,
+        hostsProbe: probe,
+        preflightHost: probe.preflight,
+        readInput: () => Promise.reject(new Error('an MCP tool call has no input stream')),
+        ...(homeDir === undefined ? {} : { homeDir }),
+      })
+      return { result: engineResult(outcome) }
+    }
+
     if (policy.scope === 'help') {
       let root = neutralRoot
       if (args.cwd !== undefined && args.cwd.trim() !== '') {
@@ -470,6 +515,8 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       packageRoot: vendorRoot,
       drivingHost: 'codex',
       language: chosenLanguage,
+      hostsProbe: probe,
+      preflightHost: probe.preflight,
       git: gitRunner,
       readInput: () => Promise.reject(new Error('an MCP tool call has no input stream')),
       ...(homeDir === undefined ? {} : { homeDir }),
@@ -506,7 +553,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         tools: [{
           name: TOOL_NAME,
           title: 'SuperWorker (read-only)',
-          description: `${what}. One read-only tool for the active workspace passed in cwd. Phase 1 exposes only help, workspace checks (version/doctor without --fix) and the read-only query allowlist. help:true answers the phase-1 allowed/refused notice plus the upstream reference for the read-only index, a read-only word, or a read-only sub-verb; a help request for a refused word or sub-verb is refused as well. Dispatch, claim, write and relay words are refused whatever flags or help fields accompany them.`,
+          description: `${what}. One read-only planning tool for the active workspace passed in cwd. Phase 1 exposes only help, workspace checks (version/doctor without --fix), the read-only query allowlist, host discovery with targeted per-host model catalogs (hosts, hosts --models <host>), selection preflight (cycle preflight) and the no-side-effect dispatch rehearsal (dispatch <cycle> --dry-run). help:true answers the phase-1 allowed/refused notice plus the upstream reference for the read-only index, a read-only word, or a read-only sub-verb; a help request for a refused word or sub-verb is refused as well. Real dispatch, claim, write and relay words are refused whatever flags or help fields accompany them; host and model listings are planning readings only and never mean anything was dispatched.`,
           inputSchema: INPUT_SCHEMA,
           annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
         }],

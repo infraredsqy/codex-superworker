@@ -4,7 +4,7 @@ description: 扫描项目代码发现尚未入池的质量债并入库，同时�
 disable-model-invocation: true
 ---
 
-> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别与基础查询。所有写入、认领、收尾、派发、接力与跨宿主命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、`dispatch`、`advance`、`hosts` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。
+> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）。所有写入、认领、收尾、真实派发与接力命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、不带 `--dry-run` 的 `dispatch`、`advance` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。
 
 # sw-issue-scan
 

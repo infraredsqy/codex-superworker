@@ -15,11 +15,11 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const SUPPORTED_LANGS = ['en', 'zh']
 
 const ZH_BANNER = [
-  '> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别与基础查询。所有写入、认领、收尾、派发、接力与跨宿主命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、`dispatch`、`advance`、`hosts` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。',
+  '> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）。所有写入、认领、收尾、真实派发与接力命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、不带 `--dry-run` 的 `dispatch`、`advance` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。',
 ].join('\n')
 
 const EN_BANNER = [
-  '> **Codex phase-1 boundary (this plugin production entry overrides anything below)**: this Codex plugin exposes a **read-only entry** only — help, workspace identification and basic queries. Every write, claim, close, dispatch, relay or cross-host word (`init`, `config set`, `dag add`, `cycle start`, `hold`, `handoff`, `settle`, `dispatch`, `advance`, `hosts`, ...) is refused by the entry; no session is opened, queued, parked or forwarded to DSH, Antigravity or another host. Never bypass this with the command line, direct engine calls or another host. Upstream flows and read-only facts below are kept as reference; every imperative below about writing, creating/editing nodes, dispatching subagents, running the execution loop, committing or pushing is upstream semantics only — Codex phase 1 does not execute or expose it and never substitutes native subagents, git commits or pushes; tell the user honestly that the phase does not expose it.',
+  '> **Codex phase-1 boundary (this plugin production entry overrides anything below)**: this Codex plugin exposes a **read-only entry** only — help, workspace identification, planning queries (`plan` graph reading, the `dag`/`cycle`/`config`/`session` read-only queries, `cycle preflight` selection checks), host and model discovery (`hosts` discovers reachable hosts first, `hosts --models <host>` asks one named host only) and the no-side-effect dispatch rehearsal (`dispatch <cycle> --dry-run`). Every write, claim, close, real dispatch or relay word (`init`, `config set`, `dag add`, `cycle start`, `hold`, `handoff`, `settle`, `dispatch` without `--dry-run`, `advance`, ...) is refused by the entry; no session is opened, queued, parked or forwarded to DSH, Antigravity or another host. Host and model listings are planning readings only: listing a model never means execution capability exists, and nothing is ever dispatched. Never bypass this with the command line, direct engine calls or another host. Upstream flows and read-only facts below are kept as reference; every imperative below about writing, creating/editing nodes, dispatching subagents, running the execution loop, committing or pushing is upstream semantics only — Codex phase 1 does not execute or expose it and never substitutes native subagents, git commits or pushes; tell the user honestly that the phase does not expose it.',
 ].join('\n')
 
 const ZH_ROUTE_STEP5_FIND = [
@@ -30,7 +30,7 @@ const ZH_ROUTE_STEP5_FIND = [
 
 const ZH_ROUTE_STEP5_REPLACE = [
   '看用户是否要求立刻起跑。**Codex 第一阶段一律不起跑**：',
-  '- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start/create/add`、`hold`、`dispatch`、`advance` 与 `cycle preflight` 都会被只读入口拒绝，宿主不会开新会话；不得改用命令行、DSH、Antigravity 或后台服务代跑。只向用户如实说明只读入口可以查图，但落线、起跑与交钥匙尚未开放；[`docs/cycle-launch.md`](docs/cycle-launch.md) 仅作上游语义的只读参考（已由 Codex 适配覆盖）。',
+  '- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start/create/add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被只读入口拒绝，宿主不会开新会话；`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、DSH、Antigravity 或后台服务代跑。只向用户如实说明只读入口可以查图、校验与预演，但落线、起跑与交钥匙尚未开放；[`docs/cycle-launch.md`](docs/cycle-launch.md) 仅作上游语义的只读参考（已由 Codex 适配覆盖）。',
   '- **暂不起跑**：不落线、不起跑；本阶段同样不写入图或记录，只做只读查询与汇报。',
 ].join('\n')
 
@@ -74,7 +74,7 @@ const EN_ROUTE_STEP5_FIND = [
 
 const EN_ROUTE_STEP5_REPLACE = [
   'Check whether the user asked to run now. **In Codex phase 1 nothing launches**:',
-  '- **Run immediately (upstream default)**: **do not execute in this phase**. `cycle start/create/add`, `hold`, `dispatch`, `advance` and `cycle preflight` are all refused by the read-only entry, and no host opens a session; do not bypass with the command line, DSH, Antigravity or a background service. Tell the user honestly that the read-only entry can query the graph but landing, launching and key hand-over are not exposed; [`docs/cycle-launch.md`](docs/cycle-launch.md) is kept only as upstream reference (overlaid for Codex).',
+  '- **Run immediately (upstream default)**: **do not execute in this phase**. `cycle start/create/add`, `hold`, `dispatch` (the real one) and `advance` are all refused by the read-only entry, and no host opens a session; `cycle preflight` and `dispatch <cycle> --dry-run` are only side-effect-free read-only checks/rehearsals and launch nothing. Do not bypass with the command line, DSH, Antigravity or a background service. Tell the user honestly that the read-only entry can query, check and rehearse, but landing, launching and key hand-over are not exposed; [`docs/cycle-launch.md`](docs/cycle-launch.md) is kept only as upstream reference (overlaid for Codex).',
   '- **Not running now**: no landing, no launch; this phase also writes no graph or records — only read-only queries and reports.',
 ].join('\n')
 
@@ -336,10 +336,13 @@ export const PHASE1_ACTION_DOCS = Object.freeze([
 ])
 
 const ACTION_LINE_PATTERNS = [
-  /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster|hosts)\b/i,
+  // `hosts` is an exposed read-only planning query in this phase, so lines naming it are no
+  // longer marked as unexecutable upstream semantics; the entry decides availability.
+  /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster)\b/i,
   /config\s+(?:set|unset)\b/,
   /\bdag\s+(?:add|update|rm|split|status|approve|revive|depend|undepend)\b/,
-  /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm|preflight)\b/,
+  // `cycle preflight` is likewise an exposed read-only check in this phase.
+  /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm)\b/,
   /\b(?:spark|instruction|issue)\s+(?:add|update|promote|done|drop|resolve|reject|acknowledge|remove|mark|revive|rm)\b/,
   /\bdoctor\b[^\n]*--fix/,
   /\bgit(?: -C \S+)?\s+(?:add|commit|push|pull|rebase|merge|rm|worktree|branch|reset|checkout|clean|fetch|clone)\b/i,

@@ -6,8 +6,10 @@
  * real Codex app-server (no login needed for plugin/skill/MCP inventory and direct MCP tool calls)
  * and drives the one `superworker` tool solely through Codex. It also checks Codex's model-visible
  * prompt input renders a `codex-superworker:sw-route` catalogue entry from the isolated install
- * cache (parsed from the rendered skills section under a plain prompt with no skill token), and
- * that refused side-effect calls leave the sample workspace byte-identical.
+ * cache (parsed from the rendered skills section under a plain prompt with no skill token), the
+ * planning surface (graph plan, host discovery with the local Codex model catalog, selection
+ * preflight and the dispatch rehearsal compared with the packed shared engine), and that refused
+ * side-effect calls leave the sample workspace byte-identical.
  *
  *   node tests/codex-isolated-acceptance.mjs [--evidence <file>] [--keep]
  * Env: SW_CODEX_EXE (override executable), SW_ISOLATION_ROOT (parent for the temp isolation dir).
@@ -21,6 +23,8 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { createHostsProbe } from '../mcp/hosts-probe.mjs'
+import { loadEngine } from './helpers/sample.mjs'
 import { parsePromptInputCatalogue } from './helpers/prompt-input.mjs'
 import { createSampleWorkspace, snapshotTree } from './helpers/sample.mjs'
 
@@ -188,7 +192,15 @@ try {
   mkdirSync(workspace, { recursive: true })
 
   const env = { ...process.env, CODEX_HOME: codexHome, HOME: userHome, USERPROFILE: userHome }
-  for (const key of ['SW_MCP_VENDOR_ROOT', 'SW_SIDECAR_DISCOVERY_FILE', 'SW_SIDECAR_DATA_DIR', 'PLUGIN_DATA', 'SW_SIDECAR_PORT', 'SW_SIDECAR_TOKEN']) delete env[key]
+  // The hosts parity reading compares the plugin inside Codex with a reference probe built from
+  // this env. Codex sanitizes the environment it hands plugin MCP processes, so every door-location
+  // override the engine and probe honor must be dropped here too: left in, they leak the real
+  // machine's doors (a live DSH door under DSH_HOME, say) into the reference reading only, and the
+  // byte comparison fails whenever such a door happens to be alive.
+  for (const key of [
+    'SW_MCP_VENDOR_ROOT', 'SW_SIDECAR_DISCOVERY_FILE', 'SW_SIDECAR_DATA_DIR', 'PLUGIN_DATA', 'SW_SIDECAR_PORT', 'SW_SIDECAR_TOKEN',
+    'DSH_HOME', 'SW_DSH_DOOR_FILE', 'SW_DSH_DOORS_DIR', 'SW_DOORS_DIR', 'SUPERWORKER_HOME_DIR',
+  ]) delete env[key]
 
   // 1. Pack the published artifact into the isolated path and inspect the real codex version.
   const pack = runCli(process.execPath, [join(REPO_ROOT, 'scripts', 'pack.mjs'), '--out', packed, '--json'], { cwd: REPO_ROOT, env })
@@ -233,6 +245,21 @@ try {
     claimed: true,
   })
   const workspaceBefore = snapshotTree(workspace)
+
+  // The same-environment readers used for byte parity: the packed engine answering with the same
+  // io the plugin's own process resolves, and a probe instance built from the same environment.
+  const packedEngine = await loadEngine(join(packed, 'vendor', 'superworker-core'))
+  const engineIo = {
+    root: workspace,
+    pluginsDir: join(packed, 'vendor', 'superworker-core', 'plugins'),
+    packageRoot: join(packed, 'vendor', 'superworker-core'),
+    drivingHost: 'codex',
+    language: 'zh',
+    homeDir: userHome,
+    readInput: () => Promise.reject(new Error('no input stream in acceptance')),
+  }
+  const probeEnv = { ...env }
+  delete probeEnv.SW_CODEX_EXE
 
   // 4. Drive the real Codex app-server: plugin inventory, skills, thread, MCP status and tool calls.
   server = new AppServer(exe, { cwd: workspace, env })
@@ -386,15 +413,114 @@ try {
   const missingCwd = await codexCall('missingCwd', { word: 'dag', args: ['list'] })
   if (!missingCwd.isError || !missingCwd.text.includes('cwd is required')) throw new Error(`missing cwd was not an explicit error: ${missingCwd.text}`)
 
+  // Planning parity through Codex: the rehearsal answer must match the packed shared engine byte
+  // for byte on the same claimed sample.
+  const rehearsalArgs = { word: 'dispatch', args: ['demo', '--dry-run', '--json'], cwd: workspace }
+  const rehearsal = await codexCall('rehearsal', rehearsalArgs)
+  if (rehearsal.isError) throw new Error(`dispatch --dry-run via Codex failed: ${rehearsal.text.slice(0, 300)}`)
+  if (!rehearsal.text.includes('"dry_run": true')) throw new Error(`rehearsal did not answer as a dry run: ${rehearsal.text.slice(0, 300)}`)
+  const packedRehearsal = await packedEngine.answer(['dispatch', 'demo', '--dry-run', '--json'], engineIo)
+  evidence.calls.rehearsalPackedEngine = { code: packedRehearsal.code, text: packedRehearsal.stdout }
+  if (packedRehearsal.code !== 0 || rehearsal.text.trim() !== packedRehearsal.stdout.trim()) {
+    throw new Error('the Codex rehearsal answer does not match the packed shared engine byte for byte')
+  }
+
+  // Host discovery through Codex: the driving host row plus the local Codex model catalog, both
+  // compared with same-environment readings (the acceptance's own app-server and probe).
+  const probe = createHostsProbe({ env: probeEnv })
+  const hostsArgs = { word: 'hosts', cwd: workspace }
+  const hostsAnswer = await codexCall('hosts', hostsArgs)
+  if (hostsAnswer.isError) throw new Error(`hosts via Codex failed: ${hostsAnswer.text.slice(0, 300)}`)
+  if (!hostsAnswer.text.includes('codex')) throw new Error(`hosts via Codex did not list the driving host: ${hostsAnswer.text.slice(0, 300)}`)
+  const localHosts = await probe.discover(userHome)
+  evidence.calls.hostsLocalProbe = { hosts: localHosts.map((entry) => entry.capability) }
+  if (!localHosts.some((entry) => entry.capability.host === 'codex')) {
+    throw new Error('the same-environment probe did not resolve the local codex executable')
+  }
+  const masked = (text) => text.replaceAll('\r\n', '\n').replace(/\(pid \d+, port 0\)/g, '(pid *, port 0)')
+  const packedHosts = await packedEngine.answer(['hosts'], { ...engineIo, hostsProbe: probe, preflightHost: probe.preflight })
+  evidence.calls.hostsPackedEngine = { code: packedHosts.code, text: masked(packedHosts.stdout) }
+  if (packedHosts.code !== 0 || masked(hostsAnswer.text) !== masked(packedHosts.stdout)) {
+    throw new Error('the Codex hosts answer does not match the same-environment probe reading (pid masked)')
+  }
+
+  const catalogArgs = { word: 'hosts', args: ['--models', 'codex', '--json'], cwd: workspace }
+  const catalog = await codexCall('catalog', catalogArgs)
+  if (catalog.isError) throw new Error(`hosts --models codex via Codex failed: ${catalog.text.slice(0, 300)}`)
+  const jsonStart = catalog.text.indexOf('{')
+  const codexCatalog = JSON.parse(catalog.text.slice(jsonStart, catalog.text.lastIndexOf('}') + 1)).models
+
+  // The plugin's reading must equal a same-environment reading — slug set and default model. The
+  // environment that matters is the plugin MCP child's own: Codex does not forward CODEX_HOME to
+  // plugin MCP processes, so the catalog child the plugin spawns resolves Codex's default user
+  // home, not this acceptance's isolated one. The reference below therefore reads that same
+  // default home (no CODEX_HOME override), which keeps the comparison same-environment; the
+  // isolated-home reading rides along in the evidence as the anonymous-catalog observation. The
+  // catalog is a live backend list, so a mismatch is re-read a bounded number of times before it
+  // is judged — a rollout can make two adjacent reads straddle old and new states.
+  const answeredReading = {
+    slugs: (codexCatalog.models ?? []).map((entry) => entry.id).sort(),
+    default: codexCatalog.defaultModel?.id ?? null,
+  }
+  const sameReading = (left, right) => left.default === right.default && JSON.stringify(left.slugs) === JSON.stringify(right.slugs)
+  const defaultHomeReading = async () => {
+    const realEnv = { ...process.env }
+    delete realEnv.CODEX_HOME
+    const reader = new AppServer(exe, { cwd: workspace, env: realEnv })
+    try {
+      await reader.request('initialize', { clientInfo: { name: 'sw-isolated-acceptance', title: 'SuperWorker acceptance', version: '1.0.0' } })
+      reader.notify('initialized', {})
+      const models = await reader.request('model/list', { includeHidden: true })
+      const data = models.data ?? []
+      return {
+        slugs: data.map((entry) => entry.id).sort(),
+        default: data.find((entry) => entry.isDefault === true)?.id ?? null,
+      }
+    } finally {
+      await reader.close()
+    }
+  }
+  let reference = await defaultHomeReading()
+  let referenceReads = 1
+  while (!sameReading(answeredReading, reference) && referenceReads < 3) {
+    await new Promise((resolveWait) => setTimeout(resolveWait, 1500))
+    reference = await defaultHomeReading()
+    referenceReads += 1
+  }
+  evidence.calls.codexCatalog = {
+    answeredCount: answeredReading.slugs.length,
+    referenceCount: reference.slugs.length,
+    slugsMatched: sameReading(answeredReading, reference),
+    defaultModel: answeredReading.default,
+    referenceDefault: reference.default,
+    complete: codexCatalog.complete,
+    referenceHome: 'codex-default-user-home',
+    referenceReads,
+  }
+  if (codexCatalog.supported !== true || codexCatalog.complete !== true) throw new Error(`the local Codex catalog reading degraded: ${catalog.text.slice(0, 300)}`)
+  if (!sameReading(answeredReading, reference)) {
+    throw new Error(`the plugin catalog reading differs from the same-environment default-home model/list: ${JSON.stringify({ answered: answeredReading, reference })}`)
+  }
+
+  // Selection preflight through Codex: the sample holds no explicit-model route on a reachable
+  // door-less machine, so the driving-host catalog check must pass read-only.
+  const preflight = await codexCall('preflight', { word: 'cycle', args: ['preflight', 'demo'], cwd: workspace })
+  if (preflight.isError) throw new Error(`cycle preflight via Codex failed: ${preflight.text.slice(0, 400)}`)
+  if (!preflight.text.includes('PREFLIGHT: demo [ok]') || !preflight.text.includes('driving-host-catalog')) {
+    throw new Error(`cycle preflight via Codex did not answer a passing driving-host check: ${preflight.text.slice(0, 400)}`)
+  }
+
   const refusals = [
     ['dispatch', { word: 'dispatch', args: ['demo'], cwd: workspace }],
+    ['dispatch json without dry-run', { word: 'dispatch', args: ['demo', '--json'], cwd: workspace }],
     ['advance', { word: 'advance', args: ['--cycle', 'demo', '--json'], cwd: workspace }],
     ['hold', { word: 'hold', args: [ws.betaId, '--cycle', 'demo'], cwd: workspace }],
     ['settle', { word: 'settle', args: [ws.alphaId, '--json'], cwd: workspace }],
     ['init', { word: 'init', cwd: workspace }],
     ['configSet', { word: 'config', args: ['set', 'code', 'off'], cwd: workspace }],
     ['dagAdd', { word: 'dag', args: ['add', 'Should not exist'], cwd: workspace }],
-    ['hosts', { word: 'hosts', cwd: workspace }],
+    ['cycle preflight not a write', { word: 'cycle', args: ['create', 'injected', '--title', 'Injected'], cwd: workspace }],
+    ['settle dry-run', { word: 'settle', args: [ws.alphaId, '--dry-run'], cwd: workspace }],
   ]
   for (const [label, args] of refusals) {
     const refused = await codexCall(`refused:${label}`, args)
@@ -436,6 +562,21 @@ try {
   }
 }
 
+// Compact, faithful digest of one evidence.calls entry. Entries have per-check shapes (tool-call
+// text, packed-engine code+stdout, probe host lists, catalog readings); a missing `text` must not
+// crash the summary, so every field is kept: strings become length+excerpt, arrays keep their
+// length, everything else is passed through verbatim.
+function summarizeCall(value) {
+  if (value === null || typeof value !== 'object') return { value }
+  const digest = {}
+  for (const [field, raw] of Object.entries(value)) {
+    if (typeof raw === 'string') digest[field] = { length: raw.length, excerpt: raw.slice(0, 100) }
+    else if (Array.isArray(raw)) digest[field] = { length: raw.length, items: raw.slice(0, 5) }
+    else digest[field] = raw
+  }
+  return digest
+}
+
 const summary = {
   ok: evidence.ok === true,
   codex: evidence.codex,
@@ -444,7 +585,7 @@ const summary = {
   skills: evidence.appServer?.skills,
   promptInput: evidence.appServer?.promptInput,
   mcp: evidence.appServer?.mcp,
-  calls: Object.fromEntries(Object.entries(evidence.calls).map(([key, value]) => [key, { isError: value.isError, excerpt: value.text.slice(0, 100), textLength: value.textLength }])),
+  calls: Object.fromEntries(Object.entries(evidence.calls).map(([key, value]) => [key, summarizeCall(value)])),
   checks: evidence.checks,
   failure: evidence.failure,
 }

@@ -86,18 +86,22 @@ test('the plugin server exposes exactly one read-only superworker tool and answe
   // the upstream help body verbatim as reference.
   for (const token of [
     '`help:true`', '`version`', '`doctor`（不含 `--fix`）', '`plan`',
-    '`dag list|info|context|search|open|validate|help`', '`cycle list|current|show`',
+    '`dag list|info|context|search|open|validate|help`', '`cycle list|current|show|preflight`',
     '`config list|get|describe`', '`session show|list`', '`instruction list`', '`spark list`',
-    '`dispatch`', '`advance`', '`hold`', '`config set`', '`spark add`', '`doctor --fix`',
+    '`hosts`', '`hosts --models <host>`', '`dispatch <cycle> --dry-run`',
+    '不带 `--dry-run` 的 `dispatch`', '`advance`', '`hold`', '`config set`', '`spark add`', '`doctor --fix`',
   ]) {
     assert.ok(notice.includes(token), `phase-1 help notice names ${token}`)
   }
   assert.match(notice, /仅作只读参照/)
   assert.match(notice, /都会?被拒绝|一律被拒绝/)
   assert.match(notice, /不写台账、不认领或占位、不开会话、不排队、不转发/)
+  assert.match(notice, /列得出模型不代表已具备执行能力/)
+  assert.match(notice, /本入口不会派发任何任务|不会派发任何任务/)
   assert.match(notice, /不构成运行任务的授权/)
   assert.match(phaseOneHelpNotice('en'), /Codex phase-1 read-only help/)
   assert.match(phaseOneHelpNotice('en'), /never authorizes running tasks/)
+  assert.match(phaseOneHelpNotice('en'), /listing a model does not mean execution capability exists/)
 
   const index = await client.callTool({ help: true })
   assert.equal(index.isError, false)
@@ -135,10 +139,26 @@ test('the plugin server exposes exactly one read-only superworker tool and answe
 
   const dispatchHelp = await client.callTool({ word: 'dispatch', help: true })
   assert.equal(dispatchHelp.isError, true)
-  assert.match(dispatchHelp.text, /Refused by the Codex SuperWorker read-only phase-1 entry: `dispatch` is unavailable/)
+  assert.match(dispatchHelp.text, /`dispatch` would open real sessions and is refused/)
+  assert.match(dispatchHelp.text, /only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed/)
   const updateHelp = await client.callTool({ word: 'dag', args: ['update'], help: true })
   assert.equal(updateHelp.isError, true)
   assert.match(updateHelp.text, /`dag update` is not a read-only query/)
+
+  // The newly exposed planning words answer their own help pages like every read-only word.
+  const hostsHelp = await client.callTool({ word: 'hosts', help: true })
+  const dshHostsHelp = await dshEngine.answer(['hosts', '--help'], dshIo)
+  assert.equal(dshHostsHelp.code, 0, dshHostsHelp.stderr)
+  assert.equal(bodyOf(hostsHelp, 'hosts help'), dshHostsHelp.stdout)
+  assert.match(hostsHelp.text, /usage: hosts \[-h\]/)
+  const preflightHelp = await client.callTool({ word: 'cycle', args: ['preflight', '--help'], cwd: ws.root })
+  const dshPreflightHelp = await dshEngine.answer(['cycle', 'preflight', '--help'], dshIo)
+  assert.equal(dshPreflightHelp.code, 0, dshPreflightHelp.stderr)
+  assert.equal(bodyOf(preflightHelp, 'cycle preflight help'), dshPreflightHelp.stdout)
+  const dispatchHelpPage = await client.callTool({ word: 'dispatch', args: ['demo', '--dry-run', '--help'], cwd: ws.root })
+  const dshDispatchHelp = await dshEngine.answer(['dispatch', '--help'], dshIo)
+  assert.equal(dshDispatchHelp.code, 0, dshDispatchHelp.stderr)
+  assert.equal(bodyOf(dispatchHelpPage, 'dispatch help'), dshDispatchHelp.stdout)
 
   const empty = await client.callTool({})
   assert.equal(empty.isError, false)
@@ -313,10 +333,29 @@ test('read-only policy is decided by word/sub-verb before any help flag and neve
   }
   assert.equal(evaluatePolicy(['doctor', '--fix']).allowed, false)
   assert.equal(evaluatePolicy(['doctor', '--fix', '--help']).allowed, false)
+  // The phase-2 planning surface: discovery, preflight and the dry-run rehearsal are allowed;
+  // a real dispatch (or any misspelling of the rehearsal flag) is not.
+  for (const argv of [
+    ['hosts'], ['hosts', '--json'], ['hosts', '--models', 'dsh'], ['hosts', '--help'],
+    ['cycle', 'preflight'], ['cycle', 'preflight', 'demo'], ['cycle', 'preflight', '--json'],
+    ['dispatch', 'demo', '--dry-run'], ['dispatch', 'demo', '--dry-run', '--json'],
+    ['dispatch', 'demo', '--dry-run', '--model', 'provider/x'],
+  ]) {
+    assert.equal(evaluatePolicy(argv).allowed, true, `allowed: ${argv.join(' ')}`)
+  }
+  for (const argv of [
+    ['dispatch'], ['dispatch', 'demo'], ['dispatch', 'demo', '--json'],
+    ['dispatch', 'demo', '--dryrun'], ['dispatch', 'demo', '--dry-run=true'],
+    ['settle', 'x', '--dry-run'], ['advance', '--dry-run'],
+  ]) {
+    const policy = evaluatePolicy(argv)
+    assert.equal(policy.allowed, false, `refused: ${argv.join(' ')}`)
+    assert.equal(policy.scope, 'refused', `refused scope: ${argv.join(' ')}`)
+  }
 
   const sideEffectWords = [
-    'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'dispatch', 'clean-temp', 'handoff',
-    'hosts', 'merge-ledger', 'roster', 'issue', 'frobnicate',
+    'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'clean-temp', 'handoff',
+    'merge-ledger', 'roster', 'issue', 'frobnicate',
   ]
   for (const word of sideEffectWords) {
     for (const argv of [[word], [word, '--help'], [word, '-h'], [word, '--title', '--help']]) {
@@ -327,7 +366,7 @@ test('read-only policy is decided by word/sub-verb before any help flag and neve
 
   const sideEffectSubverbs = {
     dag: ['add', 'split', 'rm', 'update', 'depend', 'undepend', 'status', 'approve', 'revive'],
-    cycle: ['create', 'start', 'add', 'pause', 'resume', 'rename', 'close', 'retry', 'rm', 'preflight'],
+    cycle: ['create', 'start', 'add', 'pause', 'resume', 'rename', 'close', 'retry', 'rm'],
     config: ['set', 'unset'],
     session: ['delete', 'prune'],
     instruction: ['add', 'resolve', 'rm', 'revive'],

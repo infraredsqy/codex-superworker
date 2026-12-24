@@ -61,10 +61,16 @@ export class McpClient {
 
   async close() {
     try { this.child.stdin.end() } catch { /* already closed */ }
+    try { this.lines.close() } catch { /* already closed */ }
     await new Promise((resolve) => {
       if (this.child.exitCode !== null) return resolve()
       const timer = setTimeout(() => { try { this.child.kill() } catch { /* gone */ } resolve() }, 1500)
       this.child.once('exit', () => { clearTimeout(timer); resolve() })
     })
+    // The dead child's pipe sockets can keep queued writes pending forever; drop every stream so
+    // the test process's own event loop drains immediately after the server is gone.
+    for (const stream of [this.child.stdin, this.child.stdout, this.child.stderr]) {
+      try { stream?.destroy() } catch { /* already gone */ }
+    }
   }
 }

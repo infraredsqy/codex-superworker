@@ -4,9 +4,10 @@ SuperWorker 的 Codex 本地插件。它把 DSH 的引擎与插件（`vendor/sup
 
 ## 第一阶段能做什么、不能做什么
 
-- **只读入口**：帮助、工作区识别（`version` / `doctor`）、基础查询（`plan`、`dag list/info/context/search/open/validate/help`、`cycle list/current/show`、`config list/get/describe`、`session list/show`、`instruction list`、`spark list`）。帮助请求也只对这套只读词/子词开放：帮助请求返回的帮助页顶部先给出第一阶段允许清单与禁用声明，下方随包上游帮助原文仅作只读参照。`cwd` 请传含 `.superworker` 的工作区根目录绝对路径（linked worktree 会解析回主树）。遇到缺失、相对路径、不存在的目录，或当前目录没有 `.superworker` 台账，工具会明确报错，并拒绝改去读用户目录或其他仓库。`--project` 只接受与 `cwd` 相同的路径。
-- **明确拒绝**：`init`、`register`、`migrate`、`hold`、`settle`、`advance`、`dispatch`、`handoff`、`clean-temp`、`hosts`、`merge-ledger`、`roster`、`issue`、`doctor --fix` 以及所有组写入子词（`dag add/update/rm/status/approve/revive/split/...`、`config set/unset`、`cycle create/start/add/pause/...`、`instruction add`、`spark add` 等）。拒绝只看词/子词是否在只读白名单，`help:true`、末尾 `--help`/`-h` 或把 `--help` 写在取值选项之后都不会放行；对未开放词/子词请求帮助同样被拒绝。拒绝发生在本进程调用引擎之前：不写台账、不占位、不开会话、不排队、不向 DSH/Antigravity 或任何后台转发。
-- **留给下游**：模型发现、完整预演（含 `dispatch --dry-run` 等）、真实派发/认领/收尾写入，以及独立的 Codex 桌面可见执行验证。本阶段不要用命令行、直接调引擎或其他宿主绕过限制。
+- **只读入口**：帮助、工作区识别（`version` / `doctor`）、规划查询与选型（`plan`、`dag list/info/context/search/open/validate/help`、`cycle list/current/show/preflight`、`config list/get/describe`、`session list/show`、`instruction list`、`spark list`）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询模型，从不群发拉取），以及无副作用的派发预演（`dispatch <cycle> --dry-run`：不认领、不落盘、不开会话）。帮助请求也只对这套只读词/子词开放：帮助请求返回的帮助页顶部先给出第一阶段允许清单与禁用声明，下方随包上游帮助原文仅作只读参照。`cwd` 请传含 `.superworker` 的工作区根目录绝对路径（linked worktree 会解析回主树）。遇到缺失、相对路径、不存在的目录，或当前目录没有 `.superworker` 台账，工具会明确报错，并拒绝改去读用户目录或其他仓库。`--project` 只接受与 `cwd` 相同的路径（或 linked worktree 解析回的主树根）。
+- **宿主与模型发现的边界**：发现读各宿主门牌目录（统一目录按字段识别，任何宿主名都可加入；另兼容 DSH 旧门牌目录与 Antigravity sidecar 发现文件），驱动宿主 `codex` 在本机解析得到 Codex 可执行文件时作为无门牌的驱动行出现，其模型目录读本机真实 Codex 环境（`codex app-server` 的 `model/list`，有界、短缓存，不建线程不开会话）；解析不到时 `codex` 不列入在线宿主，`hosts --models codex` 会明确拒绝而不是猜一个目录，目录读不出时也如实降级并说明原因。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，结果不包含任何门牌凭证。
+- **明确拒绝**：`init`、`register`、`migrate`、`hold`、`settle`、`advance`、不带 `--dry-run` 的 `dispatch`（真实派发；预演旗标拼错或写成 `--dry-run=true` 也按真实派发拒绝）、`handoff`、`clean-temp`、`merge-ledger`、`roster`、`issue`、`doctor --fix` 以及所有组写入子词（`dag add/update/rm/status/approve/revive/split/...`、`config set/unset`、`cycle create/start/add/pause/...`、`instruction add`、`spark add` 等）。拒绝只看词/子词是否在只读白名单，`help:true`、末尾 `--help`/`-h` 或把 `--help` 写在取值选项之后都不会放行；对未开放词/子词请求帮助同样被拒绝。拒绝发生在本进程调用引擎之前：不写台账、不占位、不开会话、不排队、不向 DSH/Antigravity 或任何后台转发。
+- **留给下游**：真实派发/认领/收尾写入、面向真实宿主的跨端派发与会话接力，以及独立的 Codex 桌面可见执行验证。本阶段不要用命令行、直接调引擎或其他宿主绕过限制。
 - 技能里的起跑、接力、派 subagent、执行循环、提交与推送说明已按只读边界脚本化改写：`sw-route`、`sw-conduct` 的 `SKILL.md` 与其他 15 份直接引用的动作/参考文档中，命中动作规则（写入/派发/执行循环/提交推送等命令词与祈使句，规则见差异文档）的行就地标记为上游语义；两份 `SKILL.md` 另有顶部只读边界与锚点补丁，其他 15 份文档还明文规定全文所有上游写入（含报告落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审）及提交/推送指令在本阶段一律不得执行，无论该行是否带标记；不得用原生 subagent、git 提交或推送代跑。上游只读事实保留，`vendor/` 下的完整激活指南逐字节保留。差异清单见 [docs/host-differences.md](docs/host-differences.md)。
 
 ## 安装与在 Codex 中显式引用 `sw-route`
@@ -32,7 +33,7 @@ codex plugin list --json    # installed=true, enabled=true
 
 ## 单一 `superworker` 工具
 
-输入字段：`word`（词）、`args`（余下行，字符串数组）、`help`（`true` 查只读索引/只读词或子词的帮助页；对未开放词/子词的帮助请求也会被拒绝）、`cwd`（工作区根绝对路径；`help` 与 `version` 可省略）。例如 `{ "help": true }`、`{ "word": "dag", "args": ["list"], "cwd": "C:/path/to/project" }`、`{ "word": "config", "args": ["get", "max_agents"], "cwd": "..." }`、`{ "word": "plan", "cwd": "..." }`。帮助结果以「Codex 第一阶段只读帮助」声明开头（列明允许的只读词/子词与一律拒绝的写入/派发动作），随后附上游引擎帮助原文作只读参照；对 `dispatch`、`dag update` 等未开放词/子词即使带 `help:true` 或 `--help`/`-h` 也返回拒绝错误（`isError: true`）且不改动任何文件。错误统一以工具错误文本返回（`isError: true`）。
+输入字段：`word`（词）、`args`（余下行，字符串数组）、`help`（`true` 查只读索引/只读词或子词的帮助页；对未开放词/子词的帮助请求也会被拒绝）、`cwd`（工作区根绝对路径；`help` 与 `version` 与 `hosts` 可省略）。例如 `{ "help": true }`、`{ "word": "dag", "args": ["list"], "cwd": "C:/path/to/project" }`、`{ "word": "config", "args": ["get", "max_agents"], "cwd": "..." }`、`{ "word": "plan", "cwd": "..." }`、`{ "word": "hosts", "args": ["--models", "dsh"], "cwd": "..." }`（先 `hosts` 看可达宿主，再点名查询）、`{ "word": "cycle", "args": ["preflight", "<cycle>"], "cwd": "..." }`（选型校验：可达性/显式模型门禁/模型与思考档位）、`{ "word": "dispatch", "args": ["<cycle>", "--dry-run"], "cwd": "..." }`（派发预演；已认领给候选与模型/思考档位，未认领只解释下一步或无可派项）。帮助结果以「Codex 第一阶段只读帮助」声明开头（列明允许的只读词/子词与一律拒绝的写入/派发动作），随后附上游引擎帮助原文作只读参照；对 `dispatch`（真实派发）、`dag update` 等未开放词/子词即使带 `help:true` 或 `--help`/`-h` 也返回拒绝错误（`isError: true`）且不改动任何文件。错误统一以工具错误文本返回（`isError: true`）。
 
 ## 同步、校验、打包
 
@@ -59,7 +60,7 @@ node scripts/pack.mjs --out $out                               # 打独立发布
 > **以下命令仅在源码检出根执行**：`npm test` 与 `npm run test:codex` 依赖源码检出里的 `package.json`、`tests/` 与 `scripts/`；`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`overlays/`、`package.json`，在发布件目录里不能运行这些测试命令。
 
 ```pwsh
-npm test             # 快档：同步/溯源/缺件、MCP 帮助与查询对照 DSH、错误边界、拒绝副作用、宿主差异
+npm test             # 快档：同步/溯源/缺件、MCP 帮助与查询对照 DSH、错误边界、拒绝副作用、宿主差异、规划面（读图/宿主模型发现/选型/预演对照共享引擎）
 npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调用唯一 superworker 工具
 ```
 
@@ -70,7 +71,7 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 `scripts/pack.mjs` 产物（发布件）包含安装与运行时需要的文件：
 
 - `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
-- `mcp/superworker-mcp.mjs`：Node stdio MCP 服务器（只读白名单与拒绝策略）。
+- `mcp/superworker-mcp.mjs`：Node stdio MCP 服务器（只读白名单与拒绝策略）；`mcp/hosts-probe.mjs`：宿主门牌扫描、定向模型目录与本机 Codex 目录读取（供 `hosts`、`cycle preflight` 与预演路由使用）。
 - `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件、整理后的技能、溯源清单）。
 - `docs/host-differences.md`：与上游同语言技能的逐项差异说明；`README.md`：本说明。
 

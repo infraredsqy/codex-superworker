@@ -11,7 +11,7 @@
     "sync": "node scripts/sync.mjs",
     "verify": "node scripts/verify.mjs",
     "pack": "node scripts/pack.mjs",
-    "test": "node --test tests/sync.test.mjs tests/sync-worktree.test.mjs tests/mcp.test.mjs tests/refusal.test.mjs tests/host-differences.test.mjs tests/prompt-input.test.mjs",
+    "test": "node --test --test-force-exit tests/sync.test.mjs tests/sync-worktree.test.mjs tests/mcp.test.mjs tests/refusal.test.mjs tests/host-differences.test.mjs tests/prompt-input.test.mjs tests/planning.test.mjs",
     "test:codex": "node tests/codex-isolated-acceptance.mjs"
   }
 }

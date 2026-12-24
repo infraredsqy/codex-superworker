@@ -8,4 +8,4 @@
 - 上游派发被拒（`no-session-service`、`prompt-missing`、`open-failed`）时不写 `started` 认领，面板把错误 `detail` 显示给用户，自动接力记录告警但不抛到事件总线。
 - 若会话已打开但 `started` 认领写入失败，上游会报错并附带会话 ID，避免重复派发；恢复时按 `cycle retry <cycle> <node> --drop` → `hold` → `advance` 或普通 plan 路径处理。
 - 上游外部通道优先走 Sidecar 控制面，不可用时降级到 hub（鉴权失败直接拒绝）；遇 `approval-required` 时按宿主策略告警放行或拒绝。
-- 在 Codex 第一阶段，这些派发通道、Sidecar 与重试路径都不开放：生产入口只读，任何 `dispatch` / `advance` 直接拒绝，不会转发、排队、开聊或占位。
+- 在 Codex 第一阶段，这些派发通道、Sidecar 与重试路径都不开放：生产入口只读，真实 `dispatch` / `advance` 直接拒绝，不会转发、排队、开聊或占位；只有 `dispatch <cycle> --dry-run` 无副作用预演与 `cycle preflight` 只读校验可用。
