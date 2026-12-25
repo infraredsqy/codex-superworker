@@ -11,6 +11,14 @@
  * preflight and the dispatch rehearsal compared with the packed shared engine), and that refused
  * side-effect calls leave the sample workspace byte-identical.
  *
+ * The catalog readings are judged by their source, separately: the isolated CODEX_HOME is pinned
+ * to a default model different from the account's (written into that home's config.toml and
+ * confirmed against the host's own model/list), the plugin's probe must report that isolated
+ * reading with `catalogSource: custom-home` naming the isolated home, the through-Codex plugin
+ * answer is compared against the same-environment default user home it actually read (and its
+ * `catalogSource` must say so, never the isolated home), and the real user's config.toml is
+ * fingerprinted before and after to prove the acceptance wrote nothing there.
+ *
  *   node tests/codex-isolated-acceptance.mjs [--evidence <file>] [--keep]
  * Env: SW_CODEX_EXE (override executable), SW_ISOLATION_ROOT (parent for the temp isolation dir).
  */
@@ -191,6 +199,15 @@ try {
   mkdirSync(userHome, { recursive: true })
   mkdirSync(workspace, { recursive: true })
 
+  // The isolation must never touch the real user configuration: fingerprint the real Codex
+  // config.toml (when one exists) now and re-check the fingerprint after every call below.
+  const realHome = process.env.USERPROFILE ?? process.env.HOME
+  const realConfigPath = typeof realHome === 'string' && realHome !== '' ? join(realHome, '.codex', 'config.toml') : null
+  const realConfigHash = () => (realConfigPath !== null && existsSync(realConfigPath) ? createHash('sha256').update(readFileSync(realConfigPath)).digest('hex') : null)
+  const realConfigBefore = realConfigHash()
+  evidence.checks.realConfigPath = realConfigPath
+  evidence.checks.realConfigExistedBefore = realConfigBefore !== null
+
   const env = { ...process.env, CODEX_HOME: codexHome, HOME: userHome, USERPROFILE: userHome }
   // The hosts parity reading compares the plugin inside Codex with a reference probe built from
   // this env. Codex sanitizes the environment it hands plugin MCP processes, so every door-location
@@ -209,6 +226,45 @@ try {
   const versionRun = runCli(exe, ['--version'], { cwd: workspace, env })
   if (versionRun.status !== 0) throw new Error(`codex --version failed: ${versionRun.stderr}`)
   evidence.codex = { exe, version: versionRun.stdout.trim() }
+
+  // Give the isolated CODEX_HOME a configuration of its own: pin a visible non-catalog-default
+  // model in that home's config.toml (`model = "..."`), a default model different from the
+  // account's. On codex-cli 0.180.0-alpha.5.1 the `model/list` `isDefault` marker is a property of
+  // the served catalog and does not follow the config key (probed: top-level `model`, a
+  // `[profiles.default]` block and `default_model` all still answer the catalog default), so the
+  // honest assertions below are: the isolated home is configured with a different default, the
+  // plugin's probe reading of that home names it as a custom source, and the reading matches the
+  // isolated host's own answer (slug set and default) rather than the account's. If a future
+  // codex build lets the config drive the marker, this parity is the different-default assertion.
+  const pinDefaultModel = async () => {
+    const reader = new AppServer(exe, { cwd: workspace, env })
+    try {
+      await reader.request('initialize', { clientInfo: { name: 'sw-isolated-acceptance', title: 'SuperWorker acceptance', version: '1.0.0' } })
+      reader.notify('initialized', {})
+      return await reader.request('model/list', { includeHidden: true })
+    } finally {
+      await reader.close()
+    }
+  }
+  const pinned = await (async () => {
+    const data = (await pinDefaultModel()).data ?? []
+    const current = data.find((entry) => entry.isDefault === true)?.id ?? null
+    const target = data.find((entry) => entry.isDefault !== true && entry.hidden !== true && typeof entry.id === 'string' && entry.id !== current)
+    if (target === undefined) throw new Error(`the isolated catalog offers no second visible model to pin as a different default (${data.length} entries, default ${JSON.stringify(current)})`)
+    writeFileSync(join(codexHome, 'config.toml'), `model = "${target.id}"\n`, 'utf8')
+    const answeredData = (await pinDefaultModel()).data ?? []
+    return {
+      pinnedModel: target.id,
+      accountCatalogDefault: current,
+      hostAnsweredDefault: answeredData.find((entry) => entry.isDefault === true)?.id ?? null,
+      hostAnsweredSlugs: answeredData.map((entry) => entry.id).sort(),
+      markerFollowsConfig: (answeredData.find((entry) => entry.isDefault === true)?.id ?? null) === target.id,
+    }
+  })()
+  evidence.checks.isolatedDefaultModel = { ...pinned, config: join(codexHome, 'config.toml') }
+  if (pinned.pinnedModel === pinned.accountCatalogDefault) {
+    throw new Error('the pinned isolated default is not different from the account catalog default')
+  }
 
   // 2. Install through Codex's real local-marketplace/plugin commands into the isolated home.
   const addMarket = runCli(exe, ['plugin', 'marketplace', 'add', packed, '--json'], { cwd: workspace, env })
@@ -493,13 +549,72 @@ try {
     slugsMatched: sameReading(answeredReading, reference),
     defaultModel: answeredReading.default,
     referenceDefault: reference.default,
+    answeredSource: codexCatalog.catalogSource ?? null,
+    answeredSelectable: Array.isArray(codexCatalog.selectableModels) ? codexCatalog.selectableModels.length : null,
+    answeredHidden: Array.isArray(codexCatalog.hiddenModels) ? codexCatalog.hiddenModels : null,
     complete: codexCatalog.complete,
     referenceHome: 'codex-default-user-home',
     referenceReads,
   }
   if (codexCatalog.supported !== true || codexCatalog.complete !== true) throw new Error(`the local Codex catalog reading degraded: ${catalog.text.slice(0, 300)}`)
+  // The through-Codex answer names the config home it actually read, and that home is the default
+  // user home — never the isolated one, so an isolated acceptance cannot pass by reading the
+  // account and an account reading cannot pass as an isolated one.
+  const answeredSource = codexCatalog.catalogSource ?? null
+  if (answeredSource === null || answeredSource.origin !== 'default-user-home' || typeof answeredSource.home !== 'string' || answeredSource.home === '') {
+    throw new Error(`the plugin's catalog reading did not name the default user home as its source: ${JSON.stringify(answeredSource)}`)
+  }
+  if (isUnder(String(answeredSource.home), codexHome)) {
+    throw new Error(`the plugin's catalog claims the isolated home as its source: ${JSON.stringify(answeredSource)}`)
+  }
   if (!sameReading(answeredReading, reference)) {
     throw new Error(`the plugin catalog reading differs from the same-environment default-home model/list: ${JSON.stringify({ answered: answeredReading, reference })}`)
+  }
+
+  // The isolated configuration's own catalog, read through the plugin's probe with CODEX_HOME
+  // aimed at the isolated home: the reading must name that custom source, carry the picker split
+  // (selectable/hidden), and answer the different default model the home pins — the account's
+  // default must not leak in here any more than the isolated home leaks into the account reading.
+  const isolatedProbeEnv = { ...env, CODEX_HOME: codexHome }
+  delete isolatedProbeEnv.SW_CODEX_EXE
+  const isolatedProbe = createHostsProbe({ env: isolatedProbeEnv })
+  const isolatedReading = await isolatedProbe.fetchModels({ probeSource: 'codex-local' })
+  evidence.calls.isolatedCatalog = {
+    supported: isolatedReading.supported === true,
+    complete: isolatedReading.complete === true,
+    count: Array.isArray(isolatedReading.models) ? isolatedReading.models.length : 0,
+    default: isolatedReading.defaultModel?.id ?? null,
+    catalogSource: isolatedReading.catalogSource ?? null,
+    selectableCount: Array.isArray(isolatedReading.selectableModels) ? isolatedReading.selectableModels.length : null,
+    hiddenModels: isolatedReading.hiddenModels ?? null,
+  }
+  if (isolatedReading.supported !== true || isolatedReading.complete !== true) {
+    throw new Error(`the isolated home's catalog reading degraded: ${isolatedReading.detail ?? 'no detail'}`)
+  }
+  if (isolatedReading.catalogSource?.origin !== 'custom-home' || resolve(String(isolatedReading.catalogSource.home)) !== resolve(codexHome)) {
+    throw new Error(`the isolated-config reading did not name the isolated home as its custom source: ${JSON.stringify(isolatedReading.catalogSource)}`)
+  }
+  // The isolated reading must answer the isolated home's own truth (slug set and default) — the
+  // account's catalog may not stand in for it, and with a config-pinned default that differs from
+  // the account's, a future codex build that lets the config drive the marker makes this parity
+  // the different-default assertion.
+  const isolatedAnswered = {
+    slugs: (isolatedReading.models ?? []).map((entry) => entry.id).sort(),
+    default: isolatedReading.defaultModel?.id ?? null,
+  }
+  const isolatedParity = isolatedAnswered.default === pinned.hostAnsweredDefault && JSON.stringify(isolatedAnswered.slugs) === JSON.stringify(pinned.hostAnsweredSlugs)
+  evidence.calls.isolatedCatalog.isolatedParity = isolatedParity
+  if (!isolatedParity) {
+    throw new Error(`the isolated-config reading differs from the isolated home's own model/list: ${JSON.stringify({ answered: isolatedAnswered, host: { slugs: pinned.hostAnsweredSlugs, default: pinned.hostAnsweredDefault } })}`)
+  }
+  if (pinned.markerFollowsConfig && isolatedAnswered.default !== pinned.pinnedModel) {
+    throw new Error(`this codex build lets the config drive the default marker, but the reading answered ${JSON.stringify(isolatedAnswered.default)} instead of the pinned ${JSON.stringify(pinned.pinnedModel)}`)
+  }
+  if (!Array.isArray(isolatedReading.selectableModels) || isolatedReading.selectableModels.length === 0) {
+    throw new Error('the isolated-config reading presents no selectable list')
+  }
+  if (!isolatedReading.selectableModels.includes(pinned.pinnedModel)) {
+    throw new Error(`the pinned default model is not in the isolated reading's selectable list: ${JSON.stringify(isolatedReading.selectableModels)}`)
   }
 
   // Selection preflight through Codex: the sample holds no explicit-model route on a reachable
@@ -534,6 +649,13 @@ try {
   if (!unchanged) throw new Error('a Codex tool call changed the isolated sample workspace')
   evidence.checks.workspaceFileCount = Object.keys(workspaceAfter).length
   evidence.checks.codexEventsObserved = server.events.length
+  // The isolation promise, checked at the very end: the real user's config.toml is byte for byte
+  // what it was before the acceptance ran.
+  const realConfigAfter = realConfigHash()
+  evidence.checks.realConfigUnchanged = realConfigAfter === realConfigBefore
+  if (realConfigAfter !== realConfigBefore) {
+    throw new Error(`the acceptance changed the real Codex config: ${realConfigPath}`)
+  }
   evidence.ok = true
 } catch (error) {
   evidence.ok = false

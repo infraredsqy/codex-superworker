@@ -5,7 +5,7 @@
  * file with a provenance manifest. No timestamps or absolute upstream paths enter the output.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import {
@@ -314,6 +314,72 @@ function scanManaged(root) {
   return out.sort(byCodepoint)
 }
 
+/** The managed output directories the sync owns (and the only ones it ever clears). */
+const MANAGED_DIRS = ['vendor/superworker-core', 'skills']
+
+/** Whether two paths name the same directory, case-insensitively where the platform does. */
+function samePath(left, right) {
+  const a = resolve(left)
+  const b = resolve(right)
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/**
+ * The file paths a prior sync-manifest at `targetRoot` accounts for, or `null` when the manifest is
+ * absent or not one of this plugin's — the ownership evidence a re-sync may clear by.
+ */
+function manifestOwnedPathsOf(targetRoot) {
+  const manifestPath = join(targetRoot, 'sync-manifest.json')
+  if (!existsSync(manifestPath)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'))
+    if (parsed?.plugin !== 'codex-superworker' || !Array.isArray(parsed.files)) return null
+    const owned = new Set()
+    for (const entry of parsed.files) owned.add(entry.path)
+    return owned
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Whether the managed directories under `targetRoot` are safe to clear and rewrite, judged before
+ * anything is touched. Each existing managed directory must be a real directory (not a symlink or
+ * junction) whose every file is owned — enumerated by a prior sync-manifest of this plugin, or by
+ * the very plan about to be written. Anything else is refused by name with the directory left
+ * byte-for-byte as it stood, so a mistyped `--root` can never clear someone else's files.
+ */
+function assertSafeManagedTarget(targetRoot, expected) {
+  if (!existsSync(targetRoot)) return
+  const rootReal = realpathSync(targetRoot)
+  if (!samePath(rootReal, targetRoot)) {
+    throw new Error(`refusing to sync into ${targetRoot}: it is a symlink or junction pointing at ${rootReal}; the sync would follow the link instead of writing where it was aimed`)
+  }
+  const owned = new Set(expected.keys())
+  const manifestOwned = manifestOwnedPathsOf(targetRoot)
+  if (manifestOwned !== null) for (const rel of manifestOwned) owned.add(rel)
+  for (const dirName of MANAGED_DIRS) {
+    const dir = join(targetRoot, ...dirName.split('/'))
+    if (!existsSync(dir)) continue
+    if (!statSync(dir).isDirectory()) {
+      throw new Error(`refusing to sync into ${targetRoot}: ${dirName} exists and is not a directory`)
+    }
+    const real = realpathSync(dir)
+    if (!samePath(real, dir)) {
+      throw new Error(`refusing to sync into ${targetRoot}: ${dirName} is a symlink or junction pointing at ${real}; clearing it would aim at what the link names, not at this root`)
+    }
+    const actual = walkFiles(dir).map((rel) => `${dirName}/${rel}`)
+    const unowned = actual.filter((rel) => !owned.has(rel))
+    if (unowned.length > 0) {
+      throw new Error(
+        `refusing to sync into ${targetRoot}: ${dirName} holds ${unowned.length} file(s) this sync does not own ` +
+          `(a prior codex-superworker manifest is ${manifestOwned === null ? 'absent' : 'present'}; move them away or pick a fresh root): ` +
+          `${unowned.slice(0, 10).join(', ')}${unowned.length > 10 ? ` (+${unowned.length - 10} more)` : ''}`,
+      )
+    }
+  }
+}
+
 /** Compare expected output with what is on disk under targetRoot, without writing anything. */
 export function diffPlan(expected, targetRoot) {
   const missing = []
@@ -333,9 +399,10 @@ export function diffPlan(expected, targetRoot) {
   return { ok: missing.length === 0 && changed.length === 0 && extra.length === 0, missing, changed, extra }
 }
 
-/** Remove only the sync-owned output directories and write the complete expected set. */
+/** Remove only the sync-owned output directories, after their ownership is verified, and write the complete expected set. */
 export function writePlan(expected, targetRoot) {
-  for (const dirName of ['vendor/superworker-core', 'skills']) {
+  assertSafeManagedTarget(targetRoot, expected)
+  for (const dirName of MANAGED_DIRS) {
     const dir = join(targetRoot, dirName)
     if (existsSync(dir)) rmRecursive(dir)
   }

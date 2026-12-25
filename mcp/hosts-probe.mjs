@@ -36,7 +36,19 @@ const CODEX_TIMEOUT_MS = 8000
 const CODEX_CACHE_TTL_MS = 15000
 const CODEX_VERSION_PROBE_MS = 3000
 const CODEX_EMPTY_RETRY_MS = 300
+/** The page bound a catalog read walks before it stops and marks the reading incomplete. */
+const CODEX_MAX_CATALOG_PAGES = 32
 const DETAIL_LIMIT = 200
+
+/**
+ * The door record's declared host word that keys the AG-style routing rule: the Antigravity
+ * sidecar publishes its unified door with `host: "antigravity"` (its own door convention, owned
+ * once in its `door-convention.mjs`), and a door that declares itself that host declares the
+ * sidecar's routing rule with it — the route rides whole and the opener strips the provider
+ * prefix when the session opens. Nothing else keys on a host name: door admission still judges
+ * records by their fields only.
+ */
+const AG_STYLE_DOOR_HOST = 'antigravity'
 
 function isRecordObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -179,6 +191,38 @@ function defaultEffortOf(value) {
   return effort === null ? {} : { defaultEffort: effort }
 }
 
+/**
+ * The one reading of a served catalog for one route word, mirrored from the shared engine's
+ * `src/hosts/catalog.ts`: the whole word the host itself spells matches its own entry and nothing
+ * else — a `provider/model` id matches its own entry (or the default reading) and never a
+ * same-named sibling under another provider — and the model and its effort table are answered
+ * from this one resolution, so a caller cannot drift onto another entry between the two questions.
+ * One door's own routing rule rides beside the exact match: a door that declared itself the
+ * AG-style host carries its routes whole and strips the provider prefix when it opens, so its
+ * `provider/model` names the served entry `model`. That fallback fires only when no exact entry
+ * exists, only for that declared door, and only on an unambiguous single bare entry — a lenient
+ * recognition of how the target host resolves its own routes, never a cross-provider borrow.
+ */
+function resolveRouteOf(reading, routeWord, declaredDoorHost) {
+  const exact = reading.models.find((model) => model.id === routeWord)
+  if (exact !== undefined) return { entry: exact, how: 'exact' }
+  if (reading.defaultModel !== null && reading.defaultModel.id === routeWord) {
+    return {
+      entry: { id: reading.defaultModel.id, ...(reading.defaultModel.efforts === undefined ? {} : { efforts: reading.defaultModel.efforts }) },
+      how: 'exact-default',
+    }
+  }
+  if (declaredDoorHost === AG_STYLE_DOOR_HOST) {
+    const at = routeWord.lastIndexOf('/')
+    if (at > 0 && at < routeWord.length - 1) {
+      const bare = routeWord.slice(at + 1)
+      const stripped = reading.models.filter((model) => model.id === bare)
+      if (stripped.length === 1) return { entry: stripped[0], how: 'provider-prefix', bare }
+    }
+  }
+  return null
+}
+
 /** The per-model availability judgement the door branch and the driving-host branch share. */
 function missingModelCheck(host, missing, complete) {
   return complete
@@ -243,6 +287,9 @@ async function probeDoorCandidate(candidate, timeoutMs) {
     token: candidate.token,
     address: candidate.address,
     startedAt: candidate.startedAt,
+    // The door record's own declared host word (its convention name, not the runtime /health
+    // body's): the only routing semantics a probe may key on a name.
+    declaredDoorHost: candidate.namedHost,
     probeSource: 'door',
   }
 }
@@ -299,6 +346,9 @@ function codexModelOf(entry) {
     label,
     ...(efforts.length > 0 ? { efforts } : {}),
     ...(defaultEffort === null ? {} : { defaultEffort }),
+    // The picker's own hidden marker rides beside the entry: a model the Codex picker hides is
+    // still served and still dispatchable, so it stays in `models` — flagged, never dropped.
+    ...(entry.hidden === true ? { hidden: true } : {}),
   }
 }
 
@@ -387,8 +437,8 @@ function readCodexCatalog({ exe, env, timeoutMs = CODEX_TIMEOUT_MS, cwd }) {
           return
         }
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} })}\n`)
-        const readOnce = async () => {
-          const answer = await request('model/list', { includeHidden: true })
+        const readPage = async (cursor) => {
+          const answer = await request('model/list', cursor === undefined ? { includeHidden: true } : { includeHidden: true, cursor })
           if (answer.error !== undefined) {
             return { error: sanitizeDetail(answer.error.message ?? JSON.stringify(answer.error)) }
           }
@@ -396,27 +446,60 @@ function readCodexCatalog({ exe, env, timeoutMs = CODEX_TIMEOUT_MS, cwd }) {
           if (data === null) return { error: 'model/list answered without a data list' }
           return { data, nextCursor: answer.result?.nextCursor ?? null }
         }
-        let reading = await readOnce()
-        if (reading.error === undefined && reading.data.length === 0) {
-          await new Promise((resolveWait) => setTimeout(resolveWait, CODEX_EMPTY_RETRY_MS))
-          reading = await readOnce()
+        // Every page the cursor names is read before the reading may call itself complete: the
+        // default page size answers in one page with no cursor, a shrunken page size names one,
+        // and a reading that stops at the first page while a cursor stands would be a truncated
+        // list wearing a complete mark. A page error, or the page bound, leaves a partial reading
+        // that says so (`complete: false`, the reason in `detail`) instead of pretending.
+        const entries = []
+        let incomplete = null
+        let cursor
+        let page = 0
+        while (true) {
+          let pageRead = await readPage(cursor)
+          if (pageRead.error === undefined && page === 0 && pageRead.data.length === 0 && pageRead.nextCursor === null) {
+            await new Promise((resolveWait) => setTimeout(resolveWait, CODEX_EMPTY_RETRY_MS))
+            pageRead = await readPage(cursor)
+          }
+          if (pageRead.error !== undefined) {
+            incomplete = page === 0
+              ? `model/list refused the catalog query: ${pageRead.error}`
+              : `model/list refused a catalog page after ${entries.length} model(s): ${pageRead.error}`
+            break
+          }
+          entries.push(...pageRead.data)
+          if (pageRead.nextCursor === null) break
+          page += 1
+          if (page >= CODEX_MAX_CATALOG_PAGES) {
+            incomplete = `the catalog still names another page after ${CODEX_MAX_CATALOG_PAGES} pages (${entries.length} model(s) so far); the listing stops here and is marked incomplete`
+            break
+          }
+          cursor = pageRead.nextCursor
         }
-        if (reading.error !== undefined) {
-          degraded(`model/list refused the catalog query: ${reading.error}`)
+        if (incomplete !== null && page === 0) {
+          degraded(incomplete)
           return
         }
-        const models = reading.data.map(codexModelOf).filter((model) => model !== null)
-        const markedDefault = reading.data.find((entry) => isRecordObject(entry) && entry.isDefault === true)
+        const models = entries.map(codexModelOf).filter((model) => model !== null)
+        const markedDefault = entries.find((entry) => isRecordObject(entry) && entry.isDefault === true)
         const defaultModel = codexModelOf(markedDefault) ?? null
+        // The reading presents the picker's own split explicitly: the selectable list, and the
+        // hidden entries beside it — a hidden model stays in `models` (it is still served and
+        // still dispatchable), so a route naming one is judged, but nothing reads as selectable
+        // that the picker hides.
+        const hiddenModels = models.filter((model) => model.hidden === true).map((model) => model.id)
+        const selectableModels = models.filter((model) => model.hidden !== true).map((model) => model.id)
         finish({
           host: 'codex',
           supported: true,
           defaultModel,
           models,
-          complete: true,
+          complete: incomplete === null,
           modelFormat: null,
           requireExplicitModel: null,
-          ...(stderr.trim() === '' ? {} : { detail: sanitizeDetail(stderr) }),
+          selectableModels,
+          ...(hiddenModels.length === 0 ? {} : { hiddenModels }),
+          ...(incomplete !== null ? { detail: incomplete } : stderr.trim() === '' ? {} : { detail: sanitizeDetail(stderr) }),
         })
       } catch (error) {
         degraded(`the local codex catalog query failed: ${sanitizeDetail(error instanceof Error ? error.message : String(error))}`)
@@ -454,8 +537,17 @@ export function createHostsProbe({
     const now = Date.now()
     if (codexCatalogCache !== null && now - codexCatalogAt < CODEX_CACHE_TTL_MS) return codexCatalogCache
     const exe = resolveExe()
+    // The config home the catalog child itself resolves — `CODEX_HOME` when the environment
+    // carries one (a custom or isolated configuration), the default user home otherwise — rides
+    // on the reading as its source, so a caller can tell which account's catalog it judged and
+    // never reads one as the other.
+    const explicitHome = nonEmptyString(env.CODEX_HOME)
+    const catalogSource = explicitHome !== null
+      ? { home: explicitHome, origin: 'custom-home' }
+      : { home: join(homeDir ?? nonEmptyString(env.HOME) ?? nonEmptyString(env.USERPROFILE) ?? homedir(), '.codex'), origin: 'default-user-home' }
+    const sourced = (reading) => ({ ...reading, catalogSource })
     if (exe === null) {
-      codexCatalogCache = {
+      codexCatalogCache = sourced({
         host: 'codex',
         supported: false,
         defaultModel: null,
@@ -464,9 +556,10 @@ export function createHostsProbe({
         modelFormat: null,
         requireExplicitModel: null,
         detail: 'the local codex executable was not found on this machine',
-      }
+      })
     } else {
-      codexCatalogCache = readCodexCatalogImpl({ exe, env, timeoutMs: codexTimeoutMs, ...(readCodexCwd === undefined ? {} : { cwd: readCodexCwd }) })
+      const reading = readCodexCatalogImpl({ exe, env, timeoutMs: codexTimeoutMs, ...(readCodexCwd === undefined ? {} : { cwd: readCodexCwd }) })
+      codexCatalogCache = Promise.resolve(reading).then(sourced)
     }
     codexCatalogAt = now
     return codexCatalogCache
@@ -611,14 +704,23 @@ export function createHostsProbe({
   /**
    * The read-only preflight probe the engine's `cycle preflight` asks once per resolved host
    * group: reachability for door hosts (a host with no live door is a block), the explicit-model
-   * gate (`model_required` shape), and per-model availability against that one host's own
-   * catalog. Uncertainty is worded as such: an incomplete catalog or a host without `/models`
-   * never turns into a false "model unknown" alarm. Effort legality is the engine's own
-   * `modelsCatalog` seam (wired from this same probe), not duplicated here.
+   * gate (per node, from the shared preflight's own `unselected` list — a count of models against
+   * a count of nodes cannot say *which* node is missing its route, so a group of two nodes with
+   * one model configured is one block naming the unconfigured node, not a pass), and per-model
+   * availability against that one host's own catalog. Uncertainty is worded as such: an
+   * incomplete catalog or a host without `/models` never turns into a false "model unknown"
+   * alarm. Effort legality rides the same route resolution as availability: an exactly matched
+   * route is the engine's own `modelsCatalog` seam to judge, and a route reached through the
+   * door's provider-prefix rule is judged here by the same resolved entry, never by a same-named
+   * sibling — an effort the catalog declares nowhere stays unconfirmed, never a failure.
    */
   async function preflight(input = {}) {
     const host = String(input.host ?? '')
     const models = Array.isArray(input.models) ? input.models.map(nonEmptyString).filter((word) => word !== null) : []
+    const unselected = Array.isArray(input.unselected) ? input.unselected.map(nonEmptyString).filter((word) => word !== null) : null
+    const selections = Array.isArray(input.selections)
+      ? input.selections.filter((item) => isRecordObject(item) && nonEmptyString(item.model) !== null)
+      : []
     const checks = []
     const discovered = await discover()
     const target = discovered.find((entry) => entry.capability.host === host)
@@ -647,10 +749,10 @@ export function createHostsProbe({
         severity: 'ok',
         summary: `driving host "${host}" answered its local model catalog (${reading.models.length} model(s), complete=${reading.complete}${reading.defaultModel === null ? '' : `, default ${reading.defaultModel.id}`})`,
       })
-      // The driving host gets the same per-model availability judgement as a door host: a model its
-      // complete catalog does not list is an explicit warning, never a silent ok.
-      const listedIds = new Set(reading.models.map((model) => model.id))
-      const missing = models.filter((model) => !listedIds.has(model))
+      // The driving host gets the same per-model availability judgement as a door host: a route
+      // word its complete catalog does not spell is an explicit warning, never a silent ok. The
+      // driving host has no provider-prefix rule, so the resolution is exact only.
+      const missing = models.filter((model) => resolveRouteOf(reading, model, null) === null)
       if (missing.length > 0) checks.push(missingModelCheck(host, missing, reading.complete))
       return checks
     }
@@ -659,14 +761,28 @@ export function createHostsProbe({
       severity: 'ok',
       summary: `door for "${host}" answered /health (pid ${target.capability.pid}, port ${target.capability.port})`,
     })
-    if (target.capability.requireExplicitModel === true && models.length === 0) {
-      checks.push({
-        check: 'model-required',
-        severity: 'block',
-        summary: `host "${host}" requires an explicit model (model_required) and no node in this group states one`,
-        remediation: `Set a route before dispatch: \`config set model <provider/model> --host ${host} --node <id>\` (or --cycle).`,
-      })
-      return checks
+    if (target.capability.requireExplicitModel === true) {
+      if (unselected !== null) {
+        // One block per node that resolves no selection, each naming its node — never a count.
+        for (const nodeId of unselected) {
+          checks.push({
+            check: 'model-unselected',
+            severity: 'block',
+            summary: `host "${host}" requires an explicit model, and node "${nodeId}" resolves none: no layer of the settings chain states a model for this host`,
+            remediation: `Set one for this node or its line (config set model <route> --host ${host} --node ${nodeId}), or name the model in the dispatch call itself.`,
+          })
+        }
+      } else if (models.length === 0) {
+        // A caller without the per-node list (an engine older than the `unselected` field) keeps
+        // the group-level gate; the named form above is the real answer.
+        checks.push({
+          check: 'model-required',
+          severity: 'block',
+          summary: `host "${host}" requires an explicit model (model_required) and no node in this group states one`,
+          remediation: `Set a route before dispatch: \`config set model <provider/model> --host ${host} --node <id>\` (or --cycle).`,
+        })
+        return checks
+      }
     }
     if (models.length === 0) {
       checks.push({
@@ -685,16 +801,41 @@ export function createHostsProbe({
       })
       return checks
     }
-    const listedIds = new Set(reading.models.map((model) => model.id))
-    const missing = models.filter((model) => !listedIds.has(model))
+    const declaredDoorHost = target.declaredDoorHost ?? null
+    const resolutions = models.map((model) => ({ model, resolved: resolveRouteOf(reading, model, declaredDoorHost) }))
+    const missing = resolutions.filter((item) => item.resolved === null).map((item) => item.model)
     if (missing.length === 0) {
+      const splitNotes = resolutions
+        .filter((item) => item.resolved.how === 'provider-prefix')
+        .map((item) => `route "${item.model}" names the catalog entry "${item.resolved.bare}" through the door's provider-prefix routing`)
       checks.push({
         check: 'model-catalog',
         severity: 'ok',
-        summary: `host "${host}" lists every configured model (${models.join(', ')})`,
+        summary: `host "${host}" lists every configured model (${models.join(', ')})${splitNotes.length === 0 ? '' : ` (${splitNotes.join('; ')})`}`,
       })
     } else {
       checks.push(missingModelCheck(host, missing, reading.complete))
+    }
+    // Effort judging for the routes only this probe can resolve (the provider-prefix ones): the
+    // same one resolution availability used, so the pair is judged where the door stated it. An
+    // exactly matched route is the engine seam's to judge; an entry that names no effort list
+    // stays unconfirmed here, silent.
+    for (const selection of selections) {
+      if (selection.effort === undefined) continue
+      const resolved = resolutions.find((item) => item.model === selection.model)?.resolved
+      if (resolved === null || resolved === undefined || resolved.how !== 'provider-prefix') continue
+      const efforts = Array.isArray(resolved.entry.efforts) ? resolved.entry.efforts : undefined
+      if (efforts === undefined || efforts.includes(selection.effort)) continue
+      checks.push({
+        check: 'model-effort-unknown',
+        severity: 'warn',
+        summary:
+          `host "${host}" serves "${selection.model}" without the configured effort ${JSON.stringify(selection.effort)} ` +
+          `(its catalog lists for "${resolved.bare}": ${efforts.join(', ')})`,
+        remediation:
+          'Set the model without an effort to open at the model\'s own default, or pick one of ' +
+          'the levels the catalog lists (`config set model ... --host ... --effort ...`).',
+      })
     }
     return checks
   }

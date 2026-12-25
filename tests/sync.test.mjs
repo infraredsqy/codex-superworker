@@ -179,9 +179,132 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   assert.deepEqual(drift.changed, ['skills/sw-route/anti-patterns.md'])
   assert.deepEqual(drift.extra, ['skills/sw-route/unmanaged-note.txt'])
 
+  // A repair sync with an unowned file in the managed tree is refused, and the stranger is left
+  // exactly as it stood: the sync clears only what it owns.
+  const noteBefore = readFileSync(join(target, 'skills/sw-route/unmanaged-note.txt'), 'utf8')
+  const refusedRepair = runNode('scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', target, '--json'])
+  assert.notEqual(refusedRepair.status, 0, 'a repair sync must refuse while an unowned file sits in the managed tree')
+  assert.match(refusedRepair.stderr, /does not own/)
+  assert.match(refusedRepair.stderr, /unmanaged-note\.txt/)
+  assert.equal(readFileSync(join(target, 'skills/sw-route/unmanaged-note.txt'), 'utf8'), noteBefore, 'the unowned file survives the refused sync byte for byte')
+  assert.equal(existsSync(join(target, removed)), false, 'the refused sync also leaves the managed drift untouched')
+
+  // With the stranger moved away, the same repair succeeds and restores identical managed output.
+  unlinkSync(join(target, 'skills/sw-route/unmanaged-note.txt'))
   const repaired = runNode('scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', target, '--json'])
   assert.equal(repaired.status, 0, repaired.stderr)
   assert.deepEqual(snapshot(target), snap1, 're-sync restores identical managed output')
+})
+
+test('sync and pack refuse misaimed roots and unrelated content, preserving the original files', (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'sw-file-safety-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const checkout = join(base, 'plugin checkout')
+  const excluded = new Set(['.git', 'dist', '.tmp', 'node_modules'])
+  cpSync(REPO_ROOT, checkout, {
+    recursive: true,
+    filter: (source) => {
+      const rel = relative(REPO_ROOT, source)
+      return rel === '' || !excluded.has(rel.split(sep)[0])
+    },
+  })
+  const victimRel = 'vendor/superworker-core/dist/index.mjs'
+  const victimBytes = () => readFileSync(join(checkout, ...victimRel.split('/')))
+
+  // (1) pack into a directory holding an unrelated file: refused, the stranger survives.
+  const stranger = join(base, 'someone else folder')
+  mkdirSync(stranger, { recursive: true })
+  writeFileSync(join(stranger, 'precious.txt'), 'not mine\n')
+  const packRefused = runNodeIn(checkout, 'scripts/pack.mjs', ['--out', stranger, '--json'])
+  assert.notEqual(packRefused.status, 0, 'pack must refuse a directory it does not own')
+  assert.match(packRefused.stderr, /does not carry this plugin's own sync-manifest\.json/)
+  assert.equal(readFileSync(join(stranger, 'precious.txt'), 'utf8'), 'not mine\n', 'the unrelated file must survive the refused pack byte for byte')
+  assert.equal(readdirSync(stranger).length, 1, 'the refused pack must not write anything into the stranger directory')
+
+  // (2) pack into a prior output that gained an unrelated file: refused by name, stranger survives.
+  const prior = join(base, 'prior pack output')
+  const first = runNodeIn(checkout, 'scripts/pack.mjs', ['--out', prior, '--json'])
+  assert.equal(first.status, 0, first.stderr)
+  writeFileSync(join(prior, 'stowaway.txt'), 'left here\n')
+  writeFileSync(join(prior, 'mcp', 'stowaway.mjs'), '// left here\n')
+  const second = runNodeIn(checkout, 'scripts/pack.mjs', ['--out', prior, '--json'])
+  assert.notEqual(second.status, 0, 'pack must refuse a prior output that gained unowned files')
+  assert.match(second.stderr, /does not own/)
+  assert.match(second.stderr, /stowaway\.txt/)
+  assert.match(second.stderr, /stowaway\.mjs/)
+  assert.equal(readFileSync(join(prior, 'stowaway.txt'), 'utf8'), 'left here\n', 'the stowaway file survives the refused pack')
+  assert.equal(readFileSync(join(prior, 'mcp', 'stowaway.mjs'), 'utf8'), '// left here\n', 'the stowaway file inside an owned tree survives the refused pack')
+  assert.equal(existsSync(join(prior, 'plugin.json')), true, 'the prior output itself is untouched by the refusal')
+
+  // (3) with the strangers gone, re-packing the same output works and verifies clean.
+  unlinkSync(join(prior, 'stowaway.txt'))
+  unlinkSync(join(prior, 'mcp', 'stowaway.mjs'))
+  const third = runNodeIn(checkout, 'scripts/pack.mjs', ['--out', prior, '--json'])
+  assert.equal(third.status, 0, third.stderr)
+  assert.equal(runNodeIn(checkout, 'scripts/verify.mjs', ['--root', prior]).status, 0, 'the regenerated output verifies clean')
+
+  // (3b) a stranger EMPTY directory is judged by ownership too: it leaves no file for the file
+  // check to catch, yet would ride every future pack output once it slips in. Refused by name,
+  // the empty stranger survives untouched, and re-packing works once it is gone.
+  mkdirSync(join(prior, 'extra-dir'), { recursive: true })
+  const emptyDirRefused = runNodeIn(checkout, 'scripts/pack.mjs', ['--out', prior, '--json'])
+  assert.notEqual(emptyDirRefused.status, 0, 'pack must refuse a prior output that gained an unowned directory')
+  assert.match(emptyDirRefused.stderr, /does not own/)
+  assert.match(emptyDirRefused.stderr, /extra-dir/)
+  assert.equal(existsSync(join(prior, 'extra-dir')), true, 'the unowned empty directory survives the refused pack')
+  assert.equal(existsSync(join(prior, 'plugin.json')), true, 'the prior output itself is untouched by the refusal')
+  rmSync(join(prior, 'extra-dir'), { recursive: true, force: true })
+
+  // (4) a symlinked output directory is refused; the link target keeps its content.
+  const linkTarget = join(base, 'link target')
+  mkdirSync(linkTarget, { recursive: true })
+  writeFileSync(join(linkTarget, 'target-file.txt'), 'inside the link\n')
+  const link = join(base, 'linked out')
+  spawnSync(process.execPath, ['-e', `require('node:fs').symlinkSync(${JSON.stringify(linkTarget)}, ${JSON.stringify(link)}, 'junction')`], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+  const packLink = runNodeIn(checkout, 'scripts/pack.mjs', ['--out', link, '--json'])
+  assert.notEqual(packLink.status, 0, 'pack must refuse a symlinked output directory')
+  assert.match(packLink.stderr, /symlink or junction/)
+  assert.equal(readFileSync(join(linkTarget, 'target-file.txt'), 'utf8'), 'inside the link\n', 'the link target keeps its content')
+
+  // (5) sync into a root whose managed tree holds an unowned file: refused, file preserved; and a
+  // symlinked managed tree is refused the same way.
+  const syncTarget = join(base, 'sync target with stranger')
+  const firstSync = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncTarget, '--json'])
+  assert.equal(firstSync.status, 0, firstSync.stderr)
+  writeFileSync(join(syncTarget, 'skills', 'sw-route', 'someone-elses.md'), 'not mine\n')
+  const syncRefused = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncTarget, '--json'])
+  assert.notEqual(syncRefused.status, 0, 'sync must refuse a managed tree holding unowned files')
+  assert.match(syncRefused.stderr, /does not own/)
+  assert.match(syncRefused.stderr, /someone-elses\.md/)
+  assert.equal(readFileSync(join(syncTarget, 'skills', 'sw-route', 'someone-elses.md'), 'utf8'), 'not mine\n', 'the unowned file survives the refused sync')
+  assert.equal(existsSync(join(syncTarget, 'skills', 'sw-route', 'anti-patterns.md')), true, 'the refused sync leaves the managed tree as it stood')
+
+  // With the stranger gone, the same root syncs cleanly again.
+  unlinkSync(join(syncTarget, 'skills', 'sw-route', 'someone-elses.md'))
+  const cleanReSync = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncTarget, '--json'])
+  assert.equal(cleanReSync.status, 0, 'a clean re-sync of the same root works')
+  assert.equal(runNodeIn(checkout, 'scripts/verify.mjs', ['--root', syncTarget]).status, 0)
+
+  const syncRootFresh = join(base, 'sync fresh stranger')
+  mkdirSync(join(syncRootFresh, 'skills'), { recursive: true })
+  writeFileSync(join(syncRootFresh, 'skills', 'unmanaged.txt'), 'not mine\n')
+  const freshRefused = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncRootFresh, '--json'])
+  assert.notEqual(freshRefused.status, 0, 'sync must refuse a root whose skills tree it does not own')
+  assert.match(freshRefused.stderr, /does not own/)
+  assert.equal(readFileSync(join(syncRootFresh, 'skills', 'unmanaged.txt'), 'utf8'), 'not mine\n', 'the unowned file in a fresh root survives the refused sync')
+
+  const syncLinkRoot = join(base, 'sync linked root')
+  mkdirSync(syncLinkRoot, { recursive: true })
+  const skillsLinkTarget = join(base, 'skills elsewhere')
+  mkdirSync(skillsLinkTarget, { recursive: true })
+  spawnSync(process.execPath, ['-e', `require('node:fs').symlinkSync(${JSON.stringify(skillsLinkTarget)}, ${JSON.stringify(join(syncLinkRoot, 'skills'))}, 'junction')`], { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+  const syncLink = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncLinkRoot, '--json'])
+  assert.notEqual(syncLink.status, 0, 'sync must refuse a symlinked managed tree')
+  assert.match(syncLink.stderr, /symlink or junction/)
+  assert.equal(readdirSync(skillsLinkTarget).length, 0, 'the skills link target was never written into')
+
+  // The whole time, the checkout's own managed files were never touched by any refusal.
+  assert.equal(victimBytes().equals(readFileSync(join(REPO_ROOT, ...victimRel.split('/')))), true, 'the checkout under test stayed byte-identical through every refusal')
 })
 
 test('sync supports the English overlay set as well as Chinese', (t) => {

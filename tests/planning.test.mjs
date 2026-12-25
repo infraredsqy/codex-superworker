@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process'
 import http from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { once } from 'node:events'
 import { McpClient } from './helpers/mcp-client.mjs'
 import { createSampleWorkspace, loadEngine, snapshotTree } from './helpers/sample.mjs'
@@ -36,6 +36,7 @@ let mcpId = 0
 let coverageGammaId
 let coverageZetaId
 let epsilonId
+let strictDeltaId
 let fakeCodexCwd
 let wsHeldId
 const fixtureServers = []
@@ -44,6 +45,7 @@ const baseline = {}
 const capturedTexts = []
 const dshCounter = { models: 0 }
 const agCounter = { models: 0 }
+const agSplitCounter = { models: 0 }
 const futureCounter = { models: 0 }
 const strictCounter = { models: 0 }
 const looseCounter = { models: 0 }
@@ -201,7 +203,7 @@ before(async () => {
   })
 
   fixtureEnv = { ...process.env, HOME: isoHome, USERPROFILE: isoHome }
-  for (const key of ['SW_DSH_DOOR_FILE', 'SW_DSH_DOORS_DIR', 'SW_SIDECAR_DISCOVERY_FILE', 'SW_SIDECAR_DATA_DIR', 'PLUGIN_DATA', 'SW_MCP_VENDOR_ROOT']) delete fixtureEnv[key]
+  for (const key of ['SW_DSH_DOOR_FILE', 'SW_DSH_DOORS_DIR', 'SW_SIDECAR_DISCOVERY_FILE', 'SW_SIDECAR_DATA_DIR', 'PLUGIN_DATA', 'SW_MCP_VENDOR_ROOT', 'CODEX_HOME']) delete fixtureEnv[key]
   fixtureEnv.SW_DOORS_DIR = unifiedDoorsDir
   fixtureEnv.SW_DSH_DOORS_DIR = dshDoorsDir
   Object.assign(fixtureEnv, codexFake.env)
@@ -227,6 +229,7 @@ before(async () => {
   const gammaId = /Node created: ([0-9a-f-]{36})/.exec(gammaOut)[1]
   const deltaId = /Node created: ([0-9a-f-]{36})/.exec(deltaOut)[1]
   epsilonId = /Node created: ([0-9a-f-]{36})/.exec(epsilonOut)[1]
+  strictDeltaId = deltaId
   const zetaId = /Node created: ([0-9a-f-]{36})/.exec(zetaOut)[1]
   // The non-held sample node: an unreachable host; gamma: an incomplete catalog with an
   // unsupported effort; zeta: a model the incomplete catalog cannot confirm; delta: a host that
@@ -458,6 +461,16 @@ test('codex driving host: the local catalog comes from the same local Codex envi
   assert.equal(parsed.models.complete, true)
   assert.equal(parsed.models.defaultModel.id, 'gpt-6.2-sol')
   const sol = parsed.models.models.find((model) => model.id === 'gpt-6.2-sol')
+  // The reading presents the picker's own split explicitly: the selectable list, the hidden
+  // entries beside it (flagged on their rows, never dropped), and the config home it was read
+  // from — here the default user home, because the fixture environment carries no CODEX_HOME.
+  const terra = parsed.models.models.find((model) => model.id === 'gpt-6.1-terra')
+  assert.equal(terra.hidden, true, 'the picker-hidden entry is flagged, not dropped')
+  assert.equal(sol.hidden, undefined, 'a picker-visible entry carries no hidden marker')
+  assert.deepEqual(parsed.models.selectableModels, ['gpt-6.2-sol'])
+  assert.deepEqual(parsed.models.hiddenModels, ['gpt-6.1-terra'])
+  assert.equal(parsed.models.catalogSource.origin, 'default-user-home')
+  assert.equal(parsed.models.catalogSource.home, join(isoHome, '.codex'))
   assert.deepEqual(sol.efforts, ['low', 'medium', 'high'])
   assert.equal(sol.defaultEffort, 'medium')
 
@@ -493,7 +506,11 @@ test('cycle preflight: reachability, explicit model gate, unknown model, unsuppo
   const report = await mcpCall({ word: 'cycle', args: ['preflight', 'demo'], cwd: ws.root })
   assert.match(report.text, /PREFLIGHT: demo \[block\]/, 'blocks make the report refuse')
   assert.match(report.text, /\[block\] host-unreachable[^\n]*"ghost"/, 'a host with no live door is a named block')
-  assert.match(report.text, /\[block\] model-required[^\n]*model_required/, 'the explicit-model gate is a named block')
+  assert.match(report.text, /\[block\] model-unselected[^\n]*requires an explicit model/, 'the explicit-model gate names each unselected node as a block')
+  assert.ok(
+    report.text.includes(`node "${strictDeltaId}" resolves none`),
+    'the strict host names the node that resolves no model',
+  )
   assert.match(report.text, /\[warn\] model-effort-unknown[^\n]*ultra/, 'an effort the catalog does not list is a warn')
   assert.match(report.text, /\[ok\] host-reachable[^\n]*dsh/, 'a live door passes')
   assert.match(report.text, /\[ok\] driving-host-catalog[^\n]*codex/, 'the driving host catalog answers')
@@ -504,7 +521,9 @@ test('cycle preflight: reachability, explicit model gate, unknown model, unsuppo
   const hosts = Object.fromEntries(parsed.hosts.map((host) => [host.host, host]))
   assert.equal(hosts.ghost.checks[0].check, 'host-unreachable')
   assert.equal(hosts.ghost.checks[0].severity, 'block')
-  assert.equal(hosts.strict.checks.some((check) => check.check === 'model-required' && check.severity === 'block'), true)
+  const strictUnselected = hosts.strict.checks.filter((check) => check.check === 'model-unselected' && check.severity === 'block')
+  assert.equal(strictUnselected.length, 1, 'each unselected node yields exactly one block, not one per seam that judges it')
+  assert.equal(strictUnselected[0].summary.includes(strictDeltaId), true, 'the strict host names the node that resolves no model')
   assert.equal(hosts['future-harness'].checks.some((check) => check.check === 'model-effort-unknown'), true)
   assert.equal(hosts['future-harness'].checks.some((check) => check.check === 'model-unconfirmed' && check.severity === 'warn'), true)
   assert.equal(hosts.codex.checks.some((check) => check.check === 'driving-host-catalog' && check.severity === 'ok'), true)
@@ -538,6 +557,151 @@ test('driving-host preflight: the same availability judgement as a door host, co
   assert.ok(unconfirmed.some((check) => check.check === 'model-unconfirmed' && check.severity === 'warn'), 'an incomplete local catalog cannot confirm a model')
   const listed = await incompleteProbe.preflight({ host: 'codex', models: ['gpt-6.2-sol'] })
   assert.equal(listed.some((check) => check.severity === 'warn'), false, 'a model the incomplete catalog lists raises no warning')
+})
+
+test('preflight names each unselected node one by one on a host that requires an explicit model', async () => {
+  // The probe reads the shared preflight's per-node `unselected` list: two unselected nodes are
+  // two blocks, each naming its node — never a count of models against a count of nodes, which
+  // let a one-of-two group pass.
+  const none = await probe.preflight({ host: 'strict', models: [], unselected: ['node-first', 'node-second'] })
+  const noneBlocks = none.filter((check) => check.check === 'model-unselected' && check.severity === 'block')
+  assert.equal(noneBlocks.length, 2, 'two unselected nodes are two named blocks')
+  assert.ok(noneBlocks.some((check) => check.summary.includes('node "node-first" resolves none')))
+  assert.ok(noneBlocks.some((check) => check.summary.includes('node "node-second" resolves none')))
+
+  const one = await probe.preflight({
+    host: 'strict', models: ['some/model'], unselected: ['node-second'], selections: [{ model: 'some/model' }],
+  })
+  const oneBlocks = one.filter((check) => check.check === 'model-unselected')
+  assert.equal(oneBlocks.length, 1, 'one unselected node of a configured group is exactly one block')
+  assert.ok(oneBlocks[0].summary.includes('node "node-second" resolves none'), 'the block names the unconfigured node')
+  assert.equal(oneBlocks[0].summary.includes('node-first'), false, 'the configured node is not named as missing')
+  assert.ok(one.some((check) => check.check === 'model-catalog-unavailable'), 'the configured model still gets its availability judging')
+
+  const both = await probe.preflight({
+    host: 'strict', models: ['a/model', 'b/model'], unselected: [], selections: [{ model: 'a/model' }, { model: 'b/model' }],
+  })
+  assert.equal(both.some((check) => check.severity === 'block'), false, 'a fully selected group raises no block')
+
+  // A host that states no requirement never blocks an unselected node; a caller without the
+  // per-node field keeps the group-level gate.
+  const unstated = await probe.preflight({ host: 'antigravity', models: [], unselected: ['node-first'] })
+  assert.equal(unstated.some((check) => check.severity === 'block'), false, 'no requirement means no block')
+  const legacy = await probe.preflight({ host: 'strict', models: [] })
+  assert.ok(legacy.some((check) => check.check === 'model-required' && check.severity === 'block'), 'the pre-unselected gate answers a caller that names no nodes')
+})
+
+test('AG-style provider-prefix routing resolves by the door\'s own rule, whole word first', async () => {
+  // An AG-declared door: its record carries the convention host word `antigravity`, its /health
+  // says the same, and its catalog serves bare model ids — the shape the audit repros (36 routes
+  // prefixed by AG's own conversion, none matching any served id exactly).
+  const agSplit = await startFixtureServer({
+    healthBody: {
+      ok: true, protocolVersion: '1', host: 'antigravity', pid: process.pid,
+      modelFormat: '<model_id | flash_lite | flash | pro>', defaultModel: 'gemini-x',
+      capabilities: ['models'], requireExplicitModel: false,
+    },
+    modelsBody: {
+      ok: true, protocolVersion: '1', host: 'antigravity',
+      defaultModel: { id: 'gemini-x', label: 'Gemini X', efforts: ['low', 'high'], defaultEffort: 'low' },
+      models: [
+        { id: 'gemini-x', label: 'Gemini X', efforts: ['low', 'high'], defaultEffort: 'low' },
+        { id: 'claude-x', label: 'Claude X' },
+        { id: 'google/claude-x', label: 'Google Claude', efforts: ['ultra'] },
+      ],
+      complete: true,
+    },
+    countInto: agSplitCounter,
+  })
+  const agDoorsDir = join(base, 'doors-ag-split')
+  mkdirSync(agDoorsDir, { recursive: true })
+  writeRecord(join(agDoorsDir, `antigravity-${process.pid}.json`), {
+    kind: 'superworker-door', protocolVersion: '1', host: 'antigravity', pid: process.pid,
+    port: agSplit.port, token: 'g'.repeat(32), address: '127.0.0.1', startedAt: '2026-01-01T00:00:08Z',
+  })
+  const agEnv = { ...fixtureEnv, SW_DOORS_DIR: agDoorsDir, SW_SIDECAR_DISCOVERY_FILE: join(agDoorsDir, 'no-sidecar-here.json') }
+  const agProbe = createHostsProbe({ env: agEnv, readCodexCwd: fakeCodexCwd })
+  const door = (await agProbe.discover()).find((entry) => entry.capability.host === 'antigravity')
+  assert.ok(door, 'the AG-declared door joins the scan by its fields')
+  assert.equal(door.declaredDoorHost, 'antigravity', 'the door carries the host word its own record declares')
+
+  // Prefixed routes name the served bare entries through the door's own routing rule, so the
+  // audit's false-alarm shape (every prefixed route warned unknown) stays impossible.
+  const listed = await agProbe.preflight({
+    host: 'antigravity', models: ['google/gemini-x', 'ag/claude-x'], unselected: [], selections: [],
+  })
+  assert.equal(listed.some((check) => check.severity === 'warn' || check.severity === 'block'), false, `a prefixed route is resolved, not warned: ${JSON.stringify(listed)}`)
+  assert.ok(listed.some((check) => check.check === 'model-catalog' && check.summary.includes('provider-prefix routing')), 'the ok check names how each prefixed route resolved')
+
+  // Whole word first: `google/claude-x` matches its own entry exactly, never the bare sibling.
+  const ownEntry = await agProbe.preflight({
+    host: 'antigravity', models: ['google/claude-x'], unselected: [],
+    selections: [{ model: 'google/claude-x', effort: 'ultra' }],
+  })
+  assert.equal(ownEntry.some((check) => check.severity === 'warn'), false, 'an exactly matched route with a listed effort raises nothing')
+  assert.equal(ownEntry.some((check) => check.summary.includes('provider-prefix routing')), false, 'the exact route is not read as a prefix resolution')
+
+  // Model and effort share one resolution: the split-resolved entry judges the effort, and a
+  // same-named entry under another provider never lends its list.
+  const effortJudged = await agProbe.preflight({
+    host: 'antigravity', models: ['google/gemini-x'], unselected: [],
+    selections: [{ model: 'google/gemini-x', effort: 'ultra' }],
+  })
+  const effortWarn = effortJudged.find((check) => check.check === 'model-effort-unknown')
+  assert.ok(effortWarn, 'an effort the resolved entry does not list is a named warning')
+  assert.ok(effortWarn.summary.includes('"ultra"') && effortWarn.summary.includes('low, high'), 'the warning names the configured effort and the entry\'s own list')
+  const silentUnlisted = await agProbe.preflight({
+    host: 'antigravity', models: ['ag/claude-x'], unselected: [],
+    selections: [{ model: 'ag/claude-x', effort: 'ultra' }],
+  })
+  assert.equal(silentUnlisted.some((check) => check.check === 'model-effort-unknown'), false, 'an entry that declares no efforts leaves the configured effort unconfirmed, never borrowed from `google/claude-x`')
+
+  const absent = await agProbe.preflight({ host: 'antigravity', models: ['google/absent-model'], unselected: [] })
+  assert.ok(absent.some((check) => check.check === 'model-unknown' && check.summary.includes('google/absent-model')), 'a route no rule resolves stays a named unknown')
+
+  // The rule is the door's own: a door that declared another host word does not split, so a
+  // prefixed route against it keeps the exact-match answer (a warning here).
+  const dshRoute = await probe.preflight({ host: 'dsh', models: ['ag/gemini-3.8-flash'], unselected: [] })
+  assert.ok(
+    dshRoute.some((check) => check.check === 'model-unknown' && check.summary.includes('ag/gemini-3.8-flash')),
+    'a door that did not declare the AG rule judges its routes whole',
+  )
+})
+
+test('the local catalog reads every page before it calls itself complete', async () => {
+  // A shrunken page size makes the cursor visible; the reading must walk every page and only then
+  // report complete — a reader that stopped at the first page would report one model as the whole
+  // catalog with complete: true.
+  const paged = createFakeCodexFixture({
+    root: join(base, 'fake-codex-paged'),
+    pages: [
+      [fakeModel({ id: 'paged-alpha', displayName: 'Paged Alpha', efforts: ['low'], defaultEffort: 'low', isDefault: true })],
+      [fakeModel({ id: 'paged-beta', displayName: 'Paged Beta', efforts: ['high'], defaultEffort: 'high', hidden: true })],
+      [fakeModel({ id: 'paged-gamma', displayName: 'Paged Gamma' })],
+    ],
+  })
+  const pagedProbe = createHostsProbe({ env: { ...fixtureEnv, SW_FAKE_CODEX_MODELS: paged.env.SW_FAKE_CODEX_MODELS }, readCodexCwd: paged.cwd })
+  const reading = await pagedProbe.fetchModels({ probeSource: 'codex-local' })
+  assert.equal(reading.supported, true)
+  assert.equal(reading.complete, true, 'a cursor-exhausted catalog is complete')
+  assert.deepEqual(reading.models.map((model) => model.id), ['paged-alpha', 'paged-beta', 'paged-gamma'], 'every page rode into the reading')
+  assert.equal(reading.models.find((model) => model.id === 'paged-beta').hidden, true, 'hidden markers survive pagination')
+  assert.deepEqual(reading.selectableModels, ['paged-alpha', 'paged-gamma'])
+  assert.deepEqual(reading.hiddenModels, ['paged-beta'])
+  assert.equal(reading.defaultModel.id, 'paged-alpha', 'the default marker is found across pages')
+
+  // An always-cursoring host never earns the complete mark: the reader stops at its own page
+  // bound and says the listing is partial.
+  const endless = createFakeCodexFixture({
+    root: join(base, 'fake-codex-endless'),
+    pages: [[fakeModel({ id: 'endless-one', displayName: 'Endless One' })]],
+    endless: true,
+  })
+  const endlessProbe = createHostsProbe({ env: { ...fixtureEnv, SW_FAKE_CODEX_MODELS: endless.env.SW_FAKE_CODEX_MODELS }, readCodexCwd: endless.cwd })
+  const partial = await endlessProbe.fetchModels({ probeSource: 'codex-local' })
+  assert.equal(partial.supported, true)
+  assert.equal(partial.complete, false, 'a catalog that still names another page is not complete')
+  assert.match(partial.detail, /another page/, 'the partial reading names why it stopped')
 })
 test('dispatch rehearsal parity: same claimed sample gives the same candidate node, host, model and effort', async () => {
   await expectParity('dispatch --dry-run', ['dispatch', 'demo', '--dry-run'], { word: 'dispatch', args: ['demo', '--dry-run'], cwd: ws.root })
@@ -604,6 +768,25 @@ test('ticketed sample: the plan explains the wait and the settling step without 
   const after = await mcpCall({ word: 'plan', args: ['--after', ticketedHeldId], cwd: ticketed.root })
   assert.match(after.text, /action: (open_node|stop_pipeline|dispatch)/, 'the closing rehearsal names where the line would go')
   assert.equal(JSON.parse(readFileSync(join(ticketed.root, '.superworker/state.json'), 'utf8')).cycles.find((cycle) => cycle.id === 'demo').path.length, 0, 'plan --after settles nothing')
+
+  // The rehearsal reads the same eligibility the real dispatch would (`dispatchReadinessOf`, the
+  // shared engine's one plan read): a cell handed off but not yet settled is blocked with the
+  // plan's own refusal and `ready: false` — never listed as startable — and the parity above
+  // proves the vendored engine answers byte for byte what the upstream engine answers.
+  const readiness = await expectParity('ticketed rehearsal readiness', ['dispatch', 'demo', '--dry-run', '--json'],
+    { word: 'dispatch', args: ['demo', '--dry-run', '--json'], cwd: ticketed.root }, ticketed.root)
+  const readinessCells = leadingJson(readiness.text)
+  assert.equal(readinessCells.dry_run, true)
+  assert.ok(readinessCells.cells.length >= 1, 'the handed-off cell is still the line\'s candidate')
+  for (const cell of readinessCells.cells) {
+    assert.equal(cell.ready, false, 'a handed-off-unsettled cell is not ready to open')
+    assert.ok(cell.blocked.length > 0, 'the rehearsal carries the same refusal the preparation raises')
+    assert.ok(
+      cell.blocked.some((reason) => reason.includes('only accepts a dispatch plan')),
+      'the block is the plan-read refusal (wait for the settling step), word for word',
+    )
+  }
+  assert.equal(existsSync(join(ticketed.root, '.superworker/meta/launch')), false, 'the readiness rehearsal lands no material')
 })
 
 test('linked worktree queries resolve to the main-tree records', async () => {
@@ -611,6 +794,18 @@ test('linked worktree queries resolve to the main-tree records', async () => {
   const listing = await mcpCall({ word: 'dag', args: ['list'], cwd: worktreeRoot })
   assert.match(listing.text, /Alpha sample node/, 'the linked worktree reads the main tree graph')
   await expectParity('worktree plan', ['plan'], { word: 'plan', cwd: worktreeRoot }, worktreeRoot)
+  // The preflight reads the same main-tree records through the linked root: resolveConfig and
+  // cycleHost must land on the main tree the worktree links to, so the report carries the main
+  // tree's own nodes under their resolved hosts — a root left unresolved would find no demo
+  // cycle at all.
+  await expectParity('worktree cycle preflight', ['cycle', 'preflight', 'demo'], { word: 'cycle', args: ['preflight', 'demo'], cwd: worktreeRoot }, worktreeRoot)
+  const worktreePreflight = await mcpCall({ word: 'cycle', args: ['preflight', 'demo', '--json'], cwd: worktreeRoot })
+  const worktreeReport = leadingJson(worktreePreflight.text)
+  const mainNodeIds = stateOf(join(dirname(worktreeRoot), 'wt-main')).cycles.find((cycle) => cycle.id === 'demo').nodes
+  assert.equal(worktreeReport.cycle, 'demo', 'the linked worktree resolves the main tree cycle')
+  assert.equal(worktreeReport.hosts.length, 1, 'the main tree sample resolves one host group through the linked root')
+  assert.equal(worktreeReport.hosts[0].host, 'codex', 'unconfigured nodes fall back to the driving host, read from the main tree')
+  assert.deepEqual([...worktreeReport.hosts[0].nodes].sort(), [...mainNodeIds].sort(), 'the preflight names the main-tree nodes, not a worktree-local set')
 })
 
 test('a spawned plugin process answers discovery and rehearsal through the same fixture doors', async () => {
@@ -661,7 +856,11 @@ test('every planning call leaves the ledgers, doors, home and claims byte-identi
   assert.ok(canaryRequests.every((request) => request.method === 'GET' && request.url === '/health'),
     `the canary may only ever see GET /health, saw: ${JSON.stringify(canaryRequests)}`)
   for (const text of capturedTexts) {
-    assert.doesNotMatch(text, /opened [^.\n]*session|session [^.\n]*opened/i, 'no answer may claim a session was opened')
+    // The readiness wording names the *requirement* ("no session opened yet" — the eligibility
+    // the real dispatch runs through), not a claim that a session opened; strip that phrase
+    // before the claim tripwire so the invariant keeps catching real claims only.
+    const claimText = text.replace(/no session opened yet/gi, '')
+    assert.doesNotMatch(claimText, /opened [^.\n]*session|session [^.\n]*opened/i, 'no answer may claim a session was opened')
   }
   for (const token of ['d'.repeat(32), 'a'.repeat(32), 'f'.repeat(32), 'c'.repeat(32), 'x'.repeat(32), 's'.repeat(32)]) {
     for (const text of capturedTexts) {

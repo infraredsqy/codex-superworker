@@ -7,7 +7,7 @@ import { McpClient } from './helpers/mcp-client.mjs'
 import { createSampleWorkspace, loadEngine, snapshotTree } from './helpers/sample.mjs'
 import { REPO_ROOT, VENDOR_ROOT, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
 import {
-  READ_ONLY_SUBVERBS, READ_ONLY_TOP, argvOf, evaluatePolicy, hostGitRunner, isHelpOnly, phaseOneHelpNotice,
+  READ_ONLY_SUBVERBS, READ_ONLY_TOP, argvOf, dispatchRehearsalReading, evaluatePolicy, hostGitRunner, isHelpOnly, phaseOneHelpNotice,
 } from '../mcp/superworker-mcp.mjs'
 
 const upstream = findUpstream()
@@ -339,19 +339,38 @@ test('read-only policy is decided by word/sub-verb before any help flag and neve
     ['hosts'], ['hosts', '--json'], ['hosts', '--models', 'dsh'], ['hosts', '--help'],
     ['cycle', 'preflight'], ['cycle', 'preflight', 'demo'], ['cycle', 'preflight', '--json'],
     ['dispatch', 'demo', '--dry-run'], ['dispatch', 'demo', '--dry-run', '--json'],
-    ['dispatch', 'demo', '--dry-run', '--model', 'provider/x'],
+    ['dispatch', 'demo', '--dry-run', '--model', 'provider/x'], ['dispatch', 'demo', '--model', 'provider/x', '--dry-run'],
+    ['dispatch', 'demo', '--model=provider/x', '--dry-run'], ['dispatch', 'demo', '--dry-run', '--', 'positional'],
+    ['dispatch', '--dry-run', '--model', '--dry-run'],
   ]) {
     assert.equal(evaluatePolicy(argv).allowed, true, `allowed: ${argv.join(' ')}`)
   }
   for (const argv of [
     ['dispatch'], ['dispatch', 'demo'], ['dispatch', 'demo', '--json'],
     ['dispatch', 'demo', '--dryrun'], ['dispatch', 'demo', '--dry-run=true'],
+    ['dispatch', 'demo', '--model', '--dry-run'], ['dispatch', 'demo', '--project', '--dry-run'],
+    ['dispatch', 'demo', '--', '--dry-run'], ['dispatch', 'demo', '--dry-run=x'],
     ['settle', 'x', '--dry-run'], ['advance', '--dry-run'],
   ]) {
     const policy = evaluatePolicy(argv)
     assert.equal(policy.allowed, false, `refused: ${argv.join(' ')}`)
     assert.equal(policy.scope, 'refused', `refused scope: ${argv.join(' ')}`)
   }
+  // The pseudo-rehearsals are refused by their own names: a marker swallowed as an option value
+  // (the option before it is missing its value) and a marker parked after the `--` terminator are
+  // each named as such, so the caller cannot mistake the refusal for a misspelling.
+  assert.match(evaluatePolicy(['dispatch', 'demo', '--model', '--dry-run']).reason, /swallowed as an option's value/)
+  assert.match(evaluatePolicy(['dispatch', 'demo', '--project', '--dry-run']).reason, /swallowed as an option's value/)
+  assert.match(evaluatePolicy(['dispatch', 'demo', '--', '--dry-run']).reason, /after the options terminator/)
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--dry-run']), 'rehearsal', 'the bare flag before any terminator is the rehearsal')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--model', 'm', '--dry-run']), 'rehearsal')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--model=m', '--dry-run']), 'rehearsal')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--model', '--json', '--dry-run']), 'rehearsal', 'the engine consumes a flag-looking value; a later bare marker is still the rehearsal')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--model', '--dry-run']), 'pseudo-value')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--project', '--dry-run']), 'pseudo-value')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--', '--dry-run']), 'pseudo-terminator')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--dry-run=true']), 'absent')
+  assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--dryrun']), 'absent')
 
   const sideEffectWords = [
     'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'clean-temp', 'handoff',

@@ -194,6 +194,65 @@ function refusedSubverb(word, subverbs, sub, kind) {
   }
 }
 
+/** The dispatch options that take one value word (the engine reads the next token as the value). */
+const DISPATCH_VALUE_FLAGS = new Set(['--model', '--project'])
+
+/** The token the no-side-effect rehearsal is spelled with, bare and nowhere else. */
+const REHEARSAL_FLAG = '--dry-run'
+
+/**
+ * One token's flag shape, mirroring the engine's own token reading (`words/argparse.ts`):
+ * `--name`, `--name=value` and `-x` short spellings are flags; a negative number is a value.
+ */
+function dispatchFlagOf(token) {
+  const at = token.indexOf('=')
+  if (/^--/.test(token)) return { flag: at < 0 ? token : token.slice(0, at), inline: at < 0 ? undefined : token.slice(at + 1) }
+  if (/^-[A-Za-z]/.test(token) && !/^-\d/.test(token)) return { flag: token, inline: undefined }
+  return null
+}
+
+/**
+ * Where the rehearsal marker sits on one `dispatch` line under the engine's own grammar —
+ * judged by the parsed result, never by a raw token scan. The engine reads a value-taking
+ * option's next token as its value even when that token spells a flag, and reads every word
+ * after `--` as a positional, so a marker swallowed into a value slot or parked after the
+ * terminator is not the rehearsal flag at all: it is a pseudo-rehearsal that a raw-token
+ * whitelist would wrongly let through as the no-side-effect surface. Only the bare flag —
+ * `--dry-run`, standing alone, consuming no value, before any `--` — is the rehearsal;
+ * every other spelling (`--dry-run=true`, `--dryrun`) is absent.
+ */
+export function dispatchRehearsalReading(argv = []) {
+  const list = Array.isArray(argv) ? argv : []
+  let afterEnd = false
+  let expectValue = false
+  for (const token of list.slice(1)) {
+    if (afterEnd) {
+      if (token === REHEARSAL_FLAG) return 'pseudo-terminator'
+      continue
+    }
+    if (token === '--') {
+      afterEnd = true
+      expectValue = false
+      continue
+    }
+    const shape = dispatchFlagOf(token)
+    if (shape === null) {
+      expectValue = false
+      continue
+    }
+    if (expectValue) {
+      // The engine consumes this token as the pending option's value: a marker read here is
+      // swallowed, so the line is a real dispatch wearing a rehearsal word.
+      if (token === REHEARSAL_FLAG) return 'pseudo-value'
+      expectValue = false
+      continue
+    }
+    if (shape.flag === REHEARSAL_FLAG) return shape.inline === undefined ? 'rehearsal' : 'absent'
+    if (DISPATCH_VALUE_FLAGS.has(shape.flag) && shape.inline === undefined) expectValue = true
+  }
+  return 'absent'
+}
+
 /**
  * Phase-1 policy for one raw argv line. `allowed` is true only for the explicit read-only
  * surface, regardless of `--help`/`-h` or `help:true`: help never widens the allowlist. `scope`
@@ -217,8 +276,25 @@ export function evaluatePolicy(argv = []) {
   if (word === 'dispatch') {
     // Only the engine's own rehearsal is exposed: `dispatch <cycle> --dry-run` opens nothing,
     // claims nothing and writes nothing. A real dispatch — with or without any help flag — is
-    // refused here, and every other spelling of the rehearsal flag is refused with it.
-    if (!list.slice(1).includes('--dry-run')) {
+    // refused here. The rehearsal marker is judged by the parsed line: a marker the model or
+    // project option swallowed as its value, or one parked after the `--` terminator, is a
+    // pseudo-rehearsal refused here too, and every other spelling of the flag is refused with it.
+    const rehearsal = dispatchRehearsalReading(list)
+    if (rehearsal === 'pseudo-value') {
+      return {
+        allowed: false,
+        scope: 'refused',
+        reason: `\`dispatch\` was refused because its rehearsal marker \`${REHEARSAL_FLAG}\` was swallowed as an option's value (the option before it is missing its value), so this line is a real dispatch, not the no-side-effect rehearsal; pass the option a value or drop it, and spell the rehearsal as \`dispatch <cycle> --dry-run\``,
+      }
+    }
+    if (rehearsal === 'pseudo-terminator') {
+      return {
+        allowed: false,
+        scope: 'refused',
+        reason: `\`dispatch\` was refused because its rehearsal marker \`${REHEARSAL_FLAG}\` appears after the options terminator \`--\`, where it is a positional word, not the rehearsal flag; only the no-side-effect rehearsal \`dispatch <cycle> --dry-run\` is exposed`,
+      }
+    }
+    if (rehearsal !== 'rehearsal') {
       return {
         allowed: false,
         scope: 'refused',

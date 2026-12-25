@@ -4,7 +4,7 @@
 
 ## 边界：Codex 第一阶段是只读入口
 
-DSH 的技能默认宿主会派发会话、自动接力、跨宿主路由；Codex 插件第一阶段的生产入口只有只读 `superworker` 工具：帮助、`version`、`doctor`（不含 `--fix`）、规划查询（`plan` 与 `dag`/`cycle`/`config`/`session`/`instruction`/`spark` 白名单查询）、选型校验（`cycle preflight`）、宿主与模型发现（`hosts`、`hosts --models <host>`，只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）。`init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、不带 `--dry-run` 的 `dispatch`、`advance` 等写入/派发/接力词在入口即被拒绝，不写记录、不开会话、不排队、不占位，也没有发给 DSH/Antigravity 的转发代码。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力。技能必须让模型遵守同一限制，不能绕道命令行、原生 subagent、git 提交/推送或别的宿主。
+DSH 的技能默认宿主会派发会话、自动接力、跨宿主路由；Codex 插件第一阶段的生产入口只有只读 `superworker` 工具：帮助、`version`、`doctor`（不含 `--fix`）、规划查询（`plan` 与 `dag`/`cycle`/`config`/`session`/`instruction`/`spark` 白名单查询）、选型校验（`cycle preflight`）、宿主与模型发现（`hosts`、`hosts --models <host>`，只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）。`init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、不带 `--dry-run` 的 `dispatch`、`advance` 等写入/派发/接力词在入口即被拒绝；预演旗标按解析结果判定——被取值选项吞作值（选项缺值）或出现在 `--` 终止符之后的旗标都是伪预演，与拼错旗标一起按真实派发拒绝。拒绝发生在引擎调用之前：不写记录、不开会话、不排队、不占位，也没有发给 DSH/Antigravity 的转发代码。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力；要求显式模型的宿主在 `cycle preflight` 里逐节点点名缺选型阻断。技能必须让模型遵守同一限制，不能绕道命令行、原生 subagent、git 提交/推送或别的宿主。
 
 所有帮助请求（`help:true`、`word:"help"`、`help` 子词或 `--help`/`-h`）返回的帮助文本顶部都带**第一阶段只读帮助声明**：先列出当前真正开放的只读词/子词与一律拒绝的写入/派发词，再把随包上游引擎的帮助原文附在下方**仅作只读参照**。帮助请求同样受只读白名单约束：`dispatch`（真实派发）、`dag update` 等未开放词/子词的 `help:true` 或末尾 `--help`/`-h` 也会被拒绝（`isError: true`），不返回可执行的上游用法；拒绝文案指向的 `help:true` 会给出上述带允许清单的说明。
 
