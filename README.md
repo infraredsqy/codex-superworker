@@ -80,3 +80,4 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 
 - `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/host-adaptation.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包与宿主适配规则；`overlays/<lang>/` 是整份宿主动作文档来源。
 - `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:codex` 脚本。
+- `experiments/`：Codex 桌面可见执行验证的实验区（实验规程、证据与实验脚本）；不随发布件分发，不构成第一阶段开放能力。

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SuperWorker · 桌面验证</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.6 system-ui, sans-serif; }
+  main { max-width: 31rem; margin: auto; padding: clamp(8px, 4vw, 24px); }
+  header { font-size: 12px; letter-spacing: .09em; opacity: .72; }
+  h1 { font-size: 22px; margin: .4em 0; }
+  dl { margin: 1.4rem 0; border-block: 1px solid #8885; padding: .8rem 0;
+       display: grid; grid-template-columns: max-content 1fr; gap: .65rem 1rem; }
+  dt { opacity: .72; } dd { margin: 0; overflow-wrap: anywhere; }
+  code { font-size: 13px; }
+  label { display: flex; align-items: baseline; gap: .5rem; }
+  button { display: block; background: light-dark(#154d44,#b0efda); color: light-dark(white,#10342b);
+           border: 0; font: inherit; font-weight: 600; padding: .6rem 1rem;
+           border-radius: .7rem; margin-top: 1rem; width: 100%; cursor: pointer; }
+  :disabled { opacity: .5; cursor: default; }
+  p { margin: .7rem 0; }
+  #state { font-weight: 500; color: light-dark(#155f51,#ace2d0); }
+</style>
+<main>
+  <header>SUPERWORKER　/　D3</header>
+  <h1>验证新聊天草稿</h1>
+  <p>只预填下方标记。请核对侧栏、项目和模型档位。仅看到输入框时，请停在这一步。</p>
+  <dl>
+    <dt>宿主</dt><dd id="host">等待连接</dd>
+    <dt>扩展消息</dt><dd id="extension">尚未确认</dd>
+    <dt>文本消息</dt><dd id="text">尚未确认</dd>
+    <dt>打开方式</dt><dd id="source">面板入口</dd>
+    <dt>本次标记</dt><dd><code id="marker">—</code></dd>
+  </dl>
+  <label><input type="checkbox" id="confirm" disabled>我在桌面前，只请求一次草稿，不发送</label>
+  <button type="button" id="draft" disabled>打开新草稿</button>
+  <p role="status" id="state">正在检查宿主声明…</p>
+</main>
+<script>
+'use strict'
+const el = id => document.getElementById(id)
+const button = el('draft'), confirmBox = el('confirm')
+const state = message => { el('state').textContent = message }
+const object = x => x !== null && typeof x === 'object' && !Array.isArray(x)
+const token = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2, '0')).join('')
+const init = token(), draft = token()
+let marker = 'SW-B-' + token()
+el('marker').textContent = marker
+let phase = 'init', origin, timer, initialRoute = '/'
+function finish(message) {
+  phase = 'closed'
+  clearTimeout(timer)
+  button.disabled = confirmBox.disabled = true
+  state(message)
+}
+function post(message) {
+  parent.postMessage({ jsonrpc: '2.0', ...message }, origin && origin !== 'null' ? origin : '*')
+}
+window.addEventListener('message', event => {
+  const msg = event.data
+  if (parent === window || event.source !== parent || msg?.jsonrpc !== '2.0') return
+  // Never silently switch the payload of an armed view or consume a second link.
+  if (msg.method !== undefined) {
+    if (event.origin !== origin || phase !== 'ready') return
+    const route = msg.method === 'openai/notifications/navigate' ? msg.params?.url
+      : msg.method === 'ui/notifications/host-context-changed' ? msg.params?.['openai/deepLink']?.url : undefined
+    if (route !== undefined && route !== initialRoute) finish('收到另一个入口请求。已停止，请先核对桌面。')
+    return
+  }
+  if (phase === 'init' && msg.id === init) {
+    clearTimeout(timer)
+    const host = msg.result
+    if ('error' in msg || host?.protocolVersion !== '2026-01-26' || !host.hostInfo?.name) {
+      return finish('宿主握手失败或版本不兼容。已停止。')
+    }
+    origin = event.origin
+    post({ method: 'ui/notifications/initialized', params: {} })
+    el('host').textContent = [host.hostInfo.name, host.hostInfo.version].join(' ')
+    const route = host.hostContext?.['openai/deepLink']?.url
+    if (route !== undefined && route !== '/') {
+      if (typeof route !== 'string' || !/^\/draft\/SW-B-[a-f0-9]{16}$/.test(route)) {
+        return finish('入口标记无效。未请求草稿。')
+      }
+      initialRoute = route
+      marker = route.slice('/draft/'.length)
+      el('marker').textContent = marker
+      el('source').textContent = '外部链接 · 请核对标记'
+    }
+    const caps = host.hostCapabilities
+    const extended = object(caps?.experimental?.['openai/message'])
+    const text = object(caps?.message?.text)
+    el('extension').textContent = extended ? '已声明' : '未声明'
+    el('text').textContent = text ? '已声明文本消息' : '未声明文本消息'
+    if (!extended || !text) return finish('缺少必要能力。未请求草稿。')
+    phase = 'ready'
+    confirmBox.disabled = false
+    state('宿主已声明能力。此入口无法预选项目、模型或档位。')
+  } else if (phase === 'pending' && msg.id === draft && origin === event.origin) {
+    finish(!('error' in msg) && object(msg.result) && (msg.result.isError === false || Object.keys(msg.result).length === 0)
+      ? '收到宿主回执。请到桌面核对标记及侧栏，不要发送。'
+      : '宿主拒绝或回执不明。请检查桌面，不重试。')
+  }
+})
+confirmBox.addEventListener('change', () => { button.disabled = phase !== 'ready' || !confirmBox.checked })
+button.addEventListener('click', event => {
+  if (!event.isTrusted || phase !== 'ready' || !confirmBox.checked) return
+  phase = 'pending'
+  button.disabled = confirmBox.disabled = true
+  state('正在等待草稿回执…')
+  timer = setTimeout(() => finish('回执超时。请检查桌面，不重试。'), 8000)
+  post({ id: draft, method: 'ui/message', params: {
+    role: 'user', content: [{ type: 'text', text: marker }],
+    _meta: { 'openai/message': { target: 'new', send: false } },
+  } })
+})
+if (parent === window) finish('请从 Codex 实验插件打开。独立网页无法连接宿主。')
+else {
+  timer = setTimeout(() => finish('未收到宿主能力声明。已停止。'), 8000)
+  post({ id: init, method: 'ui/initialize', params: {
+    protocolVersion: '2026-01-26', appCapabilities: {},
+    appInfo: { name: 'SuperWorker Lab', version: '0.1.0' },
+  } })
+}
+</script>
+</html>
