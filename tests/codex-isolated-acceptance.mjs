@@ -30,8 +30,9 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve, sep } from 'node:path'
 import { createInterface } from 'node:readline'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHostsProbe } from '../mcp/hosts-probe.mjs'
+import { createDshDoorDouble, doorRecord, writeDoorFile } from './dsh/helpers/door-double.mjs'
 import { loadEngine } from './helpers/sample.mjs'
 import { parsePromptInputCatalogue } from './helpers/prompt-input.mjs'
 import { createSampleWorkspace, snapshotTree } from './helpers/sample.mjs'
@@ -679,6 +680,104 @@ try {
   if (packedListing.code !== 0 || writtenListing.text.trim() !== packedListing.stdout.trim()) {
     throw new Error('the Codex graph reading after the planning writes does not match the packed shared engine byte for byte')
   }
+
+  // The authorized single-node DSH dispatch, driven through the packed artifact's own entry: an
+  // isolated door double takes the open, the acceptance receipt lands, the simulated execution
+  // host settles on the same ledger, and the planning entry reads the result back without
+  // settling anything itself. The door discovery is pinned to a temp doors directory, so no real
+  // machine door can ever be reached from here.
+  const dshDoorsDir = join(isoRoot, 'dsh-doors')
+  const door = createDshDoorDouble({ profile: 'acceptance' })
+  const doorPort = await door.listen()
+  await writeDoorFile(dshDoorsDir, doorRecord({ spelling: 'legacy', pid: process.pid, port: doorPort, token: door.token, profile: 'acceptance' }))
+  // The delivery target is the acceptance line's own entry node (the batch wrote host codex on
+  // it): re-route that one node to dsh with an explicit model and effort, then claim and fire it.
+  const routeHeld = async (argv) => {
+    const outcome = await packedEngine.answer(argv, engineIo)
+    if (outcome.code !== 0) throw new Error(`dispatch-fixture step failed (${outcome.code}): ${argv.join(' ')}\n${outcome.stdout}\n${outcome.stderr}`)
+    return outcome.stdout
+  }
+  await routeHeld(['config', 'set', 'host', 'dsh', '--node', freshIds[0]])
+  await routeHeld(['config', 'set', 'model', 'deepseek/deepseek-chat', '--host', 'dsh', '--effort', 'medium', '--node', freshIds[0]])
+  const { createMcpHandler } = await import(pathToFileURL(join(packed, 'mcp', 'superworker-mcp.mjs')).href)
+  const packedEntry = createMcpHandler({
+    vendorRoot: join(packed, 'vendor', 'superworker-core'),
+    homeDir: userHome,
+    dshEnv: { SW_DSH_DOORS_DIR: dshDoorsDir },
+    dshTimeouts: { healthTimeoutMs: 1000, modelsTimeoutMs: 1000, openTimeoutMs: 1500 },
+    language: 'zh',
+  })
+  const entryCall = async (label, args) => {
+    const response = await packedEntry({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'superworker', arguments: args } })
+    const result = response?.result ?? {}
+    const text = (result.content ?? []).map((item) => item.text ?? '').join('')
+    evidence.calls[label] = { isError: result.isError === true, textLength: text.length, text: text.slice(0, 1200) }
+    return { isError: result.isError === true, text }
+  }
+  const holdPacked = await entryCall('dsh:hold', { word: 'hold', args: [freshIds[0], '--cycle', 'acceptance'], cwd: workspace })
+  if (holdPacked.isError || !holdPacked.text.includes('CURRENT_NODE')) throw new Error(`hold via the packed entry failed: ${holdPacked.text.slice(0, 300)}`)
+  const dryRunPacked = await entryCall('dsh:dryRun', { word: 'dispatch', args: ['acceptance', '--dry-run', '--json'], cwd: workspace })
+  if (dryRunPacked.isError || !dryRunPacked.text.includes('"dry_run": true')) throw new Error(`dry-run via the packed entry failed: ${dryRunPacked.text.slice(0, 300)}`)
+  if (!dryRunPacked.text.includes('deepseek/deepseek-chat')) throw new Error(`the dry-run does not carry the selected model: ${dryRunPacked.text.slice(0, 400)}`)
+  const unauthorizedPacked = await entryCall('dsh:unauthorized', { word: 'dispatch', args: ['acceptance'], cwd: workspace })
+  if (!unauthorizedPacked.isError || !unauthorizedPacked.text.includes('authorize')) throw new Error(`the unauthorized dispatch was not refused: ${unauthorizedPacked.text.slice(0, 300)}`)
+  const dispatchPacked = await entryCall('dsh:dispatch', { word: 'dispatch', args: ['acceptance'], cwd: workspace, authorize: { node: freshIds[0] } })
+  if (dispatchPacked.isError || !dispatchPacked.text.includes('dispatch opened:') || !dispatchPacked.text.includes('session: session-')) {
+    throw new Error(`the authorized dispatch via the packed entry failed: ${dispatchPacked.text.slice(0, 400)}`)
+  }
+  if (!dispatchPacked.text.includes('host: dsh') || !dispatchPacked.text.includes('acceptance only')) {
+    throw new Error(`the dispatch receipt is not an acceptance receipt: ${dispatchPacked.text.slice(0, 400)}`)
+  }
+  if (door.state.mintedCount !== 1 || door.state.openCount !== 1) {
+    throw new Error(`the door double received ${door.state.openCount} open(s), ${door.state.mintedCount} minted session(s); exactly one was expected`)
+  }
+  const open = door.state.opens[0]
+  if (open.cwd !== workspace || open.model !== 'deepseek/deepseek-chat' || open.effort !== 'medium' || !open.prompt.includes(freshIds[0])) {
+    throw new Error(`the door double received the wrong node command task: ${JSON.stringify({ cwd: open.cwd, model: open.model, effort: open.effort })}`)
+  }
+  const auditPath = join(workspace, '.superworker', 'meta', 'dsh-dispatch-audit.jsonl')
+  const auditLine = JSON.parse(readFileSync(auditPath, 'utf8').trim())
+  if (auditLine.outcome !== 'opened' || auditLine.request.node !== freshIds[0]) throw new Error(`the dispatch audit line is wrong: ${JSON.stringify(auditLine)}`)
+  if (JSON.stringify(auditLine).includes(door.token)) throw new Error('the dispatch audit line carries the door token')
+  // The execution host settles on the same ledger; the planning entry then reads the result back
+  // and settles nothing itself, and a second settlement refuses.
+  const settleHandle = await packedEngine.open(workspace, {
+    pluginsDir: join(packed, 'vendor', 'superworker-core', 'plugins'),
+    homeDir: userHome,
+  })
+  await settleHandle.conductor.handoff({ cycle: 'acceptance', node: freshIds[0], status: 'completed', summary: 'the DSH side delivered' })
+  const settledReceipt = await settleHandle.conductor.settle({ cycle: 'acceptance', node: freshIds[0] })
+  if (!settledReceipt.path.some((step) => step.node === freshIds[0] && step.result === 'completed')) {
+    throw new Error('the simulated execution host did not settle the delivered node')
+  }
+  let doubleSettle = 'no refusal'
+  try {
+    await settleHandle.conductor.settle({ cycle: 'acceptance', node: freshIds[0] })
+  } catch (error) {
+    doubleSettle = error instanceof Error ? error.message : String(error)
+  }
+  if (!/nothing to settle|nothing_to_settle/i.test(doubleSettle)) throw new Error(`a second settlement did not refuse: ${doubleSettle}`)
+  const readBack = await entryCall('dsh:readBack', { word: 'dag', args: ['info', freshIds[0]], cwd: workspace })
+  if (readBack.isError || !readBack.text.includes('completed')) throw new Error(`the delivered node did not read back as completed: ${readBack.text.slice(0, 300)}`)
+  if (door.state.openCount !== 1) throw new Error(`the read-back opened something (${door.state.openCount} opens total)`)
+  evidence.checks.dshDispatch = {
+    doorMinted: door.state.mintedCount,
+    doorOpens: door.state.openCount,
+    auditOutcome: auditLine.outcome,
+    settledByExecutionHost: true,
+    doubleSettleRefused: true,
+    readBackCompleted: true,
+  }
+  await door.close()
+
+  // The real-Codex entry proves the claim write and the authorization gate: hold is an open
+  // planning write through Codex, the unauthorized real dispatch stays refused. No authorized
+  // dispatch runs through the real Codex child here on purpose: its door discovery reads the
+  // machine's own home, so a live developer DSH door could take a real dispatch.
+  const holdCodex = await codexCall('write:hold', { word: 'hold', args: [ws.betaId, '--cycle', 'demo'], cwd: workspace })
+  if (holdCodex.isError || !holdCodex.text.includes('CURRENT_NODE')) throw new Error(`hold via Codex failed: ${holdCodex.text.slice(0, 300)}`)
+  evidence.checks.holdViaCodex = { pinned: ws.betaId }
+
   // The next planning-write checkpoint: refusals below are judged against this state.
   const workspaceBeforeRefusals = snapshotTree(workspace)
 
@@ -686,7 +785,6 @@ try {
     ['dispatch', { word: 'dispatch', args: ['demo'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['dispatch json without dry-run', { word: 'dispatch', args: ['demo', '--json'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['advance', { word: 'advance', args: ['--cycle', 'demo', '--json'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
-    ['hold', { word: 'hold', args: [ws.betaId, '--cycle', 'demo'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['settle', { word: 'settle', args: [ws.alphaId, '--json'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['init', { word: 'init', cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['config set --global (home layer)', { word: 'config', args: ['set', 'parallel', '2', '--global'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],

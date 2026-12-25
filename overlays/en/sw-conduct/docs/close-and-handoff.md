@@ -2,7 +2,7 @@
 
 > Generated from an overlay. The upstream close-record writes and `advance` relay steps are not executable in this phase; read-only semantics remain below.
 
-**The Codex phase-1 production entry is read-only.** `handoff`, `settle`, `advance`, `dag approve`, `dag revive` and related words are refused here. The host will not run `advance` automatically and will not open another baton. Do not call them, and never bypass this with the command line, DSH, Antigravity or a background service.
+**The Codex phase-1 entry still refuses close-out and relay outright.** `handoff`, `settle`, `advance`, `dag approve`, `dag revive` and related words are refused here. The host will not run `advance` automatically and will not open another baton; the one exception is the planning entry's single-node DSH dispatch with the `authorize` payload plus the read-only look-back (see `conduct-dsh-dispatch.md`), while settlement stays with the execution host. Do not call them, and never bypass this with the command line, DSH, Antigravity or a background service.
 
 ## What this phase does
 

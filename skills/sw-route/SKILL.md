@@ -4,7 +4,7 @@ description: 手动维护依赖图：退一步对齐需求，拆分为节点、�
 disable-model-invocation: true
 ---
 
-> **Codex 规划入口边界（本插件生产入口，优先于下文）**：当前 Codex 插件经唯一 `superworker` 工具开放**规划面**——读回：帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）；规划写入：建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目/线/节点层，`--global` 拒绝）、节点意图与规格 `node docs`。规划写入只作用于 cwd 指定的工作区。认领、起跑、真实派发、收尾结算、接力与提交推送（`init`、`hold`、`dispatch` 真实、`settle`、`advance`、`handoff`、`dag rm/update/split/status/approve/revive/undepend`、`cycle start/add/close/...`、`config unset`、`git commit/push` 等）仍被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及起跑/派发、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明未开放。（上游语义；Codex 第一阶段不执行/不开放）
+> **Codex 规划入口边界（本插件生产入口，优先于下文）**：当前 Codex 插件经唯一 `superworker` 工具开放**规划面**——读回：帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）；规划写入：建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目/线/节点层，`--global` 拒绝）、节点意图与规格 `node docs`、认领选中任务 `hold <node> --cycle <线名>`。规划写入只作用于 cwd 指定的工作区。真实派发只在用户明确授权时开放：`dispatch <cycle>` 带 `authorize` 载荷（点名恰好一个已认领节点）经共享引擎的认领、材料与 DSH 执行器向本机 DSH 门牌派一单——一次授权只覆盖这一个节点；开聊回执只是接单回执、不是完成结算（结算归执行宿主），回执不明保持待核对，绝不自动重发、不轮询。起跑、自动接力与收尾结算（`cycle start`、`cycle add`、`init`、`settle`、`advance`、`handoff`、`dag rm/update/split/status/approve/revive/undepend`、`cycle start/add/close/...`、`config unset`、`git commit/push` 等）仍被入口拒绝；除授权的单节点派发外不开会话、不排队、不占位，也不转发给 Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及起跑/派发、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明未开放。（上游语义；Codex 第一阶段不执行/不开放）
 
 # sw-route
 
@@ -41,7 +41,7 @@ disable-model-invocation: true
    - 运行 `config describe --verbose`（查未激活旋钮加 `--all`，查单项用 `config get <键…>`）一次读齐生效旋钮、合法取值与 `guides:` 路径。
    - **每次建图或开新线 / 节点时，双向核对生效配置与本批任务性质是否匹配**（如非代码任务沿用 `code = on`，或非代码工作区开脚本/代码任务沿用 `code = off`），发现错配留待第三步显式确认，禁止静默沿用。
    - 需调整未在工作区落盘的旋钮时，参考 `config describe` 只问一次并给建议，由用户拍板后用 `config set` 写入 `.superworker/config.json`（**禁止写入项目根 `AGENTS.md` / `CLAUDE.md`**）。
-   - **涉及跨宿主 / 多模型路由时**：先读 [`docs/cross-host.md`](docs/cross-host.md) 再探测宿主与配置模型。若 `config describe` 返回了 `roster:` 块，按其中保存的 `(host, model)` 偏好选型（常规规划期间不要顺手改写花名册）。（宿主探测与 `config set` 选型写入（工作区层）可经唯一工具执行；`roster` 花名册写入与跨端派发是上游语义，Codex 第一阶段不执行/不开放）
+   - **涉及跨宿主 / 多模型路由时**：先读 [`docs/cross-host.md`](docs/cross-host.md) 再探测宿主与配置模型。若 `config describe` 返回了 `roster:` 块，按其中保存的 `(host, model)` 偏好选型（常规规划期间不要顺手改写花名册）。（宿主探测与 `config set` 选型写入（工作区层）可经唯一工具执行；经用户明确授权向本机 DSH 门牌派单个节点也可执行；`roster` 花名册写入与派给 Antigravity 或其他宿主是上游语义，Codex 第一阶段不执行/不开放）
 4. **读图与 cycle 状态**：运行 `dag list`、`cycle list`、`cycle current` 摸清未完成节点（`unassigned` / `in flight`）与在跑的线（命令细节见下方「查询模式」）。
 5. **浏览脑洞池**：运行 `spark list`（`--status promoted` 可回看已转化项），挑出本轮相关 `open` 想法，避免重复建节点。
 
@@ -57,7 +57,7 @@ disable-model-invocation: true
 
 **两条必查确认红线：**
 - **配置错配必须显式确认**：若第一步发现本批任务性质与 `config describe` 生效配置双向错配，在确认项中明确列出建议覆写的 `--cycle` / `--node` 配置，由用户拍板后再通过 `config set` 落盘。
-- **离开当前宿主的执行必须获得明确批准**：凡将节点或 cycle 路由到**非当前宿主**执行，按 [`docs/cross-host.md`](docs/cross-host.md) 附「节点 / 线 → 目标宿主 → 模型名称与 ID」分配表并提醒各平台配额与计费独立（命中 `roster:` 条目时一并带出其中的成本或风险提醒）；**取得用户明确批准后才能写入配置和创建节点**（经唯一工具执行：`config set` 工作区层与建点可写；起跑与派发仍是上游语义，Codex 第一阶段不执行/不开放）。
+- **离开当前宿主的执行必须获得明确批准**：凡将节点或 cycle 路由到**非当前宿主**执行，按 [`docs/cross-host.md`](docs/cross-host.md) 附「节点 / 线 → 目标宿主 → 模型名称与 ID」分配表并提醒各平台配额与计费独立（命中 `roster:` 条目时一并带出其中的成本或风险提醒）；**取得用户明确批准后才能写入配置和创建节点**（经唯一工具执行：`config set` 工作区层与建点可写；起跑与自动派发仍是上游语义，Codex 第一阶段不执行/不开放；用户明确授权的单节点 DSH 派发见 [`docs/cycle-launch.md`](docs/cycle-launch.md)）。
 
 拆活时核对四件事：
 - **价值与交付单元尺寸**：确认必要性；节点以「能独立验收整体结果」为下界、「单次 Execute 能做完主体、留边角给 Review-Fix」为上界，不把需要整体对齐的产物切碎。
@@ -109,8 +109,8 @@ disable-model-invocation: true
 
 ### 第五步：收尾
 
-看用户是否要求立刻起跑。**Codex 本入口只做规划，不起跑**：
-- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start`、`cycle add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被规划入口拒绝，宿主不会开新会话；建线（`cycle create`）、建点与出生染线（`dag add --cycle`）、连边（`dag depend`）、选型（`config set` 工作区层）与节点规格（`node docs`）这些规划写入可以经唯一工具完成，但落线之后的起跑与交钥匙不开放。`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、DSH、Antigravity 或后台服务代跑；只向用户如实说明起跑与交钥匙尚未开放。[`docs/cycle-launch.md`](docs/cycle-launch.md) 已按 Codex 规划入口适配：建线与校验可执行，起跑仍是上游语义参考。（上游语义；Codex 第一阶段不执行/不开放）
+看用户是否要求立刻起跑。**Codex 本入口只做规划与授权派发，不自动起跑（第一阶段边界）**：
+- **立刻起跑（上游默认）**：**自动起跑在第一阶段不执行**。`cycle start`、`cycle add` 与 `advance` 都会被规划入口拒绝，宿主不会自动开新会话；建线（`cycle create`）、建点与出生染线（`dag add --cycle`）、连边（`dag depend`）、选型（`config set` 工作区层）与节点规格（`node docs`）这些规划写入可以经唯一工具完成。DSH 单节点交付在第一阶段由用户明确授权开放：先用 `hold <node> --cycle <线名>` 认领选中的任务，再以 `dispatch <cycle>` 带 `authorize` 载荷（点名恰好这一个节点）派给本机 DSH 门牌——一次授权只覆盖这一个节点，接单回执不是完成结算，回执不明保持待核对、绝不自动重发、不轮询。`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、Antigravity 或后台服务代跑；结算归执行宿主，本入口只读回结果。[`docs/cycle-launch.md`](docs/cycle-launch.md) 已按 Codex 规划入口适配：建线、校验、认领与授权派发可执行，自动起跑与接力仍是上游语义参考。
 - **暂不起跑**：完成规划写入（建线、建点、连边、节点规格、选型）后收在只读汇报：用 `plan` / `cycle preflight` 读回就绪计划并向用户确认，不执行任何起跑动作。
 
 **提交**：仅提交「现在就做」的项目产物（`docs:` / `style:` / `chore:`）。`.superworker/` 属本机台账（`init` 已写入 `info/exclude`），绝不 `git add` 进项目仓库；记录历史使用 `.superworker/.git`。（上游语义；Codex 第一阶段不执行/不开放）

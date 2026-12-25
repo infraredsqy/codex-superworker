@@ -7,18 +7,23 @@
  * `cycle preflight` selection checks and the no-side-effect `dispatch <cycle> --dry-run`
  * rehearsal) and the planning-write surface (line creation `cycle create`, node creation and
  * batch creation `dag add`, edge wiring `dag depend`, in-workspace selection writes
- * `config set` — never the `--global` home layer — and the plugin-side `node docs` helper for
- * node intention/spec documents) by calling the bundled DSH engine in this process. Every other
- * word or sub-verb — claims, launch, real dispatch, close-out, settlement, relay — is refused
- * here by the policy, before the engine or any child process is touched: help flags and
- * `help:true` never authorize a refused word, and there is no session opener, no sidecar
- * discovery for forwarding, no HTTP forwarding, no queue and no placeholder record.
+ * `config set` — never the `--global` home layer — the plugin-side `node docs` helper for node
+ * intention/spec documents, and the claim write `hold` that pins the selected task) by calling
+ * the bundled DSH engine in this process. One authorized delivery exists beside the planning
+ * surface: `dispatch <cycle>` with the explicit `authorize` payload naming exactly one held node
+ * opens that one node's session through the bundled DSH executor at the local DSH inbound door —
+ * an acceptance receipt only, never a settlement. Every other word or sub-verb — launch, relay,
+ * close-out, settlement — is refused here by the policy, before the engine or any child process
+ * is touched: help flags and `help:true` never authorize a refused word, an unauthorized real
+ * dispatch is refused like every other side-effect word, and there is no sidecar discovery for
+ * forwarding, no HTTP forwarding, no queue and no placeholder record.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createDshExecutor, defaultDshDeps } from './dsh/dsh-dispatch.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
 import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
@@ -75,11 +80,19 @@ function planningWriteSubverbsOf(word) {
   return typeof word === 'string' && Object.hasOwn(PLANNING_WRITE_SUBVERBS, word) ? PLANNING_WRITE_SUBVERBS[word] : undefined
 }
 
-/** Words whose effects are intentionally refused in phase 1 (for a precise refusal message). */
+/** Words whose effects are intentionally refused (for a precise refusal message). `hold` left the
+ * set: the claim write that pins the selected task is an open planning write now. */
 const SIDE_EFFECT_WORDS = new Set([
-  'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'clean-temp',
+  'init', 'register', 'migrate', 'settle', 'advance', 'clean-temp',
   'handoff', 'merge-ledger', 'roster', 'issue',
 ])
+
+/** The machine-wide drill switch (`DSH_CONDUCT_SPAWN_DRY_RUN`), read with the engine's own rule:
+ * trimmed, blank off, `0`/`false`/`False` off, everything else on. */
+function envSpawnDrillSwitch(env = process.env) {
+  const stated = typeof env.DSH_CONDUCT_SPAWN_DRY_RUN === 'string' ? env.DSH_CONDUCT_SPAWN_DRY_RUN.trim() : ''
+  return stated !== '' && !['0', 'false', 'False'].includes(stated)
+}
 
 const INPUT_SCHEMA = {
   type: 'object',
@@ -100,6 +113,15 @@ const INPUT_SCHEMA = {
     cwd: {
       type: 'string',
       description: 'Absolute path to the active workspace root. Required for workspace-scoped words; help and version can be answered without it.',
+    },
+    authorize: {
+      type: 'object',
+      description: 'The dispatch authorization, only beside word:"dispatch" without --dry-run: { "node": "<node id>" } names exactly one node the user explicitly picked. One authorization covers that one node; the node must be pinned (held) by the named cycle and route at the dsh host. Without this payload a real dispatch is refused; the rehearsal never takes it.',
+      additionalProperties: false,
+      required: ['node'],
+      properties: {
+        node: { type: 'string', description: 'The selected node id (the one task this authorization covers).' },
+      },
     },
     docs: {
       type: 'object',
@@ -136,8 +158,8 @@ export function validateToolArguments(raw) {
   const value = objectOf(raw)
   if (value === null) return { ok: false, error: 'superworker arguments must be a JSON object' }
   for (const key of Object.keys(value)) {
-    if (!['word', 'args', 'help', 'cwd', 'docs'].includes(key)) {
-      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, docs)` }
+    if (!['word', 'args', 'help', 'cwd', 'authorize', 'docs'].includes(key)) {
+      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, authorize, docs)` }
     }
   }
   const out = {}
@@ -184,6 +206,20 @@ export function validateToolArguments(raw) {
       shaped[id] = entry
     }
     out.docs = shaped
+  }
+  if (value.authorize !== undefined) {
+    const payload = value.authorize
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'authorize must be a JSON object { "node": "<node id>" }' }
+    }
+    const keys = Object.keys(payload)
+    if (keys.length !== 1 || !keys.includes('node')) {
+      return { ok: false, error: 'authorize names exactly one field, "node": the selected task this authorization covers' }
+    }
+    if (typeof payload.node !== 'string' || payload.node.trim() === '') {
+      return { ok: false, error: 'authorize["node"] must be a non-empty string naming the selected node' }
+    }
+    out.authorize = { node: payload.node }
   }
   return { ok: true, value: out }
 }
@@ -349,11 +385,17 @@ export function evaluatePolicy(argv = []) {
       }
     }
     if (rehearsal !== 'rehearsal') {
-      return {
-        allowed: false,
-        scope: 'refused',
-        reason: '`dispatch` would open real sessions and is refused by the planning entry; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed',
+      // A real dispatch line. It stays gated one step down: the tool answers only when the call
+      // carries the explicit `authorize` payload naming one held node (and never when a help
+      // flag rides along — help is a presentation request, never an authorization).
+      if (list.slice(1).some((item) => isHelpToken(item))) {
+        return {
+          allowed: false,
+          scope: 'refused',
+          reason: '`dispatch` would open real sessions and a help request never authorizes one; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` answers help, and a real dispatch needs the explicit `authorize` payload naming one held node',
+        }
       }
+      return { allowed: true, scope: 'dispatch', word, sub: 'real' }
     }
     return { allowed: true, scope: 'workspace', word, sub: 'dry-run' }
   }
@@ -421,6 +463,11 @@ export function evaluatePolicy(argv = []) {
       reason: `\`${word}\` is unavailable in the planning entry: it claims, launches, closes or relays work, and this entry leaves that to the downstream execution work`,
     }
   }
+  if (word === 'hold') {
+    // The claim write: pin the selected task onto the named line (coloring it in with the same
+    // write). It shapes the plan; it opens nothing — the session is the authorized dispatch's act.
+    return { allowed: true, scope: 'workspace-write', word, sub: 'hold' }
+  }
   return {
     allowed: false,
     scope: 'refused',
@@ -455,9 +502,9 @@ function helpArgvOf(args = {}) {
 /** The planning-surface allowed/refused notice placed ahead of upstream help reference text. */
 export function planningHelpNotice(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (\`help:true\` / \`word:"help"\`), \`version\`, \`doctor\` (without \`--fix\`), \`plan\` (graph reading: upstream / ready items / next step / blocking reasons), \`dag list|info|context|search|open|validate|help\`, \`cycle list|current|show|preflight\`, \`config list|get|describe\`, \`session show|list\`, \`instruction list\`, \`spark list\`, \`hosts\` (discover reachable hosts first) and \`hosts --models <host>\` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal \`dispatch <cycle> --dry-run\` — and it writes the plan itself: \`cycle create\` (create a line), \`dag add\` (one node or a \`--from-file\` batch, birth coloring with \`--cycle\`), \`dag depend\` (wire dependency edges), \`config set\` (selection knobs at the project, \`--cycle <id>\` or \`--node <id>\` layer; \`--global\` writes the user home and is refused), and \`node docs\` (the plugin helper word: its \`docs\` field writes \`.superworker/nodes/<id>/intention.md\` / \`spec.md\` for not-yet-started nodes). Planning writes act only on the workspace passed in \`cwd\`; a \`--from-file\` batch must be an absolute path inside that workspace. Every other word and sub-verb is refused — including \`init\`, \`register\`, \`migrate\`, \`hold\`, \`settle\`, \`advance\`, \`dispatch\` without \`--dry-run\`, \`clean-temp\`, \`handoff\`, \`merge-ledger\`, \`roster\`, \`issue\`, \`doctor --fix\`, \`config unset\`, \`config set --global\`, \`dag update\`, \`dag rm\`, \`dag split\`, \`dag status\`, \`dag approve\`, \`dag revive\`, \`dag undepend\`, \`cycle start\`, \`cycle add\`, \`cycle pause\`, \`cycle resume\`, \`cycle rename\`, \`cycle close\`, \`cycle retry\`, \`cycle rm\`, \`instruction add\`, \`instruction resolve\`, \`instruction rm\`, \`instruction revive\`, \`spark add\`, \`spark promote\`, \`spark done\`, \`spark drop\` and every unlisted writing/dispatching sub-verb: claim, launch, real dispatch, close-out, settlement and relay are downstream work this entry does not do — no claim or placeholder, no session opened, nothing queued or forwarded. A help request for a refused word or sub-verb is refused too. Host and model listings are planning readings only: listing a model does not mean execution capability exists, and this entry never dispatches anything. The text below is the bundled upstream engine\'s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
+    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (\`help:true\` / \`word:"help"\`), \`version\`, \`doctor\` (without \`--fix\`), \`plan\` (graph reading: upstream / ready items / next step / blocking reasons), \`dag list|info|context|search|open|validate|help\`, \`cycle list|current|show|preflight\`, \`config list|get|describe\`, \`session show|list\`, \`instruction list\`, \`spark list\`, \`hosts\` (discover reachable hosts first) and \`hosts --models <host>\` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal \`dispatch <cycle> --dry-run\` — and it writes the plan itself: \`cycle create\` (create a line), \`dag add\` (one node or a \`--from-file\` batch, birth coloring with \`--cycle\`), \`dag depend\` (wire dependency edges), \`config set\` (selection knobs at the project, \`--cycle <id>\` or \`--node <id>\` layer; \`--global\` writes the user home and is refused), and \`node docs\` (the plugin helper word: its \`docs\` field writes \`.superworker/nodes/<id>/intention.md\` / \`spec.md\` for not-yet-started nodes), plus \`hold <node> --cycle <line>\` (pin the selected task onto the line; it opens no session). Planning writes act only on the workspace passed in \`cwd\`; a \`--from-file\` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: \`dispatch <cycle>\` must carry the \`authorize\` payload (\`{ "node": "<node id>" }\`, naming exactly one held node) — one authorization covers that one node, running the shared engine claim, material and DSH executor path against the local DSH inbound door; the opening receipt is an acceptance receipt, never a settlement (settlement is the close-out the execution host owns), an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. Every other word and sub-verb is refused — including \`init\`, \`register\`, \`migrate\`, \`settle\`, \`advance\`, \`dispatch\` without the \`authorize\` payload, \`clean-temp\`, \`handoff\`, \`merge-ledger\`, \`roster\`, \`issue\`, \`doctor --fix\`, \`config unset\`, \`config set --global\`, \`dag update\`, \`dag rm\`, \`dag split\`, \`dag status\`, \`dag approve\`, \`dag revive\`, \`dag undepend\`, \`cycle start\`, \`cycle add\`, \`cycle pause\`, \`cycle resume\`, \`cycle rename\`, \`cycle close\`, \`cycle retry\`, \`cycle rm\`, \`instruction add\`, \`instruction resolve\`, \`instruction rm\`, \`instruction revive\`, \`spark add\`, \`spark promote\`, \`spark done\`, \`spark drop\` and every unlisted writing/dispatching sub-verb: launch, close-out, settlement and relay are downstream work this entry does not do — no session is opened outside the explicitly authorized single-node dispatch, nothing is queued or forwarded. A help request for a refused word or sub-verb is refused too. Host and model listings are planning readings only: listing a model does not mean execution capability exists, and without the user\u0027s explicit authorization this entry dispatches nothing. The text below is the bundled upstream engine\u0027s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
   }
-  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（\`help:true\` / \`word:"help"\`）、\`version\`、\`doctor\`（不含 \`--fix\`）、\`plan\`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、\`dag list|info|context|search|open|validate|help\`、\`cycle list|current|show|preflight\`、\`config list|get|describe\`、\`session show|list\`、\`instruction list\`、\`spark list\`、\`hosts\`（先发现可达宿主）与 \`hosts --models <host>\`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 \`dispatch <cycle> --dry-run\`；规划写入——建线 \`cycle create\`、建点与批量建点 \`dag add\`（含 \`--from-file\` 批量与 \`--cycle\` 出生染线）、连边 \`dag depend\`、选型写入 \`config set\`（仅项目 / \`--cycle <id>\` / \`--node <id>\` 层；\`--global\` 写用户主目录，一律拒绝）、节点意图与规格 \`node docs\`（插件辅助词：用 \`docs\` 字段为未开跑节点写 \`.superworker/nodes/<id>/intention.md\` 与 \`spec.md\`）。规划写入只作用于 \`cwd\` 指定的工作区；\`--from-file\` 批量文件必须是该工作区内的绝对路径。其余词与子词一律被拒绝——包括 \`init\`、\`register\`、\`migrate\`、\`hold\`、\`settle\`、\`advance\`、不带 \`--dry-run\` 的 \`dispatch\`、\`clean-temp\`、\`handoff\`、\`merge-ledger\`、\`roster\`、\`issue\`、\`doctor --fix\`、\`config unset\`、\`config set --global\`、\`dag update\`、\`dag rm\`、\`dag split\`、\`dag status\`、\`dag approve\`、\`dag revive\`、\`dag undepend\`、\`cycle start\`、\`cycle add\`、\`cycle pause\`、\`cycle resume\`、\`cycle rename\`、\`cycle close\`、\`cycle retry\`、\`cycle rm\`、\`instruction add\`、\`instruction resolve\`、\`instruction rm\`、\`instruction revive\`、\`spark add\`、\`spark promote\`、\`spark done\`、\`spark drop\` 及未列出的写入/派发子词：认领、起跑、真实派发、收尾结算与接力是下游工作，本入口不做——不认领或占位、不开会话、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，本入口不会派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
+  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（\`help:true\` / \`word:"help"\`）、\`version\`、\`doctor\`（不含 \`--fix\`）、\`plan\`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、\`dag list|info|context|search|open|validate|help\`、\`cycle list|current|show|preflight\`、\`config list|get|describe\`、\`session show|list\`、\`instruction list\`、\`spark list\`、\`hosts\`（先发现可达宿主）与 \`hosts --models <host>\`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 \`dispatch <cycle> --dry-run\`；规划写入——建线 \`cycle create\`、建点与批量建点 \`dag add\`（含 \`--from-file\` 批量与 \`--cycle\` 出生染线）、连边 \`dag depend\`、选型写入 \`config set\`（仅项目 / \`--cycle <id>\` / \`--node <id>\` 层；\`--global\` 写用户主目录，一律拒绝）、节点意图与规格 \`node docs\`（插件辅助词：用 \`docs\` 字段为未开跑节点写 \`.superworker/nodes/<id>/intention.md\` 与 \`spec.md\`）、认领选中任务 \`hold <node> --cycle <线名>\`（把选中的点钉到线上，不开会话）。规划写入只作用于 \`cwd\` 指定的工作区；\`--from-file\` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：\`dispatch <cycle>\` 必须带 \`authorize\` 载荷（\`{ "node": "<节点 id>" }\`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，走共享引擎的认领、材料与 DSH 执行器，由本机 DSH 入站门牌接单；开聊回执只是接单回执、不是完成结算（结算归执行宿主），回执不完整时保持待核对，绝不自动重发、不轮询。其余词与子词一律被拒绝——包括 \`init\`、\`register\`、\`migrate\`、\`settle\`、\`advance\`、不带 \`authorize\` 授权载荷的 \`dispatch\`、\`clean-temp\`、\`handoff\`、\`merge-ledger\`、\`roster\`、\`issue\`、\`doctor --fix\`、\`config unset\`、\`config set --global\`、\`dag update\`、\`dag rm\`、\`dag split\`、\`dag status\`、\`dag approve\`、\`dag revive\`、\`dag undepend\`、\`cycle start\`、\`cycle add\`、\`cycle pause\`、\`cycle resume\`、\`cycle rename\`、\`cycle close\`、\`cycle retry\`、\`cycle rm\`、\`instruction add\`、\`instruction resolve\`、\`instruction rm\`、\`instruction revive\`、\`spark add\`、\`spark promote\`、\`spark done\`、\`spark drop\` 及未列出的写入/派发子词：起跑、收尾结算与接力是下游工作，本入口不做——不开会话（用户明确授权的单节点派发除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
 }
 
 /**
@@ -569,10 +616,77 @@ function pathInside(parent, child) {
 }
 
 /**
- * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot` and `language`;
- * the production stdio entry uses the packaged vendor root and the engine's normal home default.
+ * The entry's strict DSH executor: whatever the engine hands a dispatch request, this wrapper
+ * proves the node's own route names `dsh` before the adapter is asked for anything at all — an
+ * unselected host (the chain falls back to the driving host, which this executor cannot serve) is
+ * refused with the same words the selection gate uses, before any door is touched. The adapter
+ * face (`probe` / `preflight` / `auditTrail`) rides through unchanged for the entry's own reads.
  */
-export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, language, pluginRoot = PLUGIN_ROOT, gitRunner = hostGitRunner(), hostsProbe } = {}) {
+function strictDshExecutorOf(base) {
+  return {
+    adapter: base.adapter,
+    async dispatch(request = {}) {
+      const host = typeof request.host === 'string' ? request.host.trim() : ''
+      if (host !== 'dsh') {
+        throw new Error(
+          `dsh-dispatch-refused host-mismatch: this entry delivers the selected node to the dsh host only, and the node's route names ${host === '' ? 'no host (unselected — the driving host would speak, which this executor cannot serve)' : `"${host}"`}; name the selection first (config set host dsh --node <id>) — nothing was dispatched`,
+        )
+      }
+      return base.dispatch(request)
+    },
+  }
+}
+
+/** The `dispatch <cycle> [--model <route>] [--json]` line's own cells, read by the parsed-token
+ * rules the rehearsal reader uses (a value flag consumes the next token; `--` ends the options). */
+function dispatchLineOf(argv = []) {
+  const list = Array.isArray(argv) ? argv : []
+  let cycle
+  let model
+  let expectValue = false
+  let pendingModel = false
+  for (const token of list.slice(1)) {
+    if (token === '--') break
+    const shape = dispatchFlagOf(token)
+    if (expectValue) {
+      if (pendingModel) model = token
+      expectValue = false
+      pendingModel = false
+      continue
+    }
+    if (shape === null) {
+      if (cycle === undefined) cycle = token
+      continue
+    }
+    if (shape.flag === '--model') {
+      if (shape.inline !== undefined) model = shape.inline
+      else {
+        expectValue = true
+        pendingModel = true
+      }
+    } else if (DISPATCH_VALUE_FLAGS.has(shape.flag) && shape.inline === undefined) {
+      expectValue = true
+    }
+  }
+  return { cycle, model }
+}
+
+/** Whether the line spells the structured answer flag before the options terminator. */
+function dispatchJsonFlagOf(argv = []) {
+  for (const token of (Array.isArray(argv) ? argv : []).slice(1)) {
+    if (token === '--') return false
+    if (token === '--json') return true
+  }
+  return false
+}
+
+/**
+ * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot`, `language`,
+ * `dshDeps` (the machine seams of the DSH executor) and `dshEnv` (the door-discovery environment);
+ * the production stdio entry uses the packaged vendor root, the engine's normal home default and
+ * the process environment.
+ */
+export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, language, pluginRoot = PLUGIN_ROOT, gitRunner = hostGitRunner(), hostsProbe, dshDeps, dshEnv, dshTimeouts } = {}) {
   let enginePromise
   const getEngine = () => {
     if (enginePromise === undefined) {
@@ -587,6 +701,25 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
   // local Codex catalog included) and the read-only preflight checks `cycle preflight` asks for.
   // Tests may hand a complete probe in; production builds the real one.
   const probe = hostsProbe ?? createHostsProbe(homeDir === undefined ? {} : { homeDir })
+  // One DSH executor per served workspace root, built lazily on the first authorized dispatch and
+  // pinned to that root: its audit file lives in the workspace's own record tree, so the checking
+  // clue of every attempt survives this process.
+  const dshExecutors = new Map()
+  const executorOf = (projectRoot) => {
+    const auditFile = join(projectRoot, '.superworker', 'meta', 'dsh-dispatch-audit.jsonl')
+    let executor = dshExecutors.get(auditFile)
+    if (executor === undefined) {
+      executor = strictDshExecutorOf(createDshExecutor(dshDeps ?? defaultDshDeps(), {
+        ...(dshEnv === undefined ? {} : { env: dshEnv }),
+        ...(homeDir === undefined ? {} : { homeDir }),
+        workspaceRoot: projectRoot,
+        auditFile,
+        ...(dshTimeouts ?? {}),
+      }))
+      dshExecutors.set(auditFile, executor)
+    }
+    return executor
+  }
 
   async function callTool(rawArguments) {
     const validated = validateToolArguments(rawArguments)
@@ -606,6 +739,13 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     if (args.docs !== undefined && (policy.scope !== 'workspace-write' || policy.word !== PLANNING_HELPER_WORD || isHelpRequest(args))) {
       return { result: toolError(
         'Invalid arguments for superworker: the `docs` argument is the write payload of `node docs` only; on this line it is a smuggled write and was refused. Nothing was read or written.',
+      ) }
+    }
+    // The dispatch authorization rides its one line only: on a rehearsal, a help request or any
+    // other word it is a smuggled authorization, refused before anything is read.
+    if (args.authorize !== undefined && (policy.scope !== 'dispatch' || isHelpRequest(args))) {
+      return { result: toolError(
+        'Invalid arguments for superworker: the `authorize` argument is the dispatch authorization of a real `dispatch <cycle>` line only; on this line it is a smuggled authorization and was refused. Nothing was read, dispatched or written.',
       ) }
     }
 
@@ -744,6 +884,156 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       }
     }
 
+    // The one authorized delivery: `dispatch <cycle>` with `authorize: { node }`. The shared
+    // engine runs the whole path — the dispatch plan read, the claim placeholder, the launch
+    // material, the host/selection resolution and the executor — and this entry binds the
+    // executor to the DSH door and one node. The same read-only gates as the rehearsal judge the
+    // line first, so a missing selection or an unsupported host is refused before the claim.
+    if (policy.scope === 'dispatch') {
+      if (args.authorize === undefined) {
+        return { result: toolError(
+          'Refused by the Codex SuperWorker planning entry: `dispatch` without `--dry-run` would open real sessions and is refused without an explicit dispatch authorization; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed without one. To dispatch the selected task, pass the `authorize` payload naming exactly one held node ({ "node": "<node id>" }) — one authorization covers one node, routed at the dsh host and judged by the same gates as the rehearsal. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
+        ) }
+      }
+      const drill = envSpawnDrillSwitch(dshEnv ?? process.env)
+      if (drill) {
+        return { result: toolError(
+          'Refused by the Codex SuperWorker planning entry: the machine-wide drill switch DSH_CONDUCT_SPAWN_DRY_RUN is on, so an authorized dispatch would silently degrade into a drill. An explicit dispatch is either real or refused — unset the switch or rehearse with `dispatch <cycle> --dry-run`. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
+        ) }
+      }
+      const line = dispatchLineOf(argv)
+      if (line.cycle === undefined || line.cycle === '') {
+        return { result: toolError('Invalid arguments for superworker: `dispatch` names the cycle whose held node it opens (dispatch <cycle> --authorize). Nothing was run.') }
+      }
+      const authorizedNode = args.authorize.node
+      const handle = engine.open(projectRoot, {
+        executor: executorOf(projectRoot),
+        pluginsDir,
+        packageRoot: vendorRoot,
+        drivingHost: 'codex',
+        language: chosenLanguage,
+        hostsProbe: probe,
+        preflightHost: probe.preflight,
+        ...(homeDir === undefined ? {} : { homeDir }),
+      })
+      const started = await handle.conductor.startedHolding({ cycle: line.cycle })
+      const asJson = dispatchJsonFlagOf(argv)
+      if (started.includes(authorizedNode)) {
+        const text = [
+          `dispatch skipped: ${authorizedNode} on cycle ${line.cycle} already has its session out (the started claim is on disk)`,
+          'nothing was opened again — one node carries one session; check the running session or the record instead of dispatching a second one',
+        ].join('\n')
+        return { result: asJson ? { content: [{ type: 'text', text: `${JSON.stringify({ action: 'already_open', cycle: line.cycle, node_id: authorizedNode }, null, 2)}\n` }] } : { content: [{ type: 'text', text }] } }
+      }
+      // The rehearsal gates, run as a question first: the same plan read, the same host and
+      // selection resolution the real dispatch will use — a missing selection (a host left
+      // unselected or naming anything but dsh) or a blocked schedule refuses before the claim.
+      const preview = await handle.conductor.dispatchPreview({ cycle: line.cycle, node: authorizedNode, ...(line.model === undefined ? {} : { model: line.model }) })
+      if (preview.host !== 'dsh') {
+        return { result: toolError(
+          `dispatch refused before the claim (nothing was dispatched, nothing was claimed): the authorized node routes at ${preview.host === undefined ? 'no host (the driving host would speak, which the DSH executor cannot serve)' : `the host "${preview.host}"`}; this entry delivers to the dsh host only. Name the selection first — config set host dsh --node ${authorizedNode} — or rehearse with dispatch ${line.cycle} --dry-run.`,
+        ) }
+      }
+      if (preview.ready !== true) {
+        return { result: toolError(
+          `dispatch refused before the claim (nothing was dispatched, nothing was claimed): the engine's own gates block this node on cycle ${line.cycle}\n${preview.blocked.map((reason) => `  - ${reason}`).join('\n')}`,
+        ) }
+      }
+      // An unresolved dispatch fault on this node rides the answer as a warning: the doubt stays
+      // pending check until a successful dispatch or a settle washes it — never silently dropped.
+      const faults = await engine.readRelayFaults(projectRoot)
+      const priorFault = faults[authorizedNode]
+      const priorFaultNote = priorFault === undefined ? null : `note: this node still carries an unresolved dispatch fault (code ${priorFault.code}, last at ${priorFault.at}, count ${priorFault.count}) — verify it against the DSH record before treating any new dispatch as fresh`
+      let receipt
+      try {
+        receipt = await handle.conductor.dispatch({
+          cycle: line.cycle,
+          node: authorizedNode,
+          ...(line.model === undefined ? {} : { model: line.model }),
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (/^dsh-dispatch-unknown\b/.test(message)) {
+          let faultWriteWarning = null
+          try {
+            await engine.recordRelayFault(projectRoot, {
+              node: authorizedNode,
+              cycle: line.cycle,
+              code: 'dsh-dispatch-unknown',
+              detail: message,
+              source: 'codex-superworker-mcp',
+              host: 'dsh',
+            })
+          } catch (faultError) {
+            faultWriteWarning = `the relay-fault record could not be written (${faultError instanceof Error ? faultError.message : String(faultError)}); the doubt lives in this answer and in the executor's audit trail only`
+          }
+          const trail = executorOf(projectRoot).adapter.auditTrail()
+          const last = trail[trail.length - 1]
+          const auditWriteWarning = last?.auditWriteFailed === true
+            ? 'the audit line could not be appended to its file in this workspace; the checking clue survives in this process\u2019s in-memory trail only'
+            : null
+          const text = [
+            'dispatch outcome UNKNOWN: whether the DSH host opened a chat is unsettled — the node stays pending check (待核对)',
+            message,
+            ...(priorFaultNote !== null ? [priorFaultNote] : []),
+            ...(faultWriteWarning !== null ? [faultWriteWarning] : []),
+            ...(auditWriteWarning !== null ? [auditWriteWarning] : []),
+            'this entry never re-dispatches on its own: a second dispatch is a fresh, explicit decision made after checking the DSH record and the audit line',
+          ].join('\n')
+          return { result: toolError(text) }
+        }
+        if (/^dsh-dispatch-refused\b/.test(message)) {
+          return { result: toolError([
+            'dispatch refused — provably nothing was dispatched (a retry after fixing the named reason is safe):',
+            message,
+          ].join('\n')) }
+        }
+        throw error
+      }
+      if (receipt.action === 'already_open') {
+        const text = [
+          `dispatch skipped: ${authorizedNode} on cycle ${line.cycle} already has its session out`,
+          'nothing was opened again — one node carries one session',
+        ].join('\n')
+        return { result: { content: [{ type: 'text', text }] } }
+      }
+      const session = receipt.session ?? {}
+      // The audit line of this very dispatch is one of its checking clues: when its append
+      // failed (the audit target unwritable), the opened answer says so — the disclosure rides
+      // the text and the JSON `warnings` alike and is never swallowed on the happy path.
+      const auditPath = join(projectRoot, '.superworker', 'meta', 'dsh-dispatch-audit.jsonl')
+      const openedTrail = executorOf(projectRoot).adapter.auditTrail()
+      const openedLastAudit = openedTrail[openedTrail.length - 1]
+      const auditWriteWarning = openedLastAudit?.auditWriteFailed === true
+        ? `the audit line could not be appended to ${auditPath}; the checking clues of this dispatch live in this process\u2019s in-memory trail and the DSH-side records only`
+        : null
+      const notes = [
+        ...(Array.isArray(receipt.warnings) ? receipt.warnings : []),
+        ...(priorFaultNote !== null ? [priorFaultNote] : []),
+        ...(auditWriteWarning !== null ? [auditWriteWarning] : []),
+      ]
+      const payload = {
+        action: receipt.action,
+        cycle: receipt.cycle,
+        node_id: receipt.node_id,
+        node_title: receipt.node_title,
+        prompt: receipt.prompt,
+        session,
+        receipt_note: 'acceptance only — the host opened the chat; settlement is the execution host\u2019s close-out and this entry settles nothing',
+        ...(notes.length > 0 ? { warnings: notes } : {}),
+      }
+      if (asJson) return { result: { content: [{ type: 'text', text: `${JSON.stringify(payload, null, 2)}\n` }] } }
+      const text = [
+        `dispatch opened: ${receipt.node_id} "${receipt.node_title}" on cycle ${receipt.cycle}`,
+        `session: ${session.sessionId} (host: ${session.host})`,
+        `prompt material: ${receipt.prompt}`,
+        'receipt: acceptance only — the host opened the chat; settlement is the execution host\u2019s close-out, and this planning entry settles nothing',
+        'read the result back with plan / cycle show / session list once the execution host has filed its ticket — this entry does not poll',
+        ...notes,
+      ].join('\n')
+      return { result: { content: [{ type: 'text', text }] } }
+    }
+
     const io = {
       root: dir.path,
       pluginsDir,
@@ -788,7 +1078,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         tools: [{
           name: TOOL_NAME,
           title: 'SuperWorker (planning)',
-          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, and a docs payload is refused on any line that is not node docs. Claim, launch, real dispatch, close-out, settlement and relay words (hold, dispatch without --dry-run, settle, advance, handoff, dag rm/update/split/status/approve/revive/undepend, cycle start/add/close/..., config unset, instruction/spark writes) are refused whatever flags or help fields accompany them; host and model listings are planning readings only and never mean anything was dispatched.`,
+          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node routes that one node at the dsh host through the shared engine and the bundled DSH executor — an acceptance receipt only, never a settlement; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, and an authorize payload is refused on any line that is not a real dispatch. Launch, close-out, settlement and relay words (settle, advance, handoff, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/close/..., config unset, instruction/spark writes) are refused whatever flags or help fields accompany them; host and model listings are planning readings only and never mean anything was dispatched.`,
           inputSchema: INPUT_SCHEMA,
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         }],

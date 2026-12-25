@@ -31,27 +31,33 @@
 
 每次 `dispatch` 尝试（含本地拒绝）落一行审计：`{dispatchId, at, host, outcome, code?, detail?, sessionId?, door?: {pid, port, profile}, request?: {cwd, cycle?, node?, role?, model?, effort?, promptBytes, promptSha256}}`。`options.auditFile` 指定 JSONL 文件（目录自动建），缺省仅内存（`auditTrail()`）。**凭证零出现**：门牌 token 只进请求头；每条 detail 都过一次红act（防传输层错误文本夹带），审计行只存指纹不存原文。
 
-执行器面对 `unknown` 抛 `dsh-dispatch-unknown`（消息点名 dispatchId 与审计文件位置、「不得重发」），因为引擎把「executor 抛错」读作「无会话」——这句措辞是疑义唯一存活的地方，下游接线时应把它并入本仓的 relay-fault/核对流程，而不是捕获后吞掉。
+执行器面对 `unknown` 抛 `dsh-dispatch-unknown`（消息点名 dispatchId 与审计文件位置、「不得重发」），因为引擎把「executor 抛错」读作「无会话」——这句措辞是疑义唯一存活的地方，公共入口的接线已把它并入本仓的 relay-fault/核对流程（见下节），捕获后吞掉是唯一不允许的用法。
 
-## 下游接线样本（codex-p2 后续节点）
+## 公共入口接线（已落地）
+
+单一 `superworker` 工具就是这条链的公共入口：`dispatch <cycle>` 带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）时，入口以 `createDshExecutor` 为工作区构建执行器（`workspaceRoot` 解析到 cwd 的主树根、审计文件固定在 `<主树>/.superworker/meta/dsh-dispatch-audit.jsonl`），把它交给随包引擎的 conductor，由引擎完成认领占位、落材、宿主/选型解析，最后由本适配器对门牌发出唯一的 `/open`。一次授权只覆盖点名的一个节点；`hold` 负责认领，`--dry-run` 预演与真实派发同门同判，缺选型（宿主未选或尚未选到 `dsh`）在认领前拒绝，门牌要求显式模型而模型空缺在发单前拒绝。
 
 ```js
-import { createDshExecutor, defaultDshDeps } from './mcp/dsh/dsh-dispatch.mjs'
-
+// 入口内的实际接线（mcp/superworker-mcp.mjs，授权派发分支）：
 const executor = createDshExecutor(defaultDshDeps(), {
-  workspaceRoot: recordRoot,        // 含 .superworker/ 的工区根
-  auditFile: join(recordRoot, '.superworker/meta/dsh-dispatch-audit.jsonl'),
+  env: <门牌发现环境>,                 // 生产取进程环境
+  homeDir,                            // 缺省门牌目录挂的 home
+  workspaceRoot: projectRoot,         // 含 .superworker/ 的工区根（linked worktree 解析回主树）
+  auditFile: join(projectRoot, '.superworker/meta/dsh-dispatch-audit.jsonl'),
 })
-// 引擎侧：createConductorNamespace(root, executor) —— 收到的 OpenedSession 为 { sessionId, host: 'dsh' }
+// 引擎侧：engine.open(projectRoot, { executor, ... }) —— 收到的 OpenedSession 为 { sessionId, host: 'dsh' }
 ```
 
-预演面：`preflight({cwd, model, effort})` 与真实派发同门同判（`wouldOpen` + `checks` + `unconfirmed`），不开会话、不落盘；`probe()` 只读健康读数。测试样本（本机替身、可复用）见 `tests/dsh/helpers/door-double.mjs` 与 `tests/dsh/*.test.mjs`。
+执行器面对 `unknown` 抛 `dsh-dispatch-unknown`（消息点名 dispatchId 与审计文件位置、「不得重发」）。引擎把「executor 抛错」读作「无会话」，所以入口把这句疑义接进本仓的 relay-fault 流程：写入 `<台账>/meta/relay-faults/<节点>.json`（`plan` 读作 `last_relay_fault`，跨进程重启存活），答案原文保留「不得重发」与待核对话术；成功派发或结算会洗掉该记录。审计写失败时答案如实点名（内存 trail 仍在），不把失败伪装成通过；这一口径同时覆盖 `opened` 与 `unknown` 两条答案路径——接单成功的回答同样会压上审计写失败的警告（文本与 JSON `warnings` 同步携带）。
+
+预演面：适配器自己的 `preflight({cwd, model, effort})` 与真实派发同门同判（`wouldOpen` + `checks` + `unconfirmed`），不开会话、不落盘；`probe()` 只读健康读数。适配器级样本见 `tests/dsh/helpers/door-double.mjs` 与 `tests/dsh/*.test.mjs`；经唯一工具端到端的授权派发、接单回执、四类失败场景与结算读回样本见 `tests/dsh-entry.test.mjs`。
 
 ## 测试
 
 ```pwsh
-# 工作树根；专项（不进 package.json 默认测试脚本，下游节点统一接线）
+# 工作树根；专项已进默认套件（package.json 的 npm test 含 tests/dsh/ 与 tests/dsh-entry.test.mjs）
 node --test --test-force-exit tests/dsh/
+node --test --test-force-exit tests/dsh-entry.test.mjs
 # 完整回归（SW_UPSTREAM_DIR 指向冻结同步源）
 $env:SW_UPSTREAM_DIR = (Resolve-Path '../dsh-superworker/.tmp/codex-p1-a-core').Path
 npm test

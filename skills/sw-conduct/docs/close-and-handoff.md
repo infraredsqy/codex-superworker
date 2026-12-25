@@ -2,7 +2,7 @@
 
 > 本文件由同步脚本按 overlay 生成。上游同名文档中关于关节点写入与 `advance` 接力的步骤在本阶段不可执行；只读语义保留在下方。
 
-**Codex 第一阶段生产入口只读**：`handoff`、`settle`、`advance`、`dag approve`、`dag revive` 等在本阶段一律被拒绝；宿主不会自动运行 `advance`，也不会开下一棒。不要调用它们，也不要改用命令行、DSH、Antigravity 或后台服务绕过。
+**Codex 第一阶段收尾与接力仍一律拒绝**：`handoff`、`settle`、`advance`、`dag approve`、`dag revive` 等在本阶段一律被拒绝；宿主不会自动运行 `advance`，也不会开下一棒。唯一例外是规划入口带 `authorize` 载荷的单节点 DSH 派发与只读回看（见 `conduct-dsh-dispatch.md`），收尾结算仍归执行宿主。不要调用它们，也不要改用命令行、DSH、Antigravity 或后台服务绕过。
 
 ## 本阶段只汇报只读结果
 

@@ -77,7 +77,7 @@ async function newSample(name, claimed) {
   return { ws, home }
 }
 
-test('real dispatch and every other side-effecting word are refused even with a live AG-style sidecar; nothing is forwarded or written', async () => {
+test('unauthorized dispatch and every other side-effecting word are refused even with a live AG-style sidecar; nothing is forwarded or written', async () => {
   const { ws, home } = await newSample('claimed workspace', true)
   const state = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
   const heldBefore = state.cycles.find((cycle) => cycle.id === 'demo').holding.map((item) => item.id)
@@ -101,7 +101,6 @@ test('real dispatch and every other side-effecting word are refused even with a 
     ['dispatch pseudo-rehearsal swallowed by project slot', 'dispatch', ['demo', '--project', '--dry-run']],
     ['advance', 'advance', ['--cycle', 'demo', '--json']],
     ['advance bare', 'advance', ['--json']],
-    ['hold', 'hold', [otherId, '--cycle', 'demo']],
     ['settle', 'settle', [heldId, '--json']],
     ['handoff', 'handoff', ['demo', heldId, 'completed']],
     ['init', 'init', []],
@@ -143,6 +142,18 @@ test('real dispatch and every other side-effecting word are refused even with a 
     assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
     assert.match(result.text, /smuggled write/, label)
   }
+  // The dispatch authorization rides its one real dispatch line only: on a rehearsal, on the
+  // claim write or on any read it is a smuggled authorization, refused before anything is read,
+  // claimed or dispatched.
+  for (const [label, args] of [
+    ['authorize on a rehearsal', { word: 'dispatch', args: ['demo', '--dry-run'], cwd: ws.root, authorize: { node: heldId } }],
+    ['authorize on hold', { word: 'hold', args: [heldId, '--cycle', 'demo'], cwd: ws.root, authorize: { node: heldId } }],
+    ['authorize on a read', { word: 'plan', args: ['--cycle', 'demo', '--json'], cwd: ws.root, authorize: { node: heldId } }],
+  ]) {
+    const result = await client.callTool(args)
+    assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
+    assert.match(result.text, /smuggled authorization/, label)
+  }
   await client.close()
 
   assert.equal(canaryHits, 0, `the live canary at ${canaryUrl} must receive no forwarding requests`)
@@ -160,7 +171,7 @@ test('real dispatch and every other side-effecting word are refused even with a 
   assert.equal(ideasAfter.nodes[heldId].status, 'todo', 'held node is not marked started/dispatched')
 })
 
-test('without a prior claim, hold and advance cannot claim, and dispatch cannot open or park a session', async () => {
+test('without a prior claim, the open hold write is the only road to a claim, and advance/dispatch still refuse and write nothing', async () => {
   const { ws, home } = await newSample('unclaimed workspace', false)
   const state = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
   const demo = state.cycles.find((cycle) => cycle.id === 'demo')
@@ -169,8 +180,8 @@ test('without a prior claim, hold and advance cannot claim, and dispatch cannot 
   const before = snapshotTree(ws.root)
   const client = new McpClient({ env: clientEnv(home) })
   await client.initialize()
+  // The launch words still refuse before anything is claimed or landed.
   for (const [label, args] of [
-    ['hold', { word: 'hold', args: [ws.alphaId, '--cycle', 'demo'], cwd: ws.root }],
     ['advance', { word: 'advance', args: ['--cycle', 'demo', '--json'], cwd: ws.root }],
     ['dispatch', { word: 'dispatch', args: ['demo'], cwd: ws.root }],
   ]) {
@@ -178,10 +189,27 @@ test('without a prior claim, hold and advance cannot claim, and dispatch cannot 
     assert.equal(result.isError, true, `${label} must be refused`)
     assert.match(result.text, /Refused by the Codex SuperWorker planning entry/)
   }
+  assert.deepEqual(snapshotTree(ws.root), before, 'advance and dispatch may not claim, land material or write anything')
+  const afterRefusals = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
+  assert.deepEqual(afterRefusals.cycles.find((cycle) => cycle.id === 'demo').holding, [])
+  // The open claim write: `hold` pins exactly the named node (coloring it in with the same
+  // write) — a claim, not a session; dispatch still refuses on the now-claimed line without an
+  // authorization payload.
+  const hold = await client.callTool({ word: 'hold', args: [ws.alphaId, '--cycle', 'demo'], cwd: ws.root })
+  assert.equal(hold.isError, false, hold.text)
+  assert.match(hold.text, /CURRENT_NODE/)
+  const afterHold = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
+  assert.deepEqual(afterHold.cycles.find((cycle) => cycle.id === 'demo').holding.map((item) => item.id), [ws.alphaId], 'hold pins exactly the named node')
+  assert.deepEqual(afterHold.cycles.find((cycle) => cycle.id === 'demo').nodes.sort(), [ws.alphaId, ws.betaId].sort(), 'the line subgraph is unchanged apart from the claim coloring')
+  const stillRefused = await client.callTool({ word: 'dispatch', args: ['demo'], cwd: ws.root })
+  assert.equal(stillRefused.isError, true)
+  assert.match(stillRefused.text, /authorize/)
+  const snapshotBase = snapshotTree(ws.root)
+  const stillNoSession = await client.callTool({ word: 'dispatch', args: ['demo', '--dry-run'], cwd: ws.root })
+  assert.equal(stillNoSession.isError, false, stillNoSession.text)
+  assert.match(stillNoSession.text, /dry run: nothing was opened, nothing was written/)
+  assert.deepEqual(snapshotTree(ws.root), snapshotBase, 'hold and the rehearsal leave no launch material, started marker or placeholder')
   await client.close()
-  assert.deepEqual(snapshotTree(ws.root), before, 'no claim, dispatch material, started marker or placeholder may be written')
-  const afterState = JSON.parse(readFileSync(join(ws.root, '.superworker/state.json'), 'utf8'))
-  assert.deepEqual(afterState.cycles.find((cycle) => cycle.id === 'demo').holding, [])
   assert.equal(canaryHits, 0)
   assert.deepEqual(canaryRequests, [])
 })
@@ -208,6 +236,7 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
     ['dag add help:true', { word: 'dag', args: ['add', 'should not be created'], help: true, cwd: claimed.ws.root }],
     ['dag add literal --help', { word: 'dag', args: ['add', 'should not be created', '--help'], cwd: claimed.ws.root }],
     ['node docs help:true', { word: 'node', args: ['docs'], help: true, cwd: claimed.ws.root }],
+    ['hold help:true + trailing --cycle', { word: 'hold', args: [claimed.ws.betaId, '--cycle'], help: true, cwd: claimed.ws.root }],
   ]) {
     const result = await claimedClient.callTool(args)
     assert.equal(result.isError, false, `${label} must answer a help page: ${result.text}`)
@@ -221,7 +250,6 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
     ['dag update help only', { word: 'dag', args: ['update'], help: true, cwd: claimed.ws.root }],
     ['dispatch real help:true + trailing --model', { word: 'dispatch', args: ['demo', '--model'], help: true, cwd: claimed.ws.root }],
     ['dispatch real literal --help after --model', { word: 'dispatch', args: ['demo', '--model', '--help'], cwd: claimed.ws.root }],
-    ['hold help:true + trailing --cycle', { word: 'hold', args: [claimed.ws.betaId, '--cycle'], help: true, cwd: claimed.ws.root }],
     ['instruction add help:true', { word: 'instruction', args: ['add', 'should not be written'], help: true, cwd: claimed.ws.root }],
     ['instruction add literal --help', { word: 'instruction', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],
     ['spark add literal --help', { word: 'spark', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],

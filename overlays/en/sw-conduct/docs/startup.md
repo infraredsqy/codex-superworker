@@ -2,12 +2,12 @@
 
 > The upstream document describes `/sw-conduct` manual startup, cycle selection and `advance` stopping rules. This file is generated from an overlay and applies only the read-only override; upstream semantics stay below as reference.
 
-**The Codex phase-1 production entry is read-only.** `advance`, `cycle start`, `cycle add`, `dag approve`, `dag revive`, `hold`, `dispatch` and every write or launch word are refused. The plugin opens no new session, queues nothing and forwards nothing; never bypass this with the command line, DSH, Antigravity or a background service.
+**The Codex phase-1 production entry is read-only in this manual-startup scenario.** `advance`, `cycle start`, `cycle add`, `dag approve` and `dag revive` — the launch and gate-clearing words — are refused outright; the `hold` claim and the single-node DSH dispatch with the `authorize` payload open only through the planning entry on the user's explicit authorization, never via this scenario. The plugin opens no new session on its own, queues nothing and forwards nothing; never bypass this with the command line, DSH, Antigravity or a background service.
 
 ## This phase only reads
 
 - When the user manually invokes `$codex-superworker:sw-conduct`, `status`, or describes a task to run, first run `cycle list`, then `cycle current` / `plan` as needed, and report the existing cycles and state truthfully.
-- Do not advance, start up or clear gates. Tell the user that this planning entry is used read-only in this scenario (to inspect existing records), but landing, writes, launch, gate clearing and relay are not exposed in this phase. Never claim "started", "running" or "waiting for the next baton".
+- Do not advance, start up or clear gates. Tell the user that this planning entry is used read-only in this scenario (to inspect existing records): landing, launch, gate clearing and relay are not exposed here, while planning writes and the authorized dispatch run only through the planning entry within its boundary, never via this scenario. Never claim "started", "running" or "waiting for the next baton".
 
 ## Upstream semantics (read-only reference, not executable)
 

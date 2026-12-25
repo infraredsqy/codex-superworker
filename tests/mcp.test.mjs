@@ -72,13 +72,14 @@ test('the plugin server exposes exactly one planning superworker tool and answer
   const tools = await client.listTools()
   assert.equal(tools.length, 1)
   assert.equal(tools[0].name, 'superworker')
-  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'cwd', 'docs', 'help', 'word'])
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'authorize', 'cwd', 'docs', 'help', 'word'])
   // The tool writes the plan now: it must not claim to be read-only.
   assert.equal(tools[0].annotations.readOnlyHint, false)
   assert.equal(tools[0].title, 'SuperWorker (planning)')
   assert.match(tools[0].description, /cycle create/)
   assert.match(tools[0].description, /node docs/)
-  assert.match(tools[0].description, /Claim, launch, real dispatch/)
+  assert.match(tools[0].description, /Real dispatch opens only on an explicit user authorization/)
+  assert.match(tools[0].description, /hold \(pin the selected task onto a line/)
 
   const notice = planningHelpNotice('zh')
   const noticePrefix = `${notice}\n\n`
@@ -96,16 +97,18 @@ test('the plugin server exposes exactly one planning superworker tool and answer
     '`config list|get|describe`', '`session show|list`', '`instruction list`', '`spark list`',
     '`hosts`', '`hosts --models <host>`', '`dispatch <cycle> --dry-run`',
     '建线 `cycle create`', '批量建点 `dag add`', '连边 `dag depend`', '`config set`', '`node docs`',
-    '不带 `--dry-run` 的 `dispatch`', '`advance`', '`hold`', '`config unset`', '`config set --global`',
+    '认领选中任务 `hold <node> --cycle <线名>`', '不带 `authorize` 授权载荷的 `dispatch`', '`advance`', '`config unset`', '`config set --global`',
     '`dag update`', '`cycle start`', '`spark add`', '`doctor --fix`',
   ]) {
     assert.ok(notice.includes(token), `planning help notice names ${token}`)
   }
   assert.match(notice, /仅作只读参照/)
   assert.match(notice, /一律被拒绝|被拒绝/)
-  assert.match(notice, /不认领或占位、不开会话、不排队、不转发/)
+  assert.match(notice, /不开会话（用户明确授权的单节点派发除外）、不排队、不转发/)
+  assert.match(notice, /一次授权只覆盖这一个节点/)
+  assert.match(notice, /绝不自动重发、不轮询/)
   assert.match(notice, /列得出模型不代表已具备执行能力/)
-  assert.match(notice, /本入口不会派发任何任务|不会派发任何任务/)
+  assert.match(notice, /未经用户的明确授权本入口不派发任何任务/)
   assert.match(notice, /不构成运行任务的授权/)
   assert.match(planningHelpNotice('en'), /Codex planning-entry help/)
   assert.match(planningHelpNotice('en'), /never authorizes running tasks/)
@@ -150,8 +153,9 @@ test('the plugin server exposes exactly one planning superworker tool and answer
 
   const dispatchHelp = await client.callTool({ word: 'dispatch', help: true })
   assert.equal(dispatchHelp.isError, true)
-  assert.match(dispatchHelp.text, /`dispatch` would open real sessions and is refused/)
-  assert.match(dispatchHelp.text, /only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed/)
+  assert.match(dispatchHelp.text, /`dispatch` would open real sessions/)
+  assert.match(dispatchHelp.text, /only the no-side-effect rehearsal `dispatch <cycle> --dry-run` answers help/)
+  assert.match(dispatchHelp.text, /a real dispatch needs the explicit `authorize` payload/)
   const updateHelp = await client.callTool({ word: 'dag', args: ['update'], help: true })
   assert.equal(updateHelp.isError, true)
   assert.match(updateHelp.text, /`dag update` is not an open query/)
@@ -393,11 +397,27 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
   ]) {
     assert.equal(evaluatePolicy(argv).allowed, true, `allowed: ${argv.join(' ')}`)
   }
+  // A real dispatch line stays policy-allowed as a word, but it is gated one step down: the tool
+  // answers it only with the `authorize` payload naming one held node (refusal.test.mjs locks the
+  // tool-level refusal). This bucket includes the flag misspellings (`--dryrun`,
+  // `--dry-run=true`): they wear a broken rehearsal flag, so the parsed line is a real dispatch —
+  // still fail-closed without the payload. The pseudo-rehearsals (a marker swallowed as an option
+  // value or parked after `--`) are refused by name, and a help flag on a real dispatch line
+  // refuses too: help never authorizes.
   for (const argv of [
-    ['dispatch'], ['dispatch', 'demo'], ['dispatch', 'demo', '--json'],
-    ['dispatch', 'demo', '--dryrun'], ['dispatch', 'demo', '--dry-run=true'],
+    ['dispatch'], ['dispatch', 'demo'], ['dispatch', 'demo', '--json'], ['dispatch', 'demo', '--model', 'provider/x'],
+    ['dispatch', 'demo', '--dryrun'], ['dispatch', 'demo', '--dry-run=true'], ['dispatch', 'demo', '--dry-run=x'],
+  ]) {
+    const policy = evaluatePolicy(argv)
+    assert.equal(policy.allowed, true, `policy-allowed, authorize-gated: ${argv.join(' ')}`)
+    assert.equal(policy.scope, 'dispatch', `dispatch scope: ${argv.join(' ')}`)
+  }
+  for (const argv of [
+    ['dispatch', 'demo', '--help'],
+    ['dispatch', 'demo', '--model', '--help'],
+    ['dispatch', '--help'],
     ['dispatch', 'demo', '--model', '--dry-run'], ['dispatch', 'demo', '--project', '--dry-run'],
-    ['dispatch', 'demo', '--', '--dry-run'], ['dispatch', 'demo', '--dry-run=x'],
+    ['dispatch', 'demo', '--', '--dry-run'],
     ['settle', 'x', '--dry-run'], ['advance', '--dry-run'],
   ]) {
     const policy = evaluatePolicy(argv)
@@ -421,7 +441,7 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
   assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--dryrun']), 'absent')
 
   const sideEffectWords = [
-    'init', 'register', 'migrate', 'hold', 'settle', 'advance', 'clean-temp', 'handoff',
+    'init', 'register', 'migrate', 'settle', 'advance', 'clean-temp', 'handoff',
     'merge-ledger', 'roster', 'issue', 'frobnicate',
   ]
   for (const word of sideEffectWords) {
@@ -430,6 +450,15 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
     }
     assert.equal(isHelpOnly({ word, help: true }, [word, '--help']), false, `${word} help is not authorization`)
   }
+  // `hold` left the refused set: the claim write that pins the selected task is an open planning
+  // write now (workspace-write scope, help answering its page like every open word).
+  for (const argv of [['hold'], ['hold', 'x'], ['hold', 'x', '--cycle', 'demo']]) {
+    const policy = evaluatePolicy(argv)
+    assert.equal(policy.allowed, true, `hold allowed: ${argv.join(' ')}`)
+    assert.equal(policy.scope, 'workspace-write', `hold scope: ${argv.join(' ')}`)
+  }
+  assert.equal(evaluatePolicy(['hold', '--help']).allowed, true)
+  assert.equal(isHelpOnly({ word: 'hold', help: true }, ['hold', '--help']), true, 'hold help is a presentation request on an open word')
 
   // Every write sub-verb that stayed closed: claims, launch, graph surgery, relay and plugin
   // writes. `dag add`/`dag depend`, `cycle create` and `config set` are open now (asserted above).
