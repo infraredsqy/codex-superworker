@@ -69,6 +69,8 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 
 `npm test` 不启动 Codex、不联网、不改用户配置；测试样本都在系统临时目录生成并在结束时清理。上游不在默认同级位置时设 `SW_UPSTREAM_DIR`。`test:codex` 可用 `SW_CODEX_EXE` 指定 Codex 可执行文件、`SW_ISOLATION_ROOT` 指定隔离父目录、`--evidence <file>` 导出完整证据 JSON。验收不依赖本机登录态（插件/技能/MCP 清单与 `mcpServer/tool/call` 均无需登录）；实际模型对话中的技能激活仍属独立桌面/账号验证范围。实测命令、计数与耗时见节点报告。
 
+桌面共享启动器（`launcher/`）的快档与全档专项不在 `npm test` 内，单独复跑；命令与平台实测覆盖见 [docs/desktop-launcher.md](docs/desktop-launcher.md)。
+
 ## 目录
 
 `scripts/pack.mjs` 产物（发布件）包含安装与运行时需要的文件：
@@ -82,4 +84,5 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 
 - `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/host-adaptation.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包与宿主适配规则；`overlays/<lang>/` 是整份宿主动作文档来源。
 - `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:codex` 脚本。
+- `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门与 `describeLaunch`/`verifySameLaunch`、跨平台公共件与 Windows/macOS/Linux 平台适配）；独立交付，公共入口尚未接线，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)。
 - `experiments/`：Codex 桌面可见执行验证的实验区（实验规程、证据与实验脚本）；不随发布件分发，不构成第一阶段开放能力。
