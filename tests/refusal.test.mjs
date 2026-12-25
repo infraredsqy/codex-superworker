@@ -108,14 +108,15 @@ test('real dispatch and every other side-effecting word are refused even with a 
     ['register', 'register', []],
     ['migrate', 'migrate', []],
     ['clean-temp', 'clean-temp', []],
-    ['config set', 'config', ['set', 'code', 'off']],
+    ['config set --global (home layer)', 'config', ['set', 'parallel', '2', '--global']],
+    ['config set --global attached value', 'config', ['set', 'parallel', '2', '--global=1']],
     ['config unset', 'config', ['unset', 'code']],
-    ['dag add', 'dag', ['add', 'Injected node']],
     ['dag update', 'dag', ['update', heldId, '--title', 'Hacked']],
     ['dag approve', 'dag', ['approve', heldId]],
     ['cycle start', 'cycle', ['start', 'injected', '--title', 'Injected', '--nodes', otherId]],
-    ['cycle create', 'cycle', ['create', 'injected2']],
+    ['cycle add (coloring existing nodes)', 'cycle', ['add', 'demo', otherId]],
     ['cycle pause', 'cycle', ['pause', 'demo']],
+    ['node rm', 'node', ['rm', otherId]],
     ['merge-ledger', 'merge-ledger', []],
     ['roster set', 'roster', ['set', 'dsh', 'x']],
     ['instruction add', 'instruction', ['add', 'hi']],
@@ -126,8 +127,21 @@ test('real dispatch and every other side-effecting word are refused even with a 
   for (const [label, word, args] of refusedCalls) {
     const result = await client.callTool({ word, args, cwd: ws.root })
     assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
-    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/, label)
+    assert.match(result.text, /Refused by the Codex SuperWorker planning entry/, label)
     assert.match(result.text, /Nothing was changed, no session was opened, nothing was queued or forwarded to another host\./, label)
+  }
+  // A write payload smuggled onto a line that would otherwise be allowed (a read, a help request,
+  // a non-`node docs` open word) is refused as a smuggled write before anything is read or
+  // written; a smuggled payload on a refused word is already covered by the word refusal above.
+  for (const [label, args] of [
+    ['docs on a read', { word: 'dag', args: ['list'], cwd: ws.root, docs: { x: { intention: 'nope' } } }],
+    ['docs on a rehearsal', { word: 'dispatch', args: ['demo', '--dry-run'], cwd: ws.root, docs: { x: { intention: 'nope' } } }],
+    ['docs on a help request', { word: 'node', args: ['docs'], cwd: ws.root, help: true, docs: { x: { intention: 'nope' } } }],
+    ['docs on dag add (not the docs word)', { word: 'dag', args: ['add', 'X'], cwd: ws.root, docs: { x: { intention: 'nope' } } }],
+  ]) {
+    const result = await client.callTool(args)
+    assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
+    assert.match(result.text, /smuggled write/, label)
   }
   await client.close()
 
@@ -162,7 +176,7 @@ test('without a prior claim, hold and advance cannot claim, and dispatch cannot 
   ]) {
     const result = await client.callTool(args)
     assert.equal(result.isError, true, `${label} must be refused`)
-    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/)
+    assert.match(result.text, /Refused by the Codex SuperWorker planning entry/)
   }
   await client.close()
   assert.deepEqual(snapshotTree(ws.root), before, 'no claim, dispatch material, started marker or placeholder may be written')
@@ -181,25 +195,39 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
   const claimedHomeBefore = snapshotTree(claimed.home)
   const claimedClient = new McpClient({ env: clientEnv(claimed.home) })
   await claimedClient.initialize()
+  // Help-shaped calls on OPEN words answer their passive help page and never execute: a trailing
+  // value option (`--title` with no value), a literal `--help`/`-h` or `help:true` all land on
+  // the usage page, and the claimed sample must stay byte-identical.
+  for (const [label, args] of [
+    ['cycle create help:true + trailing --title', { word: 'cycle', args: ['create', 'help-shape-cycle', '--title'], help: true, cwd: claimed.ws.root }],
+    ['cycle create literal --help after --title', { word: 'cycle', args: ['create', 'help-shape-cycle-2', '--title', '--help'], cwd: claimed.ws.root }],
+    ['cycle create literal -h after --title', { word: 'cycle', args: ['create', 'help-shape-cycle-3', '--title', '-h'], cwd: claimed.ws.root }],
+    ['cycle create help only', { word: 'cycle', args: ['create'], help: true, cwd: claimed.ws.root }],
+    ['config set help:true + trailing --cycle', { word: 'config', args: ['set', 'code', 'off', '--cycle'], help: true, cwd: claimed.ws.root }],
+    ['config set help only', { word: 'config', args: ['set'], help: true, cwd: claimed.ws.root }],
+    ['dag add help:true', { word: 'dag', args: ['add', 'should not be created'], help: true, cwd: claimed.ws.root }],
+    ['dag add literal --help', { word: 'dag', args: ['add', 'should not be created', '--help'], cwd: claimed.ws.root }],
+    ['node docs help:true', { word: 'node', args: ['docs'], help: true, cwd: claimed.ws.root }],
+  ]) {
+    const result = await claimedClient.callTool(args)
+    assert.equal(result.isError, false, `${label} must answer a help page: ${result.text}`)
+    assert.match(result.text, /usage:|the pipeline words|node docs/, label)
+    assert.doesNotMatch(result.text, /Refused by the Codex SuperWorker planning entry/, label)
+  }
   const refusedCalls = [
     ['dag update help:true + trailing --title', { word: 'dag', args: ['update', heldId, '--title'], help: true, cwd: claimed.ws.root }],
     ['dag update literal --help after --title', { word: 'dag', args: ['update', heldId, '--title', '--help'], cwd: claimed.ws.root }],
     ['dag update literal -h after --title', { word: 'dag', args: ['update', heldId, '--title', '-h'], cwd: claimed.ws.root }],
-    ['cycle create help:true + trailing --title', { word: 'cycle', args: ['create', 'help-shape-cycle', '--title'], help: true, cwd: claimed.ws.root }],
-    ['cycle create literal --help after --title', { word: 'cycle', args: ['create', 'help-shape-cycle-2', '--title', '--help'], cwd: claimed.ws.root }],
+    ['dag update help only', { word: 'dag', args: ['update'], help: true, cwd: claimed.ws.root }],
     ['dispatch real help:true + trailing --model', { word: 'dispatch', args: ['demo', '--model'], help: true, cwd: claimed.ws.root }],
     ['dispatch real literal --help after --model', { word: 'dispatch', args: ['demo', '--model', '--help'], cwd: claimed.ws.root }],
     ['hold help:true + trailing --cycle', { word: 'hold', args: [claimed.ws.betaId, '--cycle'], help: true, cwd: claimed.ws.root }],
-    ['config set help:true + trailing --cycle', { word: 'config', args: ['set', 'code', 'off', '--cycle'], help: true, cwd: claimed.ws.root }],
     ['instruction add help:true', { word: 'instruction', args: ['add', 'should not be written'], help: true, cwd: claimed.ws.root }],
     ['instruction add literal --help', { word: 'instruction', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],
     ['spark add literal --help', { word: 'spark', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],
     // Help-only requests for unavailable words/sub-verbs are refused, not answered with runnable usage.
     ['dispatch help only', { word: 'dispatch', help: true, cwd: claimed.ws.root }],
     ['advance help only', { word: 'advance', help: true, cwd: claimed.ws.root }],
-    ['dag update help only', { word: 'dag', args: ['update'], help: true, cwd: claimed.ws.root }],
-    ['cycle create help only', { word: 'cycle', args: ['create'], help: true, cwd: claimed.ws.root }],
-    ['config set help only', { word: 'config', args: ['set'], help: true, cwd: claimed.ws.root }],
     ['instruction add help only', { word: 'instruction', args: ['add'], help: true, cwd: claimed.ws.root }],
     ['spark add help only', { word: 'spark', args: ['add'], help: true, cwd: claimed.ws.root }],
     ['doctor --fix help', { word: 'doctor', args: ['--fix'], help: true, cwd: claimed.ws.root }],
@@ -207,7 +235,7 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
   for (const [label, args] of refusedCalls) {
     const result = await claimedClient.callTool(args)
     assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
-    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/, label)
+    assert.match(result.text, /Refused by the Codex SuperWorker planning entry/, label)
     assert.match(result.text, /Nothing was changed, no session was opened, nothing was queued or forwarded to another host\./, label)
   }
   await claimedClient.close()
@@ -227,7 +255,7 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
   ]) {
     const result = await unclaimedClient.callTool(args)
     assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
-    assert.match(result.text, /Refused by the Codex SuperWorker read-only phase-1 entry/, label)
+    assert.match(result.text, /Refused by the Codex SuperWorker planning entry/, label)
   }
   await unclaimedClient.close()
   assert.deepEqual(snapshotTree(unclaimed.ws.root), unclaimedBefore, 'no help-shaped call may claim, pin or write the unclaimed sample')

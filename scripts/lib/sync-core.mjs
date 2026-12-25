@@ -202,7 +202,7 @@ function applyHostAdaptations({ repoRoot, lang, targetRoot, files, originOf }) {
   for (const destKey of [...files.keys()].filter((key) => /^skills\/[^/]+\/SKILL\.md$/.test(key)).sort(byCodepoint)) {
     const updated = insertAfterFrontmatter(files.get(destKey).toString('utf8'), banner, destKey)
     files.set(destKey, Buffer.from(updated, 'utf8'))
-    note(destKey, 'banner:phase1-readonly')
+    note(destKey, 'banner:planning-entry')
   }
 
   // Anchored patches: each anchor must occur exactly once before patching.

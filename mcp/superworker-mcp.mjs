@@ -2,14 +2,17 @@
 /**
  * The Codex SuperWorker plugin's only MCP server: one stdio tool named `superworker`.
  *
- * Phase 1 is deliberately read-only. The tool answers help, `version`, `doctor`, `plan`, the
- * read-only planning surface (graph queries, `hosts` discovery with targeted per-host model
- * catalogs, `cycle preflight` selection checks and the no-side-effect `dispatch <cycle>
- * --dry-run` rehearsal) by calling the bundled DSH engine in this process. Every other word or
- * sub-verb is refused here by the read-only policy, before the engine or any child process is
- * touched: help flags and `help:true` never authorize a refused word, and there is no session
- * opener, no sidecar discovery for forwarding, no HTTP forwarding, no queue and no placeholder
- * record.
+ * The entry is a planning surface. It answers help, `version`, `doctor`, `plan`, the read-only
+ * planning surface (graph queries, `hosts` discovery with targeted per-host model catalogs,
+ * `cycle preflight` selection checks and the no-side-effect `dispatch <cycle> --dry-run`
+ * rehearsal) and the planning-write surface (line creation `cycle create`, node creation and
+ * batch creation `dag add`, edge wiring `dag depend`, in-workspace selection writes
+ * `config set` — never the `--global` home layer — and the plugin-side `node docs` helper for
+ * node intention/spec documents) by calling the bundled DSH engine in this process. Every other
+ * word or sub-verb — claims, launch, real dispatch, close-out, settlement, relay — is refused
+ * here by the policy, before the engine or any child process is touched: help flags and
+ * `help:true` never authorize a refused word, and there is no session opener, no sidecar
+ * discovery for forwarding, no HTTP forwarding, no queue and no placeholder record.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -17,6 +20,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHostsProbe } from './hosts-probe.mjs'
+import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(MODULE_DIR, '..')
@@ -28,7 +32,7 @@ const HELP_WORDS = new Set(['help', '--help', '-h'])
 /** Top-level words that never write and never touch a host. */
 export const READ_ONLY_TOP = Object.freeze(['version', 'doctor', 'plan', 'hosts'])
 
-/** The only sub-verbs exposed per group/plugin command in phase 1. */
+/** The read-only sub-verbs exposed per group/plugin command (the never-writes tier). */
 export const READ_ONLY_SUBVERBS = Object.freeze({
   dag: Object.freeze(['list', 'info', 'context', 'search', 'open', 'validate', 'help']),
   cycle: Object.freeze(['list', 'current', 'show', 'preflight']),
@@ -39,6 +43,24 @@ export const READ_ONLY_SUBVERBS = Object.freeze({
 })
 
 /**
+ * The planning-write sub-verbs per group: ledger writes that shape the plan itself and stay
+ * inside the workspace `cwd` names — creating a line, creating nodes (single and `--from-file`
+ * batch, birth coloring with `--cycle`), wiring dependency edges, and writing selection knobs
+ * (host/model/effort and friends) at the project, cycle or node layer only. The `--global`
+ * layer of `config set` writes the user home and is refused separately; every other write
+ * sub-verb stays refused for the downstream dispatch/relay work.
+ */
+export const PLANNING_WRITE_SUBVERBS = Object.freeze({
+  dag: Object.freeze(['add', 'depend']),
+  cycle: Object.freeze(['create']),
+  config: Object.freeze(['set']),
+})
+
+/** The plugin-side planning helper word: `node docs` writes node intention/spec documents. */
+export const PLANNING_HELPER_WORD = 'node'
+export const PLANNING_HELPER_SUBVERBS = Object.freeze(['docs'])
+
+/**
  * The read-only sub-verbs for `word`, or undefined. This allowlist is a plain object with
  * `Object.prototype`, so every lookup must be an own-property check: names such as
  * `constructor`, `toString`, `hasOwnProperty` or `__proto__` are untrusted input and unknown
@@ -46,6 +68,11 @@ export const READ_ONLY_SUBVERBS = Object.freeze({
  */
 function readOnlySubverbsOf(word) {
   return typeof word === 'string' && Object.hasOwn(READ_ONLY_SUBVERBS, word) ? READ_ONLY_SUBVERBS[word] : undefined
+}
+
+/** The planning-write sub-verbs for `word`, or undefined — own-property checks only. */
+function planningWriteSubverbsOf(word) {
+  return typeof word === 'string' && Object.hasOwn(PLANNING_WRITE_SUBVERBS, word) ? PLANNING_WRITE_SUBVERBS[word] : undefined
 }
 
 /** Words whose effects are intentionally refused in phase 1 (for a precise refusal message). */
@@ -59,7 +86,7 @@ const INPUT_SCHEMA = {
   properties: {
     word: {
       type: 'string',
-      description: 'The SuperWorker word to answer or run ("help" answers the index). Only phase-1 read-only words and their listed sub-verbs are accepted; omitted with help:true answers the index.',
+      description: 'The SuperWorker word to answer or run ("help" answers the index). Only the planning words are accepted: read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers) and the plugin-side helper word "node" with its "docs" sub-verb; omitted with help:true answers the index.',
     },
     args: {
       type: 'array',
@@ -68,11 +95,16 @@ const INPUT_SCHEMA = {
     },
     help: {
       type: 'boolean',
-      description: 'true answers help for the read-only surface: the phase-1 notice plus upstream reference for the index (no word), a read-only word, or a read-only sub-verb. A help request for a refused word/sub-verb is refused too.',
+      description: 'true answers help for the planning surface: the notice plus upstream reference for the index (no word), an open word, or an open sub-verb (the plugin-side "node docs" answers its own page). A help request for a refused word/sub-verb is refused too.',
     },
     cwd: {
       type: 'string',
       description: 'Absolute path to the active workspace root. Required for workspace-scoped words; help and version can be answered without it.',
+    },
+    docs: {
+      type: 'object',
+      description: 'Only with word:"node", args:["docs"]: node id -> { "intention"?, "spec"? }, non-empty markdown bodies written to .superworker/nodes/<id>/{intention,spec}.md. Every named node must exist on the graph and not have started yet; one bad id or bad field refuses the whole call before anything is written.',
+      additionalProperties: { type: 'object' },
     },
   },
   additionalProperties: false,
@@ -104,8 +136,8 @@ export function validateToolArguments(raw) {
   const value = objectOf(raw)
   if (value === null) return { ok: false, error: 'superworker arguments must be a JSON object' }
   for (const key of Object.keys(value)) {
-    if (!['word', 'args', 'help', 'cwd'].includes(key)) {
-      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd)` }
+    if (!['word', 'args', 'help', 'cwd', 'docs'].includes(key)) {
+      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, docs)` }
     }
   }
   const out = {}
@@ -131,6 +163,27 @@ export function validateToolArguments(raw) {
   }
   if (out.args !== undefined && out.args.length > 0 && out.word === undefined) {
     return { ok: false, error: 'args were given without word' }
+  }
+  if (value.docs !== undefined) {
+    const payload = value.docs
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'docs must be a JSON object mapping node ids to { intention?, spec? }' }
+    }
+    const shaped = {}
+    for (const [id, body] of Object.entries(payload)) {
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        return { ok: false, error: `docs["${id}"] must be an object with optional "intention" and "spec" string fields` }
+      }
+      const entry = {}
+      for (const [field, text] of Object.entries(body)) {
+        if (typeof text !== 'string' || text.trim() === '') {
+          return { ok: false, error: `docs["${id}"].${field} must be a non-empty string` }
+        }
+        entry[field] = text
+      }
+      shaped[id] = entry
+    }
+    out.docs = shaped
   }
   return { ok: true, value: out }
 }
@@ -190,7 +243,7 @@ function refusedSubverb(word, subverbs, sub, kind) {
   return {
     allowed: false,
     scope: 'refused',
-    reason: `\`${word} ${sub}\` is not a read-only ${kind}; phase 1 exposes only ${word} ${subverbs.join('/')}`,
+    reason: `\`${word} ${sub}\` is not an open ${kind}; the planning entry exposes only ${word} ${subverbs.join('/')}`,
   }
 }
 
@@ -254,9 +307,10 @@ export function dispatchRehearsalReading(argv = []) {
 }
 
 /**
- * Phase-1 policy for one raw argv line. `allowed` is true only for the explicit read-only
- * surface, regardless of `--help`/`-h` or `help:true`: help never widens the allowlist. `scope`
- * is `help`, `cwd-free` or `workspace`, telling the handler which seams an allowed call needs.
+ * Planning-entry policy for one raw argv line. `allowed` is true only for the explicit
+ * read-only and planning-write surface, regardless of `--help`/`-h` or `help:true`: help never
+ * widens the allowlist. `scope` is `help`, `cwd-free`, `hosts`, `workspace` or `workspace-write`,
+ * telling the handler which seams an allowed call needs.
  */
 export function evaluatePolicy(argv = []) {
   const list = Array.isArray(argv) ? argv : []
@@ -267,7 +321,7 @@ export function evaluatePolicy(argv = []) {
   if (word === 'version') return { allowed: true, scope: 'cwd-free' }
   if (word === 'doctor') {
     if (list.slice(1).some((item) => item === '--fix' || (typeof item === 'string' && item.startsWith('--fix=')))) {
-      return { allowed: false, scope: 'refused', reason: `\`doctor --fix\` writes to the checkout and is disabled in the read-only phase-1 entry` }
+      return { allowed: false, scope: 'refused', reason: '`doctor --fix` writes to the checkout and is disabled in the planning entry' }
     }
     return { allowed: true, scope: 'workspace' }
   }
@@ -298,13 +352,14 @@ export function evaluatePolicy(argv = []) {
       return {
         allowed: false,
         scope: 'refused',
-        reason: '`dispatch` would open real sessions and is refused in the read-only phase-1 entry; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed',
+        reason: '`dispatch` would open real sessions and is refused by the planning entry; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed',
       }
     }
     return { allowed: true, scope: 'workspace', word, sub: 'dry-run' }
   }
   const subverbs = readOnlySubverbsOf(word)
-  if (subverbs !== undefined) {
+  const writeSubverbs = planningWriteSubverbsOf(word)
+  if (subverbs !== undefined || writeSubverbs !== undefined) {
     const rest = list.slice(1)
     const pluginWord = word === 'instruction' || word === 'spark'
     const sub = pluginWord ? rest[0] : firstCoreSubverb(rest)
@@ -312,20 +367,64 @@ export function evaluatePolicy(argv = []) {
       // A group word with no sub-verb can only answer its listing/help or a usage error.
       return { allowed: true, scope: 'help' }
     }
-    if (subverbs.includes(sub)) return { allowed: true, scope: 'workspace', word, sub }
-    return refusedSubverb(word, subverbs, String(sub), pluginWord ? 'plugin command' : 'query')
+    if (subverbs !== undefined && subverbs.includes(sub)) return { allowed: true, scope: 'workspace', word, sub }
+    if (writeSubverbs !== undefined && writeSubverbs.includes(sub)) {
+      if (word === 'config' && sub === 'set') {
+        // The global layer writes the user home (~/.superworker/config.json), outside every
+        // workspace this entry may touch; only the project/cycle/node layers are planning
+        // writes. Any spelling of the flag before the `--` terminator is the refusal, judged on
+        // the token names — a `--global` parked after the terminator is a positional the engine
+        // refuses as a usage error, never a layer choice.
+        let afterEnd = false
+        for (const item of rest) {
+          if (item === '--') { afterEnd = true; continue }
+          if (afterEnd) continue
+          const shape = dispatchFlagOf(item)
+          if (shape !== null && shape.flag === '--global') {
+            return {
+              allowed: false,
+              scope: 'refused',
+              reason: '`config set --global` writes the user home (~/.superworker/config.json) and is refused: this entry writes selection knobs only at the project, `--cycle <id>` or `--node <id>` layer of the workspace passed in cwd',
+            }
+          }
+        }
+      }
+      return { allowed: true, scope: 'workspace-write', word, sub }
+    }
+    if (subverbs !== undefined) {
+      return refusedSubverb(word, subverbs, String(sub), pluginWord ? 'plugin command' : 'query')
+    }
+    return {
+      allowed: false,
+      scope: 'refused',
+      reason: `\`${word} ${sub}\` is not an open planning write; this entry writes only ${word} ${writeSubverbs.join('/')} inside the workspace passed in cwd`,
+    }
+  }
+  if (word === PLANNING_HELPER_WORD) {
+    const rest = list.slice(1)
+    const sub = rest[0]
+    if (sub === undefined || isHelpToken(sub) || sub === 'help') {
+      // The helper word answers its own plugin-authored usage page.
+      return { allowed: true, scope: 'help' }
+    }
+    if (PLANNING_HELPER_SUBVERBS.includes(sub)) return { allowed: true, scope: 'workspace-write', word, sub }
+    return {
+      allowed: false,
+      scope: 'refused',
+      reason: `\`node ${String(sub)}\` is not an open planning write; the plugin helper word \`node\` exposes only ${PLANNING_HELPER_SUBVERBS.join('/')}`,
+    }
   }
   if (SIDE_EFFECT_WORDS.has(word)) {
     return {
       allowed: false,
       scope: 'refused',
-      reason: `\`${word}\` is unavailable in the read-only phase-1 entry: it can write records, open or relay sessions, or probe other hosts`,
+      reason: `\`${word}\` is unavailable in the planning entry: it claims, launches, closes or relays work, and this entry leaves that to the downstream execution work`,
     }
   }
   return {
     allowed: false,
     scope: 'refused',
-    reason: `unknown or unavailable word \`${word}\`; the phase-1 entry is read-only`,
+    reason: `unknown or unavailable word \`${word}\`; the planning entry only answers its open words`,
   }
 }
 
@@ -344,20 +443,21 @@ function helpArgvOf(args = {}) {
   const rest = Array.isArray(args.args) ? args.args.filter((item) => typeof item === 'string') : []
   if (word === undefined || HELP_WORDS.has(word)) return ['help']
   const subverbs = readOnlySubverbsOf(word)
-  if (subverbs === undefined) return [word, '--help']
+  const writeSubverbs = planningWriteSubverbsOf(word)
+  if (subverbs === undefined && writeSubverbs === undefined) return [word, '--help']
   const pluginWord = word === 'instruction' || word === 'spark'
   const sub = pluginWord ? rest[0] : firstCoreSubverb(rest)
   if (sub === 'help') return [word, 'help']
-  if (sub !== undefined && subverbs.includes(sub)) return [word, sub, '--help']
+  if (sub !== undefined && ((subverbs !== undefined && subverbs.includes(sub)) || (writeSubverbs !== undefined && writeSubverbs.includes(sub)))) return [word, sub, '--help']
   return [word, '--help']
 }
 
-/** The phase-1 allowed/refused notice placed ahead of upstream help reference text. */
-export function phaseOneHelpNotice(language = 'zh') {
+/** The planning-surface allowed/refused notice placed ahead of upstream help reference text. */
+export function planningHelpNotice(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return '> **Codex phase-1 read-only help (takes precedence over the upstream reference below)**: this plugin production entry currently exposes only these read-only capabilities — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), and `dispatch <cycle> --dry-run` (a no-side-effect dispatch rehearsal: nothing claimed, nothing written, no session opened). Every other word and sub-verb (including `init`, `register`, `migrate`, `hold`, `settle`, `advance`, `dispatch` without `--dry-run`, `clean-temp`, `handoff`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config set`, `config unset`, `dag add`, `dag update`, `dag rm`, `dag split`, `cycle create`, `cycle start`, `cycle add`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop` and any unlisted writing/dispatching sub-verb) is refused in this phase: no ledger write, no claim or placeholder, no session opened, nothing queued or forwarded. A help request for a refused word or sub-verb is refused too. Host and model listings are planning readings only: listing a model does not mean execution capability exists, and this entry never dispatches anything. The text below is the bundled upstream engine\'s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
+    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (\`help:true\` / \`word:"help"\`), \`version\`, \`doctor\` (without \`--fix\`), \`plan\` (graph reading: upstream / ready items / next step / blocking reasons), \`dag list|info|context|search|open|validate|help\`, \`cycle list|current|show|preflight\`, \`config list|get|describe\`, \`session show|list\`, \`instruction list\`, \`spark list\`, \`hosts\` (discover reachable hosts first) and \`hosts --models <host>\` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal \`dispatch <cycle> --dry-run\` — and it writes the plan itself: \`cycle create\` (create a line), \`dag add\` (one node or a \`--from-file\` batch, birth coloring with \`--cycle\`), \`dag depend\` (wire dependency edges), \`config set\` (selection knobs at the project, \`--cycle <id>\` or \`--node <id>\` layer; \`--global\` writes the user home and is refused), and \`node docs\` (the plugin helper word: its \`docs\` field writes \`.superworker/nodes/<id>/intention.md\` / \`spec.md\` for not-yet-started nodes). Planning writes act only on the workspace passed in \`cwd\`; a \`--from-file\` batch must be an absolute path inside that workspace. Every other word and sub-verb is refused — including \`init\`, \`register\`, \`migrate\`, \`hold\`, \`settle\`, \`advance\`, \`dispatch\` without \`--dry-run\`, \`clean-temp\`, \`handoff\`, \`merge-ledger\`, \`roster\`, \`issue\`, \`doctor --fix\`, \`config unset\`, \`config set --global\`, \`dag update\`, \`dag rm\`, \`dag split\`, \`dag status\`, \`dag approve\`, \`dag revive\`, \`dag undepend\`, \`cycle start\`, \`cycle add\`, \`cycle pause\`, \`cycle resume\`, \`cycle rename\`, \`cycle close\`, \`cycle retry\`, \`cycle rm\`, \`instruction add\`, \`instruction resolve\`, \`instruction rm\`, \`instruction revive\`, \`spark add\`, \`spark promote\`, \`spark done\`, \`spark drop\` and every unlisted writing/dispatching sub-verb: claim, launch, real dispatch, close-out, settlement and relay are downstream work this entry does not do — no claim or placeholder, no session opened, nothing queued or forwarded. A help request for a refused word or sub-verb is refused too. Host and model listings are planning readings only: listing a model does not mean execution capability exists, and this entry never dispatches anything. The text below is the bundled upstream engine\'s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
   }
-  return '> **Codex 第一阶段只读帮助（优先于下方上游参考）**：本插件生产入口目前只开放以下只读能力——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），以及 `dispatch <cycle> --dry-run`（无副作用的派发预演：不认领、不落盘、不开会话）。其余词与子词（包括 `init`、`register`、`migrate`、`hold`、`settle`、`advance`、不带 `--dry-run` 的 `dispatch`、`clean-temp`、`handoff`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config set`、`config unset`、`dag add`、`dag update`、`dag rm`、`dag split`、`cycle create`、`cycle start`、`cycle add`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词）在本阶段一律被拒绝：不写台账、不认领或占位、不开会话、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，本入口不会派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
+  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（\`help:true\` / \`word:"help"\`）、\`version\`、\`doctor\`（不含 \`--fix\`）、\`plan\`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、\`dag list|info|context|search|open|validate|help\`、\`cycle list|current|show|preflight\`、\`config list|get|describe\`、\`session show|list\`、\`instruction list\`、\`spark list\`、\`hosts\`（先发现可达宿主）与 \`hosts --models <host>\`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 \`dispatch <cycle> --dry-run\`；规划写入——建线 \`cycle create\`、建点与批量建点 \`dag add\`（含 \`--from-file\` 批量与 \`--cycle\` 出生染线）、连边 \`dag depend\`、选型写入 \`config set\`（仅项目 / \`--cycle <id>\` / \`--node <id>\` 层；\`--global\` 写用户主目录，一律拒绝）、节点意图与规格 \`node docs\`（插件辅助词：用 \`docs\` 字段为未开跑节点写 \`.superworker/nodes/<id>/intention.md\` 与 \`spec.md\`）。规划写入只作用于 \`cwd\` 指定的工作区；\`--from-file\` 批量文件必须是该工作区内的绝对路径。其余词与子词一律被拒绝——包括 \`init\`、\`register\`、\`migrate\`、\`hold\`、\`settle\`、\`advance\`、不带 \`--dry-run\` 的 \`dispatch\`、\`clean-temp\`、\`handoff\`、\`merge-ledger\`、\`roster\`、\`issue\`、\`doctor --fix\`、\`config unset\`、\`config set --global\`、\`dag update\`、\`dag rm\`、\`dag split\`、\`dag status\`、\`dag approve\`、\`dag revive\`、\`dag undepend\`、\`cycle start\`、\`cycle add\`、\`cycle pause\`、\`cycle resume\`、\`cycle rename\`、\`cycle close\`、\`cycle retry\`、\`cycle rm\`、\`instruction add\`、\`instruction resolve\`、\`instruction rm\`、\`instruction revive\`、\`spark add\`、\`spark promote\`、\`spark done\`、\`spark drop\` 及未列出的写入/派发子词：认领、起跑、真实派发、收尾结算与接力是下游工作，本入口不做——不认领或占位、不开会话、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，本入口不会派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
 }
 
 /**
@@ -443,6 +543,31 @@ function projectOverridesOf(argv) {
   return values
 }
 
+/** Collect `--from-file <path>` / `--from-file=<path>` batch input paths from one argv line. */
+function fromFileValuesOf(argv) {
+  const values = []
+  for (let i = 0; i < argv.length; i += 1) {
+    const item = argv[i]
+    if (item === '--from-file') {
+      values.push(argv[i + 1])
+      i += 1
+    } else if (typeof item === 'string' && item.startsWith('--from-file=')) {
+      values.push(item.slice('--from-file='.length))
+    }
+  }
+  return values
+}
+
+/** Whether `child` names a path inside `parent` (case-insensitive where the platform does). */
+function pathInside(parent, child) {
+  const a = resolve(child)
+  const b = resolve(parent)
+  const norm = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
+  const base = norm(b)
+  const target = norm(a)
+  return target === base || target.startsWith(`${base}\\`) || target.startsWith(`${base}/`)
+}
+
 /**
  * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot` and `language`;
  * the production stdio entry uses the packaged vendor root and the engine's normal home default.
@@ -473,7 +598,14 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     const policy = evaluatePolicy(argv)
     if (!policy.allowed) {
       return { result: toolError(
-        `Refused by the Codex SuperWorker read-only phase-1 entry: ${policy.reason}. Nothing was changed, no session was opened, nothing was queued or forwarded to another host. Use help:true to see the phase-1 allowed read-only words and the upstream reference.`,
+        `Refused by the Codex SuperWorker planning entry: ${policy.reason}. Nothing was changed, no session was opened, nothing was queued or forwarded to another host. Use help:true to see the open planning words and the upstream reference.`,
+      ) }
+    }
+    // A write payload is only ever accepted on its own line: `docs` riding on any other word or
+    // on a help request is a smuggled write, refused before anything is read or written.
+    if (args.docs !== undefined && (policy.scope !== 'workspace-write' || policy.word !== PLANNING_HELPER_WORD || isHelpRequest(args))) {
+      return { result: toolError(
+        'Invalid arguments for superworker: the `docs` argument is the write payload of `node docs` only; on this line it is a smuggled write and was refused. Nothing was read or written.',
       ) }
     }
 
@@ -487,6 +619,11 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         const dir = validateAbsoluteDirectory(args.cwd, 'cwd')
         if (!dir.ok) return { result: toolError(`Invalid arguments for superworker: ${dir.error}. Nothing was run.`) }
         root = dir.path
+      }
+      // The plugin-side helper word has no upstream help page: any `node ...` help request
+      // answers its own plugin-authored usage page (still behind the entry-wide notice).
+      if (argv[0] === PLANNING_HELPER_WORD) {
+        return { result: helpResult({ code: 0, stdout: nodeHelpText(chosenLanguage), stderr: '' }, chosenLanguage) }
       }
       const outcome = await engine.answer(helpArgvOf(args), {
         root,
@@ -561,7 +698,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       return { result: engineResult(outcome) }
     }
 
-    // Workspace-scoped read-only queries: cwd is mandatory and must be a real SuperWorker root.
+    // Workspace-scoped calls — planning reads (`workspace`) and planning writes
+    // (`workspace-write`) share the same seams: cwd is mandatory and must be a real SuperWorker
+    // root, and no argument line may redirect the call to another project or user directory.
     if (args.cwd === undefined) {
       return { result: toolError('Invalid arguments for superworker: cwd is required for workspace-scoped words. Pass the absolute path of the project root that owns .superworker; no fallback to the user home or another repository was attempted.') }
     }
@@ -585,6 +724,26 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         return { result: toolError(`Invalid arguments for superworker: --project may only repeat the workspace root already passed in cwd (${dir.path}); redirecting to another repository or directory is not accepted. Nothing was run.`) }
       }
     }
+
+    // Planning writes: the `node docs` helper runs here (the engine has no word for node
+    // documents); engine-word writes first prove their batch input lives inside the selected
+    // workspace, so a batch can never be fed from another repository or the user home.
+    if (policy.scope === 'workspace-write') {
+      if (policy.word === PLANNING_HELPER_WORD) {
+        const answer = runNodeDocs({ projectRoot, docs: args.docs })
+        if (!answer.ok) {
+          const partial = answer.error.startsWith('writing ')
+          return { result: toolError(`node docs was refused: ${answer.error}${partial ? '' : ' Nothing was written.'}`) }
+        }
+        return { result: { content: [{ type: 'text', text: answer.text }] } }
+      }
+      for (const raw of fromFileValuesOf(argv)) {
+        if (typeof raw !== 'string' || raw.trim() === '' || !isAbsolute(raw) || !(pathInside(dir.path, raw) || pathInside(projectRoot, raw))) {
+          return { result: toolError(`Invalid arguments for superworker: --from-file must be an absolute path inside the selected workspace (${dir.path}${projectRoot !== dir.path ? ` or its main tree ${projectRoot}` : ''}); reading a batch from another repository or the user home is not accepted. Nothing was run.`) }
+        }
+      }
+    }
+
     const io = {
       root: dir.path,
       pluginsDir,
@@ -628,10 +787,10 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       return jsonRpcResult(id, {
         tools: [{
           name: TOOL_NAME,
-          title: 'SuperWorker (read-only)',
-          description: `${what}. One read-only planning tool for the active workspace passed in cwd. Phase 1 exposes only help, workspace checks (version/doctor without --fix), the read-only query allowlist, host discovery with targeted per-host model catalogs (hosts, hosts --models <host>), selection preflight (cycle preflight) and the no-side-effect dispatch rehearsal (dispatch <cycle> --dry-run). help:true answers the phase-1 allowed/refused notice plus the upstream reference for the read-only index, a read-only word, or a read-only sub-verb; a help request for a refused word or sub-verb is refused as well. Real dispatch, claim, write and relay words are refused whatever flags or help fields accompany them; host and model listings are planning readings only and never mean anything was dispatched.`,
+          title: 'SuperWorker (planning)',
+          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, and a docs payload is refused on any line that is not node docs. Claim, launch, real dispatch, close-out, settlement and relay words (hold, dispatch without --dry-run, settle, advance, handoff, dag rm/update/split/status/approve/revive/undepend, cycle start/add/close/..., config unset, instruction/spark writes) are refused whatever flags or help fields accompany them; host and model listings are planning readings only and never mean anything was dispatched.`,
           inputSchema: INPUT_SCHEMA,
-          annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+          annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         }],
       })
     }
@@ -665,7 +824,7 @@ function helpResult(outcome, language) {
   if (outcome.code !== 0) return engineResult(outcome)
   const body = `${outcome.stdout ?? ''}${outcome.stderr ?? ''}`
   return {
-    content: [{ type: 'text', text: `${phaseOneHelpNotice(language)}\n\n${body}` }],
+    content: [{ type: 'text', text: `${planningHelpNotice(language)}\n\n${body}` }],
   }
 }
 

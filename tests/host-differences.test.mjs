@@ -30,8 +30,8 @@ test('every delivered skill matches the upstream same-language skill set and all
     assert.ok(existsSync(join(upstream, origin)), `${method} origin exists upstream`)
     const text = readFileSync(join(REPO_ROOT, entry.path), 'utf8')
     assert.ok(text.startsWith('---\nname: '), `${method} keeps frontmatter at the file start`)
-    assert.match(text, /Codex 第一阶段边界（本插件生产入口，优先于下文）/, `${method} carries the phase-1 banner`)
-    assert.ok(entry.adaptations.includes('banner:phase1-readonly'))
+    assert.match(text, /Codex 规划入口边界（本插件生产入口，优先于下文）/, `${method} carries the planning-entry banner`)
+    assert.ok(entry.adaptations.includes('banner:planning-entry'))
   }
   assert.deepEqual(skillEntries.map((entry) => entry.path.slice('skills/'.length, -'/SKILL.md'.length)).sort(), [
     'sw-conduct', 'sw-instruct', 'sw-issue-discuss', 'sw-issue-repair', 'sw-issue-scan',
@@ -67,8 +67,10 @@ test('every delivered skill matches the upstream same-language skill set and all
 test('Codex host differences are scripted and keep the start/relay restrictions in both route and conduct', () => {
   const route = readFileSync(join(REPO_ROOT, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/SKILL.md'), 'utf8')
-  assert.match(route, /Codex 第一阶段一律不起跑/)
+  assert.match(route, /Codex 本入口只做规划，不起跑/)
   assert.match(route, /不得改用命令行、DSH、Antigravity 或后台服务代跑/)
+  assert.match(route, /cycle start`、`cycle add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被规划入口拒绝/)
+  assert.match(route, /建线（`cycle create`）、建点与出生染线（`dag add --cycle`）/)
   assert.doesNotMatch(route, /严格按「落线 → 提交 → `plan` \/ `preflight` 校验 → 起跑 \/ 交钥匙」执行/)
   assert.match(conduct, /插件不会也无法开启下一棒；不得调用 `dispatch` \/ `advance`/)
   assert.match(conduct, /Codex 第一阶段收尾覆盖规则/)
@@ -116,35 +118,53 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
 
   // The remaining actionable lines of the two skills and their directly referenced action docs
   // carry in-place phase-1 qualifiers instead of relying on the first-screen banner alone.
+  // Planning-write lines (dag add/dag depend/cycle create/config set/node docs in sw-route) are
+  // the open surface: they must NOT carry the refused marker, and their section is governed by
+  // the planning-entry note; refused lines keep the upstream marker.
   const phase1Marker = '（上游语义；Codex 第一阶段不执行/不开放）'
-  const hasMarkedLine = (file, needle, label) => {
+  const hasRefusedLine = (file, needle, label) => {
     const line = readFileSync(join(REPO_ROOT, file), 'utf8').split('\n').find((text) => text.includes(needle))
     assert.ok(line !== undefined, `${label}: line containing ${needle} exists`)
     assert.ok(line.includes(phase1Marker) || line.includes('Codex 第一阶段只读限定'), `${label}: ${needle} is qualified in place`)
+  }
+  const hasPlanningLine = (file, needle, label) => {
+    const lines = readFileSync(join(REPO_ROOT, file), 'utf8').split('\n')
+    const line = lines.find((text) => text.includes(needle))
+    assert.ok(line !== undefined, `${label}: line containing ${needle} exists`)
+    assert.doesNotMatch(line, /上游语义；Codex 第一阶段不执行/, `${label}: ${needle} is an open planning action, not refused upstream semantics`)
     return line
   }
-  hasMarkedLine('skills/sw-route/SKILL.md', '先执行 `init`', 'sw-route cold start')
-  hasMarkedLine('skills/sw-route/SKILL.md', '执行 `dag add --from-file` 并写入节点文件', 'sw-route landing')
-  hasMarkedLine('skills/sw-route/SKILL.md', '检查并发上限后派 subagent 执行', 'sw-route dispatch')
-  hasMarkedLine('skills/sw-route/SKILL.md', '**提交**：仅提交', 'sw-route commit')
-  hasMarkedLine('skills/sw-route/SKILL.md', '派 subagent，不进图', 'sw-route choose path')
-  hasMarkedLine('skills/sw-route/docs/node-spec.md', '`dag add <标题> --cycle <cycle>`', 'node-spec coloring')
-  hasMarkedLine('skills/sw-route/docs/node-spec.md', '`dag add --from-file <子图.json> --cycle <线名>`', 'node-spec batch landing')
-  hasMarkedLine('skills/sw-route/docs/align.md', '`spark add', 'align spark parking')
-  hasMarkedLine('skills/shared/subagents.md', '派发任务前', 'shared subagent concurrency')
-  hasMarkedLine('skills/shared/talking.md', '派子 agent 查证', 'shared talking')
-  hasMarkedLine('skills/sw-conduct/SKILL.md', '先执行一次 `init`', 'sw-conduct init')
-  hasMarkedLine('skills/sw-conduct/SKILL.md', '派 Execute subagent（可读写', 'sw-conduct Execute dispatch')
-  hasMarkedLine('skills/sw-conduct/SKILL.md', '可并行派多个 subagent', 'sw-conduct parallel dispatch')
-  hasMarkedLine('skills/sw-conduct/SKILL.md', '`git rebase --abort`', 'sw-conduct sync')
-  hasMarkedLine('skills/sw-conduct/docs/review-fix.md', '派**一个只读 subagent**', 'review-fix Review dispatch')
-  hasMarkedLine('skills/sw-conduct/docs/review-fix.md', '派**新的** Fix subagent', 'review-fix Fix dispatch')
-  hasMarkedLine('skills/sw-conduct/docs/git-and-worktree.md', '`git pull --rebase`', 'git-and-worktree pull')
-  hasMarkedLine('skills/sw-conduct/docs/conduct-state.md', '`git commit` → `git push` → `advance`', 'conduct-state close order')
-  hasMarkedLine('skills/sw-conduct/docs/conduct-node-tags.md', '`cycle add <line> <node…>`', 'conduct-node-tags coloring')
-  hasMarkedLine('skills/sw-conduct/subagent-prompts/execute.md', '不执行 `git commit` 或 `git push`', 'execute prompt')
-  hasMarkedLine('skills/sw-conduct/subagent-prompts/fix.md', '不执行 `git commit` 或 `git push`', 'fix prompt')
-  hasMarkedLine('skills/sw-conduct/subagent-prompts/review.md', '不执行 `git commit`', 'review prompt')
+  hasRefusedLine('skills/sw-route/SKILL.md', '先执行 `init`', 'sw-route cold start')
+  hasPlanningLine('skills/sw-route/SKILL.md', '执行 `dag add --from-file` 并写入节点文件', 'sw-route landing')
+  hasPlanningLine('skills/sw-route/SKILL.md', '新增节点', 'sw-route landing heading')
+  assert.ok(
+    readFileSync(join(REPO_ROOT, 'skills/sw-route/SKILL.md'), 'utf8').includes('Codex 规划入口落地限定'),
+    'the landing section carries the planning-entry override note',
+  )
+  hasRefusedLine('skills/sw-route/SKILL.md', '检查并发上限后派 subagent 执行', 'sw-route dispatch')
+  hasRefusedLine('skills/sw-route/SKILL.md', '**提交**：仅提交', 'sw-route commit')
+  hasRefusedLine('skills/sw-route/SKILL.md', '派 subagent，不进图', 'sw-route choose path')
+  // The upstream coloring line names `cycle add` alongside `dag add`, so it stays a refused
+  // upstream-semantics line; the batch-landing line is pure `dag add --from-file --cycle` and is
+  // now an open planning action.
+  hasRefusedLine('skills/sw-route/docs/node-spec.md', '`dag add <标题> --cycle <cycle>`', 'node-spec coloring (names cycle add too)')
+  hasPlanningLine('skills/sw-route/docs/node-spec.md', '`dag add --from-file <子图.json> --cycle <线名>`', 'node-spec batch landing')
+  assert.match(readFileSync(join(REPO_ROOT, 'skills/sw-route/docs/node-spec.md'), 'utf8'), /Codex 规划入口落地限定.*node docs/, 'node-spec landing note names the node docs helper')
+  hasRefusedLine('skills/sw-route/docs/align.md', '`spark add', 'align spark parking')
+  hasRefusedLine('skills/shared/subagents.md', '派发任务前', 'shared subagent concurrency')
+  hasRefusedLine('skills/shared/talking.md', '派子 agent 查证', 'shared talking')
+  hasRefusedLine('skills/sw-conduct/SKILL.md', '先执行一次 `init`', 'sw-conduct init')
+  hasRefusedLine('skills/sw-conduct/SKILL.md', '派 Execute subagent（可读写', 'sw-conduct Execute dispatch')
+  hasRefusedLine('skills/sw-conduct/SKILL.md', '可并行派多个 subagent', 'sw-conduct parallel dispatch')
+  hasRefusedLine('skills/sw-conduct/SKILL.md', '`git rebase --abort`', 'sw-conduct sync')
+  hasRefusedLine('skills/sw-conduct/docs/review-fix.md', '派**一个只读 subagent**', 'review-fix Review dispatch')
+  hasRefusedLine('skills/sw-conduct/docs/review-fix.md', '派**新的** Fix subagent', 'review-fix Fix dispatch')
+  hasRefusedLine('skills/sw-conduct/docs/git-and-worktree.md', '`git pull --rebase`', 'git-and-worktree pull')
+  hasRefusedLine('skills/sw-conduct/docs/conduct-state.md', '`git commit` → `git push` → `advance`', 'conduct-state close order')
+  hasRefusedLine('skills/sw-conduct/docs/conduct-node-tags.md', '`cycle add <line> <node…>`', 'conduct-node-tags coloring')
+  hasRefusedLine('skills/sw-conduct/subagent-prompts/execute.md', '不执行 `git commit` 或 `git push`', 'execute prompt')
+  hasRefusedLine('skills/sw-conduct/subagent-prompts/fix.md', '不执行 `git commit` 或 `git push`', 'fix prompt')
+  hasRefusedLine('skills/sw-conduct/subagent-prompts/review.md', '不执行 `git commit`', 'review prompt')
 
   const conductText = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/SKILL.md'), 'utf8')
   for (const row of [
@@ -199,10 +219,17 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
   // This anti-pattern list only describes a review role's behaviour; its localized note is enough
   // because it has no remaining imperative action line to mark.
   const relsWithOnlyNote = new Set(['skills/sw-conduct/subagent-anti-patterns/review.md'])
+  const routeNoteDocs = new Set([
+    'skills/sw-route/docs/align.md',
+    'skills/sw-route/docs/node-spec.md',
+    'skills/sw-route/anti-patterns.md',
+  ])
   for (const rel of qualifiedDocs) {
     const text = readFileSync(join(REPO_ROOT, rel), 'utf8')
     if (/\/SKILL\.md$/.test(rel)) {
-      assert.match(text, /第一阶段边界（本插件生产入口，优先于下文）/)
+      assert.match(text, /规划入口边界（本插件生产入口，优先于下文）/)
+    } else if (routeNoteDocs.has(rel)) {
+      assert.match(text, /Codex 规划入口限定（就地适用）/, `${rel} carries its planning-entry note`)
     } else {
       assert.match(text, /Codex 第一阶段只读限定（就地适用）/, `${rel} carries its localized phase-1 note`)
     }
@@ -226,7 +253,7 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
   const patchIds = new Set()
   for (const entry of manifest.files) {
     for (const id of entry.adaptations ?? []) {
-      if (id !== 'banner:phase1-readonly' && !id.startsWith('overlay:')) patchIds.add(id)
+      if (id !== 'banner:planning-entry' && !id.startsWith('overlay:')) patchIds.add(id)
     }
   }
   assert.deepEqual([...patchIds].sort(), [
@@ -272,6 +299,12 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
   assert.match(differences, /sw-route/)
   assert.match(differences, /sw-conduct/)
   assert.match(differences, /只读/)
+  assert.match(differences, /规划入口/)
+  // The banner id changed with the planning surface; the manifest must record it on every
+  // delivered (adapted) SKILL.md, not on the vendored upstream copies.
+  for (const entry of manifest.files.filter((item) => /^skills\/[^/]+\/SKILL\.md$/.test(item.path))) {
+    assert.ok((entry.adaptations ?? []).includes('banner:planning-entry'), `${entry.path} records banner:planning-entry`)
+  }
 })
 
 test('complete activation guides ship verbatim with the vendored plugins and their declared paths exist', () => {
@@ -317,13 +350,15 @@ test('every action-rule line in the 17 qualified docs is qualified and every ful
   // production rule is weakened without updating this invariant, the regenerated docs lose their
   // markers and this scan goes red.
   const actionPatterns = [
-    // `hosts` and `cycle preflight` are exposed read-only planning queries in this phase, so lines
+    // `hosts`, `cycle preflight` and `cycle create` are exposed planning queries/writes, and
+    // `dag add`/`dag depend`/`config set` (workspace layers) are open planning writes, so lines
     // naming them are no longer marked as unexecutable upstream semantics (kept in lockstep with
     // scripts/host-adaptation.mjs).
     /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster)\b/i,
-    /config\s+(?:set|unset)\b/,
-    /\bdag\s+(?:add|update|rm|split|status|approve|revive|depend|undepend)\b/,
-    /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm)\b/,
+    /config\s+unset\b/,
+    /config\s+set[^\n]*--global/,
+    /\bdag\s+(?:update|rm|split|status|approve|revive|undepend)\b/,
+    /\bcycle\s+(?:start|add|pause|resume|rename|close|retry|rm)\b/,
     /\b(?:spark|instruction|issue)\s+(?:add|update|promote|done|drop|resolve|reject|acknowledge|remove|mark|revive|rm)\b/,
     /\bdoctor\b[^\n]*--fix/,
     /\bgit(?: -C \S+)?\s+(?:add|commit|push|pull|rebase|merge|rm|worktree|branch|reset|checkout|clean|fetch|clone)\b/i,
@@ -402,16 +437,24 @@ test('every action-rule line in the 17 qualified docs is qualified and every ful
     assert.ok(block.first.includes(phase1Marker), `${block.rel}:${block.line} shell block must open with the in-block phase-1 reference comment`)
   }
 
-  // The localized note of every non-SKILL qualified doc must ban the whole document's upstream
-  // write/dispatch/execution-loop/commit/push instructions regardless of whether a line carries
-  // a marker, and must not contain the old "only lines marked ..." narrowing.
+  // The localized note of every non-SKILL qualified doc must ban the whole document's remaining
+  // upstream write/dispatch/execution-loop/commit/push instructions regardless of whether a line
+  // carries a marker, and must not contain the old "only lines marked ..." narrowing. The three
+  // sw-route docs carry the planning-entry note (the open surface is named there); the other
+  // twelve keep the read-only note.
   const nonSkillDocs = qualifiedDocs.filter((rel) => !/\/SKILL\.md$/.test(rel))
   assert.equal(nonSkillDocs.length, 15)
+  const routeNoteDocs = new Set(['skills/sw-route/docs/align.md', 'skills/sw-route/docs/node-spec.md', 'skills/sw-route/anti-patterns.md'])
   for (const rel of nonSkillDocs) {
     const noteLine = readFileSync(join(REPO_ROOT, rel), 'utf8').split('\n')
-      .find((line) => line.startsWith('> **Codex 第一阶段只读限定（就地适用）**'))
+      .find((line) => line.startsWith('> **Codex ') && line.includes('（就地适用）**'))
     assert.ok(noteLine !== undefined, `${rel} carries its localized note`)
-    assert.match(noteLine, /全文所有上游写入/, `${rel} note bans all upstream writes in the full text`)
+    if (routeNoteDocs.has(rel)) {
+      assert.match(noteLine, /Codex 规划入口限定（就地适用）/, `${rel} carries the planning-entry note`)
+      assert.match(noteLine, /node docs/, `${rel} planning note names the node docs helper`)
+    } else {
+      assert.match(noteLine, /Codex 第一阶段只读限定（就地适用）/, `${rel} carries its read-only note`)
+    }
     assert.match(noteLine, /无论是否带行尾标记/, `${rel} note does not make the ban depend on a trailing marker`)
     assert.doesNotMatch(noteLine, /凡标有/, `${rel} note must not limit the ban to marked lines`)
   }

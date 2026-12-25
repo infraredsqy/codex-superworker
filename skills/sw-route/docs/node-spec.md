@@ -1,6 +1,6 @@
 # 节点规格编写指南（`intention.md` / `spec.md` / `method:`）
 
-> **Codex 第一阶段只读限定（就地适用）**：本文是上游动作/流程参考。全文所有上游写入（配置、台账、review/fix/run/report 等任何落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送指令，无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询与如实向用户汇报仍可用。
+> **Codex 规划入口限定（就地适用）**：本文是上游动作/流程参考。全文中只有规划面经唯一 `superworker` 工具开放——只读查询与预演，以及规划写入 `cycle create`（建线）、`dag add`（单点与 `--from-file` 批量，`--cycle` 出生染线）、`dag depend`（连边）、`config set`（本工作区项目/线/节点层）、`node docs`（节点 `intention.md`/`spec.md`）。其余全部上游指令——`init`/`register`/`migrate`、`config unset` 与 `config set --global`、`dag update/rm/split/status/approve/revive/undepend`、`cycle start/add/pause/resume/rename/close/retry/rm`、`roster` 与 instruction/spark 写入、任何 `run.md`/报告落盘、起跑、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送——无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询、规划写入与如实向用户汇报仍可用。
 
 
 > 何时读本文件：准备落笔创建节点的 `intention.md` 与 `spec.md`，或需要创建 `method:` 清债节点时。
@@ -46,7 +46,7 @@
 
 ## 清债节点（`method:`）
 
-> **Codex 第一阶段清债节点限定**：`doctor` 查询可用；以下在 `spec.md` 中写 `method:`、建节点、染线（`dag add` / `cycle add`）都是上游语义，本阶段不执行/不开放。
+> **Codex 第一阶段清债节点限定**：`doctor` 查询可用；清债节点的建点与 `method:` 规格写入（`node docs`）可经唯一 `superworker` 工具执行；`cycle add` 把它染入已有线是上游语义，本阶段不执行/不开放。
 
 当节点用于清理某类记录中的一批债时，**不要自己手写清债步骤**：
 
@@ -58,13 +58,13 @@
 
 ## 节点落地规范（标题、建点与连边）
 
-> **Codex 第一阶段落地限定**：以下建点、写 `intention.md`/`spec.md`、`dag add --from-file`、`dag depend`、染线等全是上游写入语义，本阶段只读、不执行/不开放；其中标题与规格写法仅作只读参考。
+> **Codex 规划入口落地限定**：建点（`dag add` 单点与 `--from-file` 批量，`--cycle` 出生染线）、连边（`dag depend`）、写 `intention.md`/`spec.md`（`node docs`：`dag add` 返回各节点 ID 后，用工具的 `docs` 载荷按 id 写入各自文档）都可经唯一 `superworker` 工具执行；起跑、把节点染入已有线（`cycle add`）与提交推送是上游语义，本阶段不执行/不开放。标题与规格写法按本节规范执行。（上游语义；Codex 第一阶段不执行/不开放）
 
 - **标题自描述**：脱离文档也能看懂，禁用「方向 X」「第 X 部分」等内部编号。
 - **范围唯一**：`spec.md` 点名的落点在项目中必须只有唯一指代；存在歧义时先查清再落笔。
-- **携带属性与归线**：写入已确认的 `mode` 与 `weight`；整批归同一条线时用 `dag add --from-file <子图.json> --cycle <线名>`，落图与染色在同一把锁里原子完成（线名不在册则整批拒绝、不落字节）。（上游语义；Codex 第一阶段不执行/不开放）
-- **连齐上下游**：同批节点间依赖写入批文件的 `depends_on`（用 `ref` 引用）；给已有节点补边用 `dag depend <node> --on a,b,c`，同时检查已有节点是否应依赖新节点，避免意外孤点。（上游语义；Codex 第一阶段不执行/不开放）
-- **批量落盘**：`dag add --from-file` 返回各节点 ID 与路径后，直接写入各自的 `intention.md` 和 `spec.md`（新文件无需先读；互不依赖的写入可放同一条消息）。出生会话（`sessions.discussion` / `session show <node>`）由工具自动记录，无需手写。（上游语义；Codex 第一阶段不执行/不开放）
+- **携带属性与归线**：写入已确认的 `mode` 与 `weight`；整批归同一条线时用 `dag add --from-file <子图.json> --cycle <线名>`，落图与染色在同一把锁里原子完成（线名不在册则整批拒绝、不落字节）。
+- **连齐上下游**：同批节点间依赖写入批文件的 `depends_on`（用 `ref` 引用）；给已有节点补边用 `dag depend <node> --on a,b,c`，同时检查已有节点是否应依赖新节点，避免意外孤点。
+- **批量落盘**：`dag add --from-file` 返回各节点 ID 与路径后，直接写入各自的 `intention.md` 和 `spec.md`（新文件无需先读；互不依赖的写入可放同一条消息）。出生会话（`sessions.discussion` / `session show <node>`）由工具自动记录，无需手写。
 
 ## 落笔前自检
 

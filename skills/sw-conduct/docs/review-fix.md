@@ -7,7 +7,7 @@
 
 ## 收敛控制与优先级链
 
-- **读取与覆盖优先级（由低到高）**：从 `config describe --node <id>` 读取 `node_review_rounds` 与 `on_review_limit` 的生效值和来源层；覆盖优先级为 `项目 / cycle 继承默认 < method 技能自声明 < 节点显式覆写`（`config set node_review_rounds <值> --node <id>`）。（上游语义；Codex 第一阶段不执行/不开放）
+- **读取与覆盖优先级（由低到高）**：从 `config describe --node <id>` 读取 `node_review_rounds` 与 `on_review_limit` 的生效值和来源层；覆盖优先级为 `项目 / cycle 继承默认 < method 技能自声明 < 节点显式覆写`（`config set node_review_rounds <值> --node <id>`）。
 - **`node_review_rounds` 语义**：
   - **`0`**：直通。Execute 完成后跳过 Review 与 Fix，直接进入收尾。
   - **`N`（正整数）**：最多执行 `N` 轮独立 Review。第 `N` 轮若仍有 `critical > 0`，执行最后一轮 Fix 后**不再回审**，按 `on_review_limit` 决定后续动作：（上游语义；Codex 第一阶段不执行/不开放）

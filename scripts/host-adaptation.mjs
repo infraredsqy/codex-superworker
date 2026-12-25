@@ -2,10 +2,11 @@
  * Scripted host adaptations for the skills synced from DSH `superworker-core`.
  *
  * Nothing here edits upstream. The sync script copies the chosen upstream-language skills,
- * applies the banner to every SKILL.md, anchors each patch below to exact upstream text (a missing
- * anchor fails the sync rather than silently drifting), and overlays the wholly rewritten
- * host-action documents under `overlays/<lang>/`. The read-only upstream facts stay in the
- * generated skills; only the Codex phase-1 action boundary and start/relay instructions differ.
+ * applies the planning-entry banner to every SKILL.md, anchors each patch below to exact
+ * upstream text (a missing anchor fails the sync rather than silently drifting), and overlays
+ * the wholly rewritten host-action documents under `overlays/<lang>/`. The read-only upstream
+ * facts stay in the generated skills; only the Codex planning boundary (planning writes open,
+ * launch/dispatch/relay closed) and the start/relay instructions differ.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
@@ -15,11 +16,11 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const SUPPORTED_LANGS = ['en', 'zh']
 
 const ZH_BANNER = [
-  '> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）。所有写入、认领、收尾、真实派发与接力命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、不带 `--dry-run` 的 `dispatch`、`advance` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。',
+  '> **Codex 规划入口边界（本插件生产入口，优先于下文）**：当前 Codex 插件经唯一 `superworker` 工具开放**规划面**——读回：帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）；规划写入：建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目/线/节点层，`--global` 拒绝）、节点意图与规格 `node docs`。规划写入只作用于 cwd 指定的工作区。认领、起跑、真实派发、收尾结算、接力与提交推送（`init`、`hold`、`dispatch` 真实、`settle`、`advance`、`handoff`、`dag rm/update/split/status/approve/revive/undepend`、`cycle start/add/close/...`、`config unset`、`git commit/push` 等）仍被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及起跑/派发、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明未开放。',
 ].join('\n')
 
 const EN_BANNER = [
-  '> **Codex phase-1 boundary (this plugin production entry overrides anything below)**: this Codex plugin exposes a **read-only entry** only — help, workspace identification, planning queries (`plan` graph reading, the `dag`/`cycle`/`config`/`session` read-only queries, `cycle preflight` selection checks), host and model discovery (`hosts` discovers reachable hosts first, `hosts --models <host>` asks one named host only) and the no-side-effect dispatch rehearsal (`dispatch <cycle> --dry-run`). Every write, claim, close, real dispatch or relay word (`init`, `config set`, `dag add`, `cycle start`, `hold`, `handoff`, `settle`, `dispatch` without `--dry-run`, `advance`, ...) is refused by the entry; no session is opened, queued, parked or forwarded to DSH, Antigravity or another host. Host and model listings are planning readings only: listing a model never means execution capability exists, and nothing is ever dispatched. Never bypass this with the command line, direct engine calls or another host. Upstream flows and read-only facts below are kept as reference; every imperative below about writing, creating/editing nodes, dispatching subagents, running the execution loop, committing or pushing is upstream semantics only — Codex phase 1 does not execute or expose it and never substitutes native subagents, git commits or pushes; tell the user honestly that the phase does not expose it.',
+  '> **Codex planning-entry boundary (this plugin production entry overrides anything below)**: the single `superworker` tool exposes a planning surface — read-back: help, workspace identification, planning queries (`plan` graph reading, the `dag`/`cycle`/`config`/`session` read-only queries, `cycle preflight` selection checks), host and model discovery (`hosts` discovers reachable hosts first, `hosts --models <host>` asks one named host only) and the no-side-effect dispatch rehearsal (`dispatch <cycle> --dry-run`); planning writes: `cycle create` (create a line), `dag add` (one node or a `--from-file` batch, birth coloring with `--cycle`), `dag depend` (wire edges), `config set` (selection knobs at the project/cycle/node layers of this workspace, never `--global`) and `node docs` (node `intention.md`/`spec.md`). Planning writes act only on the workspace passed in cwd. Claim, launch, real dispatch, close-out, settlement and relay words (`init`, `hold`, `dispatch` without `--dry-run`, `settle`, `advance`, `handoff`, `dag rm/update/split/status/approve/revive/undepend`, `cycle start/add/close/...`, `config unset`, `git commit/push`, ...) are refused by the entry; no session is opened, queued, parked or forwarded to DSH, Antigravity or another host. Host and model listings are planning readings only: listing a model never means execution capability exists, and nothing is ever dispatched. Never bypass this with the command line, direct engine calls or another host. Upstream flows and read-only facts below are kept as reference; every imperative below about launching/dispatching, dispatching subagents, running the execution loop, committing or pushing is upstream semantics only — Codex does not execute or expose it and never substitutes native subagents, git commits or pushes; tell the user honestly that the phase does not expose it.',
 ].join('\n')
 
 const ZH_ROUTE_STEP5_FIND = [
@@ -29,18 +30,18 @@ const ZH_ROUTE_STEP5_FIND = [
 ].join('\n')
 
 const ZH_ROUTE_STEP5_REPLACE = [
-  '看用户是否要求立刻起跑。**Codex 第一阶段一律不起跑**：',
-  '- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start/create/add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被只读入口拒绝，宿主不会开新会话；`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、DSH、Antigravity 或后台服务代跑。只向用户如实说明只读入口可以查图、校验与预演，但落线、起跑与交钥匙尚未开放；[`docs/cycle-launch.md`](docs/cycle-launch.md) 仅作上游语义的只读参考（已由 Codex 适配覆盖）。',
-  '- **暂不起跑**：不落线、不起跑；本阶段同样不写入图或记录，只做只读查询与汇报。',
+  '看用户是否要求立刻起跑。**Codex 本入口只做规划，不起跑**：',
+  '- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start`、`cycle add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被规划入口拒绝，宿主不会开新会话；建线（`cycle create`）、建点与出生染线（`dag add --cycle`）、连边（`dag depend`）、选型（`config set` 工作区层）与节点规格（`node docs`）这些规划写入可以经唯一工具完成，但落线之后的起跑与交钥匙不开放。`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、DSH、Antigravity 或后台服务代跑；只向用户如实说明起跑与交钥匙尚未开放。[`docs/cycle-launch.md`](docs/cycle-launch.md) 已按 Codex 规划入口适配：建线与校验可执行，起跑仍是上游语义参考。',
+  '- **暂不起跑**：完成规划写入（建线、建点、连边、节点规格、选型）后收在只读汇报：用 `plan` / `cycle preflight` 读回就绪计划并向用户确认，不执行任何起跑动作。',
 ].join('\n')
 
 const ZH_ROUTE_BOUNDARY_FIND = '- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话）。不亲自执行节点或改工程代码。'
 
-const ZH_ROUTE_BOUNDARY_REPLACE = '- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话；上游语义；Codex 第一阶段不执行/不开放）。不亲自执行节点或改工程代码。'
+const ZH_ROUTE_BOUNDARY_REPLACE = '- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话）。规划面写入（建线、建点/批量建点、连边、节点规格、选型）可经唯一 `superworker` 工具执行；起跑触发与 `/sw-conduct` 会话开启是上游语义（上游语义；Codex 第一阶段不执行/不开放）。不亲自执行节点或改工程代码。'
 
 const ZH_CONDUCT_REDLINE_FIND = '4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时你交票即止，由宿主开启下一棒。'
 
-const ZH_CONDUCT_REDLINE_REPLACE = '4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。上游语义里管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时交票即止。**Codex 第一阶段例外（优先）**：生产入口只读，插件不会也无法开启下一棒；不得调用 `dispatch` / `advance`，不得改走命令行或其他宿主，只能向用户如实说明接力未开放。'
+const ZH_CONDUCT_REDLINE_REPLACE = '4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。上游语义里管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时交票即止。**Codex 第一阶段例外（优先）**：生产入口只开放规划面写入，插件不会也无法开启下一棒；不得调用 `dispatch` / `advance`，不得改走命令行或其他宿主，只能向用户如实说明接力未开放。'
 
 const ZH_CONDUCT_DUTY_FIND = '> 职责：把单个 DAG 节点从准备带到收尾（准备 → 执行 → 按激活指南执行附加阶段 → 收尾），再决定派发下一棒或停手'
 
@@ -55,16 +56,16 @@ const ZH_CONDUCT_CLOSE_ANCHOR = '按顺序执行以下 9 步（仅第 1、2 步�
 const ZH_CONDUCT_CLOSE_OVERRIDE = [
   ZH_CONDUCT_CLOSE_ANCHOR,
   '',
-  '> **Codex 第一阶段收尾覆盖规则（优先于下表与相关文档）**：本阶段生产入口只读。第 6 步的 `handoff`/`settle`、依赖关节点记录的写入、第 9 步的 `advance` 接力都会被拒绝或不可执行；宿主不会自动接力。不要调用它们，也不得改用命令行、DSH、Antigravity 或后台服务代跑。收尾只汇总只读结果并向用户说明写入、关节点与接力未开放；下表及 `docs/` 里关于这些命令的文字仅作上游语义的只读参考。',
+  '> **Codex 第一阶段收尾覆盖规则（优先于下表与相关文档）**：本阶段生产入口只开放规划面写入（建线/建点/连边/节点规格/选型），conduct 侧的收尾写入与接力不开放。第 6 步的 `handoff`/`settle`、依赖关节点记录的写入、第 9 步的 `advance` 接力都会被拒绝或不可执行；宿主不会自动接力。不要调用它们，也不得改用命令行、DSH、Antigravity 或后台服务代跑。收尾只汇总只读结果并向用户说明收尾写入与接力未开放；下表及 `docs/` 里关于这些命令的文字仅作上游语义的只读参考。',
 ].join('\n')
 
 const ZH_CONDUCT_ROW6_FIND = '| 6. 关节点 | 仅 `[pipeline]` 派发执行：`handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |'
 
-const ZH_CONDUCT_ROW6_REPLACE = '| 6. 关节点 | **Codex 第一阶段不执行**（入口只读，`handoff`/`settle` 被拒绝；见上方覆盖规则）。上游语义参考：仅 `[pipeline]` 派发执行 `handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |'
+const ZH_CONDUCT_ROW6_REPLACE = '| 6. 关节点 | **Codex 第一阶段不执行**（规划入口不开放收尾写入，`handoff`/`settle` 被拒绝；见上方覆盖规则）。上游语义参考：仅 `[pipeline]` 派发执行 `handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |'
 
 const ZH_CONDUCT_ROW9_FIND = '| 9. 推进 | 执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |'
 
-const ZH_CONDUCT_ROW9_REPLACE = '| 9. 推进 | **Codex 第一阶段不执行**：`advance` 被只读入口拒绝，宿主不会自动接力，也不得改用命令行或其他宿主（见上方覆盖规则）。上游语义参考：执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |'
+const ZH_CONDUCT_ROW9_REPLACE = '| 9. 推进 | **Codex 第一阶段不执行**：`advance` 被规划入口拒绝，宿主不会自动接力，也不得改用命令行或其他宿主（见上方覆盖规则）。上游语义参考：执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |'
 
 const EN_ROUTE_STEP5_FIND = [
   'Check whether to run immediately (default unless the user says "not yet"):',
@@ -74,29 +75,29 @@ const EN_ROUTE_STEP5_FIND = [
 
 const EN_ROUTE_STEP5_REPLACE = [
   'Check whether the user asked to run now. **In Codex phase 1 nothing launches**:',
-  '- **Run immediately (upstream default)**: **do not execute in this phase**. `cycle start/create/add`, `hold`, `dispatch` (the real one) and `advance` are all refused by the read-only entry, and no host opens a session; `cycle preflight` and `dispatch <cycle> --dry-run` are only side-effect-free read-only checks/rehearsals and launch nothing. Do not bypass with the command line, DSH, Antigravity or a background service. Tell the user honestly that the read-only entry can query, check and rehearse, but landing, launching and key hand-over are not exposed; [`docs/cycle-launch.md`](docs/cycle-launch.md) is kept only as upstream reference (overlaid for Codex).',
-  '- **Not running now**: no landing, no launch; this phase also writes no graph or records — only read-only queries and reports.',
+  '- **Run immediately (upstream default)**: **do not execute in this phase**. `cycle start`, `cycle add`, `hold`, `dispatch` (the real one) and `advance` are all refused by the planning entry, and no host opens a session. The planning writes are available through the single tool — `cycle create`, `dag add` (with `--from-file` batches and `--cycle` birth coloring), `dag depend`, `config set` (workspace layers) and `node docs` — but launching a landed line and the key hand-over stay closed. `cycle preflight` and `dispatch <cycle> --dry-run` are only side-effect-free read-only checks/rehearsals and launch nothing. Do not bypass with the command line, DSH, Antigravity or a background service; tell the user honestly that launching and hand-over are not exposed. [`docs/cycle-launch.md`](docs/cycle-launch.md) is overlaid for the Codex planning entry: line creation and checks are executable, launching remains upstream reference.',
+  '- **Not running now**: finish the planning writes (line, nodes, edges, node documents, selection) and stop at a read-only report: read the ready plan back with `plan` / `cycle preflight` and confirm with the user; run nothing.',
 ].join('\n')
 
 const EN_CONDUCT_REDLINE_FIND = '4. **One layer of subagents only**: subagents you dispatch must never dispatch further subagents. Pipeline continuation happens via new sessions opened by the host—when the plan returns `dispatch`, hand off and stop.'
 
-const EN_CONDUCT_REDLINE_REPLACE = '4. **One layer of subagents only**: subagents you dispatch must never dispatch further subagents. Upstream, pipeline continuation happens via new sessions opened by the host—when the plan returns `dispatch`, hand off and stop. **Codex phase-1 exception (takes precedence)**: the production entry is read-only; this plugin neither can nor will open the next baton. Never call `dispatch` / `advance` and never route around this via the command line or another host; only tell the user plainly that relay is not available in this phase.'
+const EN_CONDUCT_REDLINE_REPLACE = '4. **One layer of subagents only**: subagents you dispatch must never dispatch further subagents. Upstream, pipeline continuation happens via new sessions opened by the host—when the plan returns `dispatch`, hand off and stop. **Codex phase-1 exception (takes precedence)**: the production entry exposes planning writes only; this plugin neither can nor will open the next baton. Never call `dispatch` / `advance` and never route around this via the command line or another host; only tell the user plainly that relay is not available in this phase.'
 
 const EN_CONDUCT_CLOSE_ANCHOR = 'Execute these 9 steps in order (only Steps 1 and 2 run in parallel):'
 
 const EN_CONDUCT_CLOSE_OVERRIDE = [
   EN_CONDUCT_CLOSE_ANCHOR,
   '',
-  '> **Codex phase-1 close-out override (takes precedence over the table and related docs)**: the production entry is read-only. Step 6 `handoff`/`settle`, writes that depend on close records, and Step 9 `advance` relay are refused or not executable; the host will not relay automatically. Do not call them and never route around this via the command line, DSH, Antigravity or a background service. Close out by summarizing only read-only results and telling the user that writes, closing and relay are not exposed; the table and `docs/` text about those commands remain only as upstream semantic reference.',
+  '> **Codex phase-1 close-out override (takes precedence over the table and related docs)**: the production entry exposes planning writes only (line/node/edge/node-document/selection), so conduct-side close-out writes and relay are not exposed. Step 6 `handoff`/`settle`, writes that depend on close records, and Step 9 `advance` relay are refused or not executable; the host will not relay automatically. Do not call them and never route around this via the command line, DSH, Antigravity or a background service. Close out by summarizing only read-only results and telling the user that closing and relay are not exposed; the table and `docs/` text about those commands remain only as upstream semantic reference.',
 ].join('\n')
 
 const EN_CONDUCT_ROW6_FIND = '| 6. Close node | Pipeline (`[pipeline]`) only: `handoff --form` → `handoff` → `settle` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)); complete any post-`settle` cleanup required by active guides before running `advance` |'
 
-const EN_CONDUCT_ROW6_REPLACE = '| 6. Close node | **Not executed in Codex phase 1** (read-only entry refuses `handoff`/`settle`; see the override above). Upstream reference: Pipeline (`[pipeline]`) only: `handoff --form` → `handoff` → `settle` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)); complete any post-`settle` cleanup required by active guides before running `advance` |'
+const EN_CONDUCT_ROW6_REPLACE = '| 6. Close node | **Not executed in Codex phase 1** (the planning entry exposes no close-out writes and refuses `handoff`/`settle`; see the override above). Upstream reference: Pipeline (`[pipeline]`) only: `handoff --form` → `handoff` → `settle` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)); complete any post-`settle` cleanup required by active guides before running `advance` |'
 
 const EN_CONDUCT_ROW9_FIND = '| 9. Advance | Run `advance --cycle <cycle> --json` and follow its `action` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)) |'
 
-const EN_CONDUCT_ROW9_REPLACE = '| 9. Advance | **Not executed in Codex phase 1**: `advance` is refused by the read-only entry, the host will not relay automatically, and the command line or another host must not be used instead (see the override above). Upstream reference: run `advance --cycle <cycle> --json` and follow its `action` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)) |'
+const EN_CONDUCT_ROW9_REPLACE = '| 9. Advance | **Not executed in Codex phase 1**: `advance` is refused by the planning entry, the host will not relay automatically, and the command line or another host must not be used instead (see the override above). Upstream reference: run `advance --cycle <cycle> --json` and follow its `action` (see [`docs/close-and-handoff.md`](docs/close-and-handoff.md)) |'
 
 // Phase-1 in-place qualifiers for the remaining actionable lines of sw-route/sw-conduct
 // (review-2 m3): every write/execution-loop/commit/push instruction below is either rewritten to
@@ -106,35 +107,35 @@ const ZH_ROUTE_FLOW_NOTE_FIND = '先判别用户请求属于哪种场景，只�
 const ZH_ROUTE_FLOW_NOTE_REPLACE = [
   ZH_ROUTE_FLOW_NOTE_FIND,
   '',
-  '> **Codex 第一阶段流程限定**：以下流程中只有「纯查图」分支可按只读查询执行；改图、建图、落节点、配置写入、派 subagent 与提交推送都是上游语义，本阶段不执行/不开放，遇到这类请求只如实向用户说明未开放。',
+  '> **Codex 规划入口流程限定**：以下流程中「纯查图」按只读查询执行；「改图」「已收敛建图」「需求未收敛」分支里的规划写入（建线、建点、连边、节点规格、选型）可经唯一 `superworker` 工具执行；起跑/派发、派 subagent 执行任务与提交推送是上游语义，本阶段不执行/不开放，遇到这类请求只如实向用户说明未开放。',
 ].join('\n')
 
 const ZH_ROUTE_ROLE_FIND = '- **需求落图**：对齐目标、分析价值与依赖，确认后落成节点'
 
-const ZH_ROUTE_ROLE_REPLACE = '- **需求落图**（上游语义；Codex 第一阶段只读，不建节点、不写台账、不执行/不开放）：对齐目标、分析价值与依赖，确认后落成节点'
+const ZH_ROUTE_ROLE_REPLACE = '- **需求落图**（规划写入经唯一 `superworker` 工具执行；起跑与派 subagent 按第一阶段边界不执行）：对齐目标、分析价值与依赖，确认后落成节点'
 
 const ZH_ROUTE_INIT_FIND = '2. **冷启动初始化**：若当前工作区无 `.superworker/` 台账，先执行 `init`（工作区根目录有歧义时先向用户确认）。'
 
-const ZH_ROUTE_INIT_REPLACE = '2. **冷启动初始化**（上游语义；Codex 第一阶段不执行/不开放）：若当前工作区无 `.superworker/` 台账，上游会先执行 `init`（工作区根目录有歧义时先向用户确认）。本阶段 `init`/`register`/`migrate` 均被只读入口拒绝，缺台账时只如实说明尚未初始化、无法建图或查询，不得改用命令行或其他宿主建台账。'
+const ZH_ROUTE_INIT_REPLACE = '2. **冷启动初始化**（上游语义；Codex 第一阶段不执行/不开放）：若当前工作区无 `.superworker/` 台账，上游会先执行 `init`（工作区根目录有歧义时先向用户确认）。本阶段 `init`/`register`/`migrate` 均被规划入口拒绝，缺台账时只如实说明尚未初始化、无法建图或查询，不得改用命令行或其他宿主建台账。'
 
 const ZH_ROUTE_CROSSHOST_FIND = '- **涉及跨宿主 / 多模型路由时**：先读 [`docs/cross-host.md`](docs/cross-host.md) 再探测宿主与配置模型。若 `config describe` 返回了 `roster:` 块，按其中保存的 `(host, model)` 偏好选型（常规规划期间不要顺手改写花名册）。'
 
-const ZH_ROUTE_CROSSHOST_REPLACE = `${ZH_ROUTE_CROSSHOST_FIND}（跨宿主探测、路由配置与花名册写入均为上游语义；Codex 第一阶段不执行/不开放）`
+const ZH_ROUTE_CROSSHOST_REPLACE = `${ZH_ROUTE_CROSSHOST_FIND}（宿主探测与 \`config set\` 选型写入（工作区层）可经唯一工具执行；\`roster\` 花名册写入与跨端派发是上游语义，Codex 第一阶段不执行/不开放）`
 
 const ZH_ROUTE_CONFIG_WRITE_FIND = '**取得用户明确批准后才能写入配置和创建节点**。'
 
-const ZH_ROUTE_CONFIG_WRITE_REPLACE = '**取得用户明确批准后才能写入配置和创建节点**（上游语义；Codex 第一阶段不执行/不开放）。'
+const ZH_ROUTE_CONFIG_WRITE_REPLACE = '**取得用户明确批准后才能写入配置和创建节点**（经唯一工具执行：`config set` 工作区层与建点可写；起跑与派发仍是上游语义，Codex 第一阶段不执行/不开放）。'
 
 const ZH_ROUTE_COLOR_FIND = '请用户二选一——**并入已有线**或**新开一条线**（具体命令见 [`docs/cycle-launch.md`](docs/cycle-launch.md)），并一并拍板第一步查出的 `unassigned` 节点去向。'
 
-const ZH_ROUTE_COLOR_REPLACE = `${ZH_ROUTE_COLOR_FIND}（归线/开线的写入属上游语义；Codex 第一阶段不执行/不开放）`
+const ZH_ROUTE_COLOR_REPLACE = `${ZH_ROUTE_COLOR_FIND}（新开线 \`cycle create\` 与出生染线 \`dag add --cycle\` 可经唯一工具执行；把已有节点染入线 \`cycle add\`、起跑与交钥匙是上游语义，Codex 第一阶段不执行/不开放）`
 
 const ZH_ROUTE_CHOOSE_HEADING = '#### 为每项任务选路'
 
 const ZH_ROUTE_CHOOSE_REPLACE = [
   ZH_ROUTE_CHOOSE_HEADING,
   '',
-  '> **Codex 第一阶段选路限定**：下表与「落笔前压缩」是上游选路语义；本阶段不派 subagent 执行任务、不建节点/不改图、不写任何台账，只能按只读查询汇报现状。',
+  '> **Codex 第一阶段选路限定**：下表与「落笔前压缩」是上游选路语义；本阶段不派 subagent 执行任务；「进图」的规划写入（建点、出生染线、连边、节点规格）可经唯一 `superworker` 工具执行，台账写入只走工具。',
 ].join('\n')
 
 const ZH_ROUTE_LANDING_HEADING = '### 第四步：落地'
@@ -142,12 +143,12 @@ const ZH_ROUTE_LANDING_HEADING = '### 第四步：落地'
 const ZH_ROUTE_LANDING_REPLACE = [
   ZH_ROUTE_LANDING_HEADING,
   '',
-  '> **Codex 第一阶段落地限定（优先于本小节全部条目）**：本阶段只允许只读查询。以下「执行『现在就做』/新增节点/修改图」都是上游写入与执行循环语义：不派 subagent 执行任务、不执行 `dag add --from-file` 或其他 `dag`/`cycle`/`config` 写入、不改图或删节点、不提交；遇到这类请求只如实向用户说明未开放。',
+  '> **Codex 规划入口落地限定（优先于本小节全部条目）**：本小节的规划写入——新增节点（`dag add`，含 `--from-file` 批量与 `--cycle` 出生染线）、连边（`dag depend`）、写节点 `intention.md`/`spec.md`（`node docs`）、选型写入（`config set` 工作区层）——都可经唯一 `superworker` 工具执行；「执行『现在就做』」派 subagent 执行任务、起跑、删节点/改属性/去边/改状态等图手术（`dag rm/update/split/status/approve/revive/undepend`）与提交推送是上游语义，Codex 第一阶段不执行/不开放，遇到这类请求只如实向用户说明。',
 ].join('\n')
 
 const ZH_ROUTE_EDIT_FIND = '- **修改图**：标题、`mode`、`weight` 均可改。连边、去边、删节点前先查上下游并告知用户受影响连接，改完复核拓扑。删节点会连带删除 spec，存在下游依赖时工具会拒绝，仅用户明确要求「连边一起断」才绕过。节点自身状态仅 `todo` / `shelved` / `completed`，禁止替 `sw-conduct` 手动标 `completed`。'
 
-const ZH_ROUTE_EDIT_REPLACE = `${ZH_ROUTE_EDIT_FIND}（以上修改图动作均为上游语义；Codex 第一阶段只读，不执行改图、连边、删节点或任何写入）`
+const ZH_ROUTE_EDIT_REPLACE = `${ZH_ROUTE_EDIT_FIND}（其中删节点、改属性、去边、改状态等图手术是上游语义，Codex 第一阶段不执行；新增连边 \`dag depend\` 与建点 \`dag add\` 可经唯一工具执行）`
 
 const ZH_ROUTE_QUERY_HEADING_FIND = '## 查询模式\n'
 
@@ -165,7 +166,7 @@ const ZH_CONDUCT_ENTRY_REPLACE = [
 
 const ZH_CONDUCT_INIT_FIND = '先确认当前工作区在项目根（`.superworker/` 的父目录）；若 `.superworker/` 尚未初始化（缺 `.gitignore` 与 `.gitattributes`），先执行一次 `init`。'
 
-const ZH_CONDUCT_INIT_REPLACE = '先确认当前工作区在项目根（`.superworker/` 的父目录）。**Codex 第一阶段只读限定（上游语义）**：若 `.superworker/` 尚未初始化（缺 `.gitignore` 与 `.gitattributes`），上游会先执行一次 `init`；本阶段 `init`/`register`/`migrate` 被只读入口拒绝，不执行/不开放，缺台账时只如实说明尚未初始化，不得改用命令行或其他宿主建台账。'
+const ZH_CONDUCT_INIT_REPLACE = '先确认当前工作区在项目根（`.superworker/` 的父目录）。**Codex 第一阶段只读限定（上游语义）**：若 `.superworker/` 尚未初始化（缺 `.gitignore` 与 `.gitattributes`），上游会先执行一次 `init`；本阶段 `init`/`register`/`migrate` 被规划入口拒绝，不执行/不开放，缺台账时只如实说明尚未初始化，不得改用命令行或其他宿主建台账。'
 
 const ZH_CONDUCT_READALL_HEADING = '### 2. 一次读齐'
 
@@ -180,7 +181,7 @@ const ZH_CONDUCT_EXEC_ANCHOR = '## 执行循环\n\n派发 subagent 后**不要�
 const ZH_CONDUCT_EXEC_REPLACE = [
   '## 执行循环',
   '',
-  '> **Codex 第一阶段执行循环限定（优先于本节、角色卡与附加指南）**：生产入口只读，本阶段不派 Execute/Review/Fix/Doc-sync 等任何 subagent，不启动子代理执行任务，不跑附加阶段的写入/验证/报告落盘，也不得用原生 subagent 工具把上游执行循环当作已开放能力；本节与 `subagent-prompts/*` 只作上游语义参考，实际只做只读查询与向用户汇报。',
+  '> **Codex 第一阶段执行循环限定（优先于本节、角色卡与附加指南）**：生产入口不向 conduct 开放写入与派发，本阶段不派 Execute/Review/Fix/Doc-sync 等任何 subagent，不启动子代理执行任务，不跑附加阶段的写入/验证/报告落盘，也不得用原生 subagent 工具把上游执行循环当作已开放能力；本节与 `subagent-prompts/*` 只作上游语义参考，实际只做只读查询与向用户汇报。',
   '',
   '派发 subagent 后**不要轮询等待**',
 ].join('\n')
@@ -203,7 +204,7 @@ const ZH_CONDUCT_REPORT_REPLACE = [
 
 const ZH_CONDUCT_ROW1_FIND = '| 1. 收尾前指南动作 | 若已加载的指南声明了收尾前动作，按指南执行；否则跳过 |'
 
-const ZH_CONDUCT_ROW1_REPLACE = '| 1. 收尾前指南动作 | **Codex 第一阶段不执行**（只读入口，不跑收尾前写入/清理；指南仅作上游参考） |'
+const ZH_CONDUCT_ROW1_REPLACE = '| 1. 收尾前指南动作 | **Codex 第一阶段不执行**（规划入口，不跑收尾前写入/清理；指南仅作上游参考） |'
 
 const ZH_CONDUCT_ROW2_FIND = '| 2. 写 `run.md` | 在主树写 `.superworker/nodes/<uuid>/run.md`（四节：做了什么、自主决策清单、已知未解决项、已核事实 + 改动清单与报告路径；若有第 1 步产物一并补入）。「已核事实」仅记录本轮运行事实（工作树路径、出口分支、验证读数、项目约定、已加载指南路径），不抄录 `config` 配置值 |'
 
@@ -242,7 +243,7 @@ const ZH_CONDUCT_REFS_REPLACE = [
 ].join('\n')
 
 const ZH_ROUTE_NODESPEC_TAIL_NOTE = [
-  '> **Codex 第一阶段清债节点限定**：`doctor` 查询可用；以下在 `spec.md` 中写 `method:`、建节点、染线（`dag add` / `cycle add`）都是上游语义，本阶段不执行/不开放。',
+  '> **Codex 第一阶段清债节点限定**：`doctor` 查询可用；清债节点的建点与 `method:` 规格写入（`node docs`）可经唯一 `superworker` 工具执行；`cycle add` 把它染入已有线是上游语义，本阶段不执行/不开放。',
 ].join('\n')
 
 const ZH_ROUTE_NODESPEC_TAIL_HEADING = '## 清债节点（`method:`）'
@@ -254,7 +255,7 @@ const ZH_ROUTE_NODESPEC_LANDING_HEADING = '## 节点落地规范（标题、建�
 const ZH_ROUTE_NODESPEC_LANDING_REPLACE = [
   ZH_ROUTE_NODESPEC_LANDING_HEADING,
   '',
-  '> **Codex 第一阶段落地限定**：以下建点、写 `intention.md`/`spec.md`、`dag add --from-file`、`dag depend`、染线等全是上游写入语义，本阶段只读、不执行/不开放；其中标题与规格写法仅作只读参考。',
+  '> **Codex 规划入口落地限定**：建点（`dag add` 单点与 `--from-file` 批量，`--cycle` 出生染线）、连边（`dag depend`）、写 `intention.md`/`spec.md`（`node docs`：`dag add` 返回各节点 ID 后，用工具的 `docs` 载荷按 id 写入各自文档）都可经唯一 `superworker` 工具执行；起跑、把节点染入已有线（`cycle add`）与提交推送是上游语义，本阶段不执行/不开放。标题与规格写法按本节规范执行。',
 ].join('\n')
 
 /** Anchor patches (each `find` must occur exactly once in the target generated file). */
@@ -339,10 +340,16 @@ const ACTION_LINE_PATTERNS = [
   // `hosts` is an exposed read-only planning query in this phase, so lines naming it are no
   // longer marked as unexecutable upstream semantics; the entry decides availability.
   /\b(?:init|register|migrate|hold|settle|advance|dispatch|handoff|clean-temp|merge-ledger|roster)\b/i,
-  /config\s+(?:set|unset)\b/,
-  /\bdag\s+(?:add|update|rm|split|status|approve|revive|depend|undepend)\b/,
-  // `cycle preflight` is likewise an exposed read-only check in this phase.
-  /\bcycle\s+(?:create|start|add|pause|resume|rename|close|retry|rm)\b/,
+  // `config set` (project/cycle/node layer) is an open planning write now; `unset` and the
+  // `--global` home layer stay refused, so lines naming them keep the upstream marker.
+  /config\s+unset\b/,
+  /config\s+set[^\n]*--global/,
+  // `dag add` and `dag depend` are open planning writes; the graph-surgery sub-verbs and edge
+  // removal stay refused.
+  /\bdag\s+(?:update|rm|split|status|approve|revive|undepend)\b/,
+  // `cycle preflight` and `cycle create` are exposed (check / planning write); the launch and
+  // maintenance sub-verbs stay refused.
+  /\bcycle\s+(?:start|add|pause|resume|rename|close|retry|rm)\b/,
   /\b(?:spark|instruction|issue)\s+(?:add|update|promote|done|drop|resolve|reject|acknowledge|remove|mark|revive|rm)\b/,
   /\bdoctor\b[^\n]*--fix/,
   /\bgit(?: -C \S+)?\s+(?:add|commit|push|pull|rebase|merge|rm|worktree|branch|reset|checkout|clean|fetch|clone)\b/i,
@@ -371,10 +378,29 @@ function phase1ActionMarker(lang) {
     : '（上游语义；Codex 第一阶段不执行/不开放）'
 }
 
+/** The sw-route documents whose in-place note states the planning-write surface (see below). */
+const ROUTE_PLANNING_DOCS = new Set([
+  'skills/sw-route/SKILL.md',
+  'skills/sw-route/docs/align.md',
+  'skills/sw-route/docs/node-spec.md',
+  'skills/sw-route/anti-patterns.md',
+])
+
+function planningDocNote(lang) {
+  return lang === 'en'
+    ? '> **Codex planning-entry qualification (applies in place)**: this document is upstream action/flow reference. Only the planning surface is open through the single `superworker` tool — the read-only queries and rehearsal, and the planning writes `cycle create` (create a line), `dag add` (single or `--from-file` batch, `--cycle` birth coloring), `dag depend` (edges), `config set` (project/cycle/node layers of this workspace) and `node docs` (node `intention.md`/`spec.md`). EVERY other upstream instruction in the full text — `init`/`register`/`migrate`, `config unset` and `config set --global`, `dag update/rm/split/status/approve/revive/undepend`, `cycle start/add/pause/resume/rename/close/retry/rm`, `roster` and instruction/spark writes, any `run.md`/report output, launching, dispatching subagents, running the execution loop (implementation, verification, repair, review or fix rounds), committing or pushing — must not be executed in this phase, whether or not its line carries the trailing marker "upstream semantics; Codex phase 1 does not execute or expose this"; a marked line only repeats that same limit in place. Never replace such instructions with the command line, another host, native subagent tools, git commit or git push. Read-only queries, planning writes and honest reporting to the user apply.'
+    : '> **Codex 规划入口限定（就地适用）**：本文是上游动作/流程参考。全文中只有规划面经唯一 `superworker` 工具开放——只读查询与预演，以及规划写入 `cycle create`（建线）、`dag add`（单点与 `--from-file` 批量，`--cycle` 出生染线）、`dag depend`（连边）、`config set`（本工作区项目/线/节点层）、`node docs`（节点 `intention.md`/`spec.md`）。其余全部上游指令——`init`/`register`/`migrate`、`config unset` 与 `config set --global`、`dag update/rm/split/status/approve/revive/undepend`、`cycle start/add/pause/resume/rename/close/retry/rm`、`roster` 与 instruction/spark 写入、任何 `run.md`/报告落盘、起跑、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送——无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询、规划写入与如实向用户汇报仍可用。'
+}
+
 function phase1DocNote(lang) {
   return lang === 'en'
     ? '> **Codex phase-1 read-only qualification (applies in place)**: this document is upstream action/flow reference. EVERY upstream instruction in the full text about writing (config, ledger, review/fix/run/report files or any other disk output), creating or editing nodes/graphs, dispatching subagents, running the execution loop (implementation, verification, repair, review or fix rounds), committing or pushing must not be executed in this phase, whether or not its line carries the trailing marker "upstream semantics; Codex phase 1 does not execute or expose this"; a marked line only repeats that same limit in place. Never replace such instructions with the command line, another host, native subagent tools, git commit or git push. Only read-only queries and honest reporting to the user apply.'
     : '> **Codex 第一阶段只读限定（就地适用）**：本文是上游动作/流程参考。全文所有上游写入（配置、台账、review/fix/run/report 等任何落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送指令，无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询与如实向用户汇报仍可用。'
+}
+
+/** The note a qualified document carries: sw-route's set states the planning surface, the rest stay read-only. */
+function docNoteFor(rel, lang) {
+  return ROUTE_PLANNING_DOCS.has(rel) ? planningDocNote(lang) : phase1DocNote(lang)
 }
 
 function isActionLine(line) {
@@ -387,7 +413,7 @@ function isActionLine(line) {
   return ACTION_LINE_PATTERNS.some((pattern) => pattern.test(probe))
 }
 
-function qualifyActionText(text, lang, { insertNote }) {
+function qualifyActionText(text, lang, { insertNote, rel }) {
   const marker = phase1ActionMarker(lang)
   const lines = text.split('\n')
   const out = []
@@ -423,7 +449,7 @@ function qualifyActionText(text, lang, { insertNote }) {
       continue
     }
     if (!insertedNote && line.startsWith('# ')) {
-      out.push(line, '', phase1DocNote(lang), '')
+      out.push(line, '', docNoteFor(rel, lang), '')
       insertedNote = true
       continue
     }
@@ -446,7 +472,7 @@ export function qualifyPhase1ActionDocs(files, lang) {
   for (const rel of PHASE1_ACTION_DOCS) {
     const bytes = files.get(rel)
     if (bytes === undefined) throw new Error(`phase-1 action document missing from generated skills: ${rel}`)
-    const qualified = qualifyActionText(bytes.toString('utf8'), lang, { insertNote: notes.has(rel) })
+    const qualified = qualifyActionText(bytes.toString('utf8'), lang, { insertNote: notes.has(rel), rel })
     files.set(rel, Buffer.from(qualified, 'utf8'))
   }
 }

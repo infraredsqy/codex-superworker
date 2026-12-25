@@ -1,6 +1,6 @@
 # sw-route 常见反模式
 
-> **Codex 第一阶段只读限定（就地适用）**：本文是上游动作/流程参考。全文所有上游写入（配置、台账、review/fix/run/report 等任何落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送指令，无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询与如实向用户汇报仍可用。
+> **Codex 规划入口限定（就地适用）**：本文是上游动作/流程参考。全文中只有规划面经唯一 `superworker` 工具开放——只读查询与预演，以及规划写入 `cycle create`（建线）、`dag add`（单点与 `--from-file` 批量，`--cycle` 出生染线）、`dag depend`（连边）、`config set`（本工作区项目/线/节点层）、`node docs`（节点 `intention.md`/`spec.md`）。其余全部上游指令——`init`/`register`/`migrate`、`config unset` 与 `config set --global`、`dag update/rm/split/status/approve/revive/undepend`、`cycle start/add/pause/resume/rename/close/retry/rm`、`roster` 与 instruction/spark 写入、任何 `run.md`/报告落盘、起跑、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送——无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询、规划写入与如实向用户汇报仍可用。
 
 
 执行前对照检查。完整判据见 [`SKILL.md`](SKILL.md)，本文件仅列出症状、纠正信号与示例。

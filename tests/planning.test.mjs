@@ -789,6 +789,134 @@ test('ticketed sample: the plan explains the wait and the settling step without 
   assert.equal(existsSync(join(ticketed.root, '.superworker/meta/launch')), false, 'the readiness rehearsal lands no material')
 })
 
+test('planning writes: line, batch nodes, edges, node documents and selection land in the selected workspace and read back', async () => {
+  const root = join(base, 'plan-write')
+  await createSampleWorkspace({ root, coreDir: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: isoHome, claimed: false })
+  const stateNow = () => JSON.parse(readFileSync(join(root, '.superworker/state.json'), 'utf8'))
+
+  // 1. 建线 through the tool.
+  const created = await mcpCall({ word: 'cycle', args: ['create', 'route-p2', '--title', 'Planning write line'], cwd: root })
+  assert.equal(created.isError, false, created.text)
+  assert.match(created.text, /CREATED: cycle "route-p2"/)
+  assert.ok(stateNow().cycles.some((cycle) => cycle.id === 'route-p2'), 'the line record exists')
+
+  // 2. 批量建点 with birth coloring, per-row dependencies and node-layer selection config.
+  const batchDir = join(root, '.superworker', 'meta', 'batch')
+  mkdirSync(batchDir, { recursive: true })
+  const batchFile = join(batchDir, 'plan-write.json')
+  writeFileSync(batchFile, JSON.stringify([
+    { ref: 'entry', title: 'Entry node (planning write)', mode: 'checkpoint' },
+    { ref: 'mid', title: 'Mid node (planning write)', depends_on: ['entry'], config: { host: 'dsh' } },
+    { ref: 'tail', title: 'Tail node (planning write)', depends_on: ['mid'], config: { host: 'dsh', model: 'zhipu/glm-5.3-flash', node_review_rounds: 1 } },
+  ], null, 2))
+  const added = await mcpCall({ word: 'dag', args: ['add', '--from-file', batchFile, '--cycle', 'route-p2'], cwd: root })
+  assert.equal(added.isError, false, added.text)
+  const freshIds = [...added.text.matchAll(/Node created: ([0-9a-f-]{36})/g)].map((match) => match[1])
+  assert.equal(freshIds.length, 3, added.text)
+  const line = stateNow().cycles.find((cycle) => cycle.id === 'route-p2')
+  assert.deepEqual([...line.nodes].sort(), [...freshIds].sort(), 'the whole batch colored into the line')
+  const ideasNow = JSON.parse(readFileSync(join(root, '.superworker/ideas.json'), 'utf8'))
+  assert.deepEqual(ideasNow.nodes[freshIds[1]].dependencies, [freshIds[0]], 'row depends_on wired the chain')
+  assert.deepEqual(ideasNow.nodes[freshIds[2]].dependencies, [freshIds[1]])
+  assert.equal(ideasNow.nodes[freshIds[0]].mode, 'checkpoint', 'row mode landed')
+  assert.deepEqual(ideasNow.nodes[freshIds[2]].mode, 'auto')
+
+  // 3. 编制节点意图和规格 through the helper word: exact bytes land under nodes/<id>/.
+  const intentionText = '# 意图\n\n用户拍板的目标：把规划写面打通，读回一致。\n'
+  const specText = '# 规格\n\n落点：唯一工具；完成判定：拓扑与就绪计划读回一致。\n'
+  const docs = await mcpCall({ word: 'node', args: ['docs'], cwd: root, docs: { [freshIds[0]]: { intention: intentionText, spec: specText } } })
+  assert.equal(docs.isError, false, docs.text)
+  assert.match(docs.text, /node docs: wrote 2 document/)
+  assert.equal(readFileSync(join(root, '.superworker', 'nodes', freshIds[0], 'intention.md'), 'utf8'), intentionText)
+  assert.equal(readFileSync(join(root, '.superworker', 'nodes', freshIds[0], 'spec.md'), 'utf8'), specText)
+  const search = await mcpCall({ word: 'dag', args: ['search', '完成判定', '--verbose'], cwd: root })
+  assert.equal(search.isError, false, search.text)
+  assert.ok(search.text.includes('Entry node'), `the spec body is searchable: ${search.text}`)
+
+  // 4. 连边 through `dag depend` and 指定宿主及模型档位 through `config set` at the node layer.
+  const dep = await mcpCall({ word: 'dag', args: ['depend', freshIds[2], '--on', freshIds[0]], cwd: root })
+  assert.equal(dep.isError, false, dep.text)
+  const select = await mcpCall({ word: 'config', args: ['set', 'model', 'zhipu/glm-5.3-flash', '--node', freshIds[1], '--host', 'dsh', '--effort', 'high'], cwd: root })
+  assert.equal(select.isError, false, select.text)
+  const got = await mcpCall({ word: 'config', args: ['get', 'model', '--node', freshIds[1]], cwd: root })
+  assert.equal(got.isError, false, got.text)
+  assert.match(got.text, /zhipu\/glm-5.3-flash/)
+  assert.match(got.text, /high/)
+
+  // 5. 读回拓扑与就绪计划: the dependent nodes are not picked before their upstream is done.
+  const context = await mcpCall({ word: 'dag', args: ['context', freshIds[2]], cwd: root })
+  assert.equal(context.isError, false, context.text)
+  assert.ok(context.text.includes(freshIds[0]) && context.text.includes(freshIds[1]), 'the upstream chain reads back')
+  const planJson = await mcpCall({ word: 'plan', args: ['--cycle', 'route-p2', '--json'], cwd: root })
+  assert.equal(planJson.isError, false, planJson.text)
+  const plan = leadingJson(planJson.text)
+  assert.equal(plan.action, 'open_node')
+  assert.equal(plan.node_id, freshIds[0], 'the entry node is the only ready pick')
+  assert.deepEqual(plan.nodes, [freshIds[0]], 'a node with unmet dependencies is never prematurely ready')
+
+  // 6. 主树与关联工作树看见同一份台账: a write through the linked worktree lands in the main tree.
+  const wtCreated = await mcpCall({ word: 'cycle', args: ['create', 'wt-p2', '--title', 'Written through the worktree'], cwd: worktreeRoot })
+  assert.equal(wtCreated.isError, false, wtCreated.text)
+  const mainState = JSON.parse(readFileSync(join(dirname(worktreeRoot), 'wt-main', '.superworker', 'state.json'), 'utf8'))
+  assert.ok(mainState.cycles.some((cycle) => cycle.id === 'wt-p2'), 'the cycle landed in the main-tree ledger')
+  assert.equal(existsSync(join(worktreeRoot, '.superworker')), false, 'the linked worktree itself carries no ledger')
+
+  // 7. 规划写入不碰执行面: nothing claimed, no launch material, the sample line untouched.
+  assert.equal(existsSync(join(root, '.superworker/meta/launch')), false)
+  assert.equal(existsSync(join(root, '.superworker/meta/dispatching')), false)
+  assert.deepEqual(stateNow().cycles.find((cycle) => cycle.id === 'route-p2').holding, [])
+  assert.deepEqual(stateNow().cycles.find((cycle) => cycle.id === 'demo').holding, [])
+  assert.deepEqual(stateNow().cycles.find((cycle) => cycle.id === 'demo').path.length, 0)
+})
+
+test('planning-write refusals: bad targets, invalid batches and the home layer change nothing', async () => {
+  const root = join(base, 'plan-refuse')
+  const sample = await createSampleWorkspace({ root, coreDir: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: isoHome, claimed: false })
+  // A delivered node is fabrication for the gate: its planning documents are history.
+  const ideasPath = join(root, '.superworker/ideas.json')
+  const ideas = JSON.parse(readFileSync(ideasPath, 'utf8'))
+  ideas.nodes[sample.alphaId].status = 'completed'
+  writeFileSync(ideasPath, `${JSON.stringify(ideas, null, 2)}\n`)
+  // The batch fixtures the refusal cases feed on exist before the baseline: only refused calls
+  // may run afterwards, so the tree must stay byte-identical from here on.
+  mkdirSync(join(root, '.superworker', 'meta', 'batch'), { recursive: true })
+  writeFileSync(join(root, '.superworker', 'meta', 'batch', 'ghost-line.json'), JSON.stringify([{ title: 'Ghost row' }]))
+  writeFileSync(join(root, '.superworker', 'meta', 'batch', 'bad-row.json'), JSON.stringify([{ title: 'Bad row', sneak: true }]))
+  writeFileSync(join(root, '.superworker', 'meta', 'batch', 'bad-dep.json'), JSON.stringify([{ title: 'Bad dep', depends_on: ['ghost-ref'] }]))
+  writeFileSync(join(base, 'outside-batch.json'), JSON.stringify([{ title: 'Outside row' }]))
+  const before = snapshotTree(root)
+
+  const cases = [
+    ['config set --global writes the home', { word: 'config', args: ['set', 'parallel', '2', '--global'], cwd: root }, /--global.*user home|user home/],
+    ['a batch naming an unknown line refuses whole', { word: 'dag', args: ['add', '--from-file', join(root, '.superworker', 'meta', 'batch', 'ghost-line.json'), '--cycle', 'ghost'], cwd: root }, null],
+    ['a batch row with an unknown field refuses whole', { word: 'dag', args: ['add', '--from-file', join(root, '.superworker', 'meta', 'batch', 'bad-row.json')], cwd: root }, null],
+    ['a batch row naming an unknown dependency refuses whole', { word: 'dag', args: ['add', '--from-file', join(root, '.superworker', 'meta', 'batch', 'bad-dep.json')], cwd: root }, null],
+    ['a batch fed from outside the workspace is refused by the entry', { word: 'dag', args: ['add', '--from-file', join(base, 'outside-batch.json'), '--cycle', 'demo'], cwd: root }, /--from-file/],
+    ['cycle create duplicates refuse', { word: 'cycle', args: ['create', 'demo'], cwd: root }, null],
+    ['node docs on an unknown id refuses the whole call', { word: 'node', args: ['docs'], cwd: root, docs: { deadbeef: { spec: 'x' } } }, /not on this workspace|Nothing was written/],
+    ['node docs on a delivered node refuses', { word: 'node', args: ['docs'], cwd: root, docs: { [sample.alphaId]: { spec: 'rewrite' } } }, /already delivered/],
+    ['node docs without a payload refuses', { word: 'node', args: ['docs'], cwd: root }, /docs/],
+  ]
+  for (const [label, args, pattern] of cases) {
+    const result = await mcpCall(args)
+    assert.equal(result.isError, true, `${label} must fail: ${result.text}`)
+    if (pattern !== null) assert.match(result.text, pattern, label)
+  }
+  // A node docs call naming the held node of the claimed sample refuses on the same gate.
+  const held = await mcpCall({ word: 'node', args: ['docs'], cwd: ws.root, docs: { [wsHeldId]: { spec: 'rewrite under the worker' } } })
+  assert.equal(held.isError, true, held.text)
+  assert.match(held.text, /held by cycle/)
+  assert.deepEqual(snapshotTree(ws.root), baseline.ws, 'the refused node docs call left the claimed sample byte-identical')
+
+  const after = JSON.parse(readFileSync(ideasPath, 'utf8'))
+  assert.equal(Object.keys(after.nodes).length, Object.keys(ideas.nodes).length, 'no refused call created a node')
+  delete after.nodes[sample.alphaId].status
+  const ideasBefore = JSON.parse(JSON.stringify(ideas))
+  delete ideasBefore.nodes[sample.alphaId].status
+  assert.deepEqual(after, ideasBefore, 'the graph record is unchanged apart from the fabricated status')
+  assert.deepEqual(snapshotTree(root), before, 'every refused planning write left the sample byte-identical')
+})
+
 test('linked worktree queries resolve to the main-tree records', async () => {
   await expectParity('worktree dag list', ['dag', 'list'], { word: 'dag', args: ['list'], cwd: worktreeRoot }, worktreeRoot)
   const listing = await mcpCall({ word: 'dag', args: ['list'], cwd: worktreeRoot })
@@ -857,9 +985,10 @@ test('every planning call leaves the ledgers, doors, home and claims byte-identi
     `the canary may only ever see GET /health, saw: ${JSON.stringify(canaryRequests)}`)
   for (const text of capturedTexts) {
     // The readiness wording names the *requirement* ("no session opened yet" — the eligibility
-    // the real dispatch runs through), not a claim that a session opened; strip that phrase
-    // before the claim tripwire so the invariant keeps catching real claims only.
-    const claimText = text.replace(/no session opened yet/gi, '')
+    // the real dispatch runs through) and the entry's refusal/planning wording is negated
+    // ("no session was opened"); neither is a claim, so strip both before the claim tripwire,
+    // which keeps catching answers that assert a session actually opened.
+    const claimText = text.replace(/no session opened yet/gi, '').replace(/no session was opened/gi, '')
     assert.doesNotMatch(claimText, /opened [^.\n]*session|session [^.\n]*opened/i, 'no answer may claim a session was opened')
   }
   for (const token of ['d'.repeat(32), 'a'.repeat(32), 'f'.repeat(32), 'c'.repeat(32), 'x'.repeat(32), 's'.repeat(32)]) {

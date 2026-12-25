@@ -7,7 +7,7 @@
 ## This phase only reads
 
 - When the user manually invokes `$codex-superworker:sw-conduct`, `status`, or describes a task to run, first run `cycle list`, then `cycle current` / `plan` as needed, and report the existing cycles and state truthfully.
-- Do not advance, start up or clear gates. Tell the user that this read-only entry can inspect existing records, but landing, writes, launch, gate clearing and relay are not exposed in this phase. Never claim "started", "running" or "waiting for the next baton".
+- Do not advance, start up or clear gates. Tell the user that this planning entry is used read-only in this scenario (to inspect existing records), but landing, writes, launch, gate clearing and relay are not exposed in this phase. Never claim "started", "running" or "waiting for the next baton".
 
 ## Upstream semantics (read-only reference, not executable)
 

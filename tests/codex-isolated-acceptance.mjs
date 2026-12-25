@@ -625,28 +625,88 @@ try {
     throw new Error(`cycle preflight via Codex did not answer a passing driving-host check: ${preflight.text.slice(0, 400)}`)
   }
 
+  // Planning writes through Codex: the planning surface (line creation, batch node creation with
+  // birth coloring, edge wiring, node documents, per-node selection) lands in the isolated
+  // workspace through the one tool, and the packed engine reads back the very same ledger.
+  const writeBatchDir = join(workspace, '.superworker', 'meta', 'batch')
+  mkdirSync(writeBatchDir, { recursive: true })
+  const writeBatchFile = join(writeBatchDir, 'acceptance-batch.json')
+  writeFileSync(writeBatchFile, JSON.stringify([
+    { ref: 'entry', title: 'Acceptance entry node', mode: 'checkpoint', config: { host: 'codex' } },
+    { ref: 'mid', title: 'Acceptance mid node', depends_on: ['entry'] },
+    { ref: 'tail', title: 'Acceptance tail node', depends_on: ['mid'] },
+  ], null, 2))
+  const lineCreate = await codexCall('write:cycleCreate', { word: 'cycle', args: ['create', 'acceptance', '--title', 'Acceptance planning line'], cwd: workspace })
+  if (lineCreate.isError || !lineCreate.text.includes('CREATED: cycle "acceptance"')) {
+    throw new Error(`cycle create via Codex failed: ${lineCreate.text.slice(0, 300)}`)
+  }
+  const batchAdd = await codexCall('write:batchAdd', { word: 'dag', args: ['add', '--from-file', writeBatchFile, '--cycle', 'acceptance'], cwd: workspace })
+  if (batchAdd.isError) throw new Error(`dag add --from-file via Codex failed: ${batchAdd.text.slice(0, 300)}`)
+  const freshIds = [...batchAdd.text.matchAll(/Node created: ([0-9a-f-]{36})/g)].map((match) => match[1])
+  if (freshIds.length !== 3) throw new Error(`the batch did not report three fresh ids: ${batchAdd.text.slice(0, 300)}`)
+  const depend = await codexCall('write:depend', { word: 'dag', args: ['depend', freshIds[2], '--on', freshIds[0]], cwd: workspace })
+  if (depend.isError) throw new Error(`dag depend via Codex failed: ${depend.text.slice(0, 300)}`)
+  const intentionText = '# 意图\n\n验收规划写面：目标与原则。\n'
+  const specText = '# 规格\n\n落点唯一工具；完成判定：读回一致。\n'
+  const nodeDocs = await codexCall('write:nodeDocs', {
+    word: 'node', args: ['docs'], cwd: workspace,
+    docs: { [freshIds[0]]: { intention: intentionText, spec: specText } },
+  })
+  if (nodeDocs.isError || !nodeDocs.text.includes('node docs: wrote 2 document')) {
+    throw new Error(`node docs via Codex failed: ${nodeDocs.text.slice(0, 300)}`)
+  }
+  if (readFileSync(join(workspace, '.superworker', 'nodes', freshIds[0], 'intention.md'), 'utf8') !== intentionText
+    || readFileSync(join(workspace, '.superworker', 'nodes', freshIds[0], 'spec.md'), 'utf8') !== specText) {
+    throw new Error('the node documents did not land byte for byte')
+  }
+  const select = await codexCall('write:configSet', { word: 'config', args: ['set', 'model', 'codex/acceptance-model', '--node', freshIds[1], '--host', 'codex', '--effort', 'high'], cwd: workspace })
+  if (select.isError) throw new Error(`config set --node via Codex failed: ${select.text.slice(0, 300)}`)
+  const selectRead = await codexCall('read:configGet', { word: 'config', args: ['get', 'model', '--node', freshIds[1]], cwd: workspace })
+  if (selectRead.isError || !selectRead.text.includes('codex/acceptance-model') || !selectRead.text.includes('high')) {
+    throw new Error(`the node-layer selection did not read back: ${selectRead.text.slice(0, 300)}`)
+  }
+  // Read back topology and the readiness plan: the dependent line is not ready ahead of its entry.
+  const writePlan = await codexCall('read:plan', { word: 'plan', args: ['--cycle', 'acceptance', '--json'], cwd: workspace })
+  if (writePlan.isError) throw new Error(`plan via Codex failed: ${writePlan.text.slice(0, 300)}`)
+  const writePlanJson = JSON.parse(writePlan.text.slice(writePlan.text.indexOf('{'), writePlan.text.lastIndexOf('}') + 1))
+  if (writePlanJson.action !== 'open_node' || writePlanJson.node_id !== freshIds[0] || JSON.stringify(writePlanJson.nodes) !== JSON.stringify([freshIds[0]])) {
+    throw new Error(`the readiness plan does not name only the entry node: ${JSON.stringify(writePlanJson)}`)
+  }
+  const writtenListing = await codexCall('read:dagList', { word: 'dag', args: ['list'], cwd: workspace })
+  if (writtenListing.isError) throw new Error(`dag list via Codex failed: ${writtenListing.text.slice(0, 300)}`)
+  const packedListing = await packedEngine.answer(['dag', 'list'], engineIo)
+  evidence.calls.writtenDagListPackedEngine = { code: packedListing.code, text: packedListing.stdout }
+  if (packedListing.code !== 0 || writtenListing.text.trim() !== packedListing.stdout.trim()) {
+    throw new Error('the Codex graph reading after the planning writes does not match the packed shared engine byte for byte')
+  }
+  // The next planning-write checkpoint: refusals below are judged against this state.
+  const workspaceBeforeRefusals = snapshotTree(workspace)
+
   const refusals = [
-    ['dispatch', { word: 'dispatch', args: ['demo'], cwd: workspace }],
-    ['dispatch json without dry-run', { word: 'dispatch', args: ['demo', '--json'], cwd: workspace }],
-    ['advance', { word: 'advance', args: ['--cycle', 'demo', '--json'], cwd: workspace }],
-    ['hold', { word: 'hold', args: [ws.betaId, '--cycle', 'demo'], cwd: workspace }],
-    ['settle', { word: 'settle', args: [ws.alphaId, '--json'], cwd: workspace }],
-    ['init', { word: 'init', cwd: workspace }],
-    ['configSet', { word: 'config', args: ['set', 'code', 'off'], cwd: workspace }],
-    ['dagAdd', { word: 'dag', args: ['add', 'Should not exist'], cwd: workspace }],
-    ['cycle preflight not a write', { word: 'cycle', args: ['create', 'injected', '--title', 'Injected'], cwd: workspace }],
-    ['settle dry-run', { word: 'settle', args: [ws.alphaId, '--dry-run'], cwd: workspace }],
+    ['dispatch', { word: 'dispatch', args: ['demo'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['dispatch json without dry-run', { word: 'dispatch', args: ['demo', '--json'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['advance', { word: 'advance', args: ['--cycle', 'demo', '--json'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['hold', { word: 'hold', args: [ws.betaId, '--cycle', 'demo'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['settle', { word: 'settle', args: [ws.alphaId, '--json'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['init', { word: 'init', cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['config set --global (home layer)', { word: 'config', args: ['set', 'parallel', '2', '--global'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['config unset', { word: 'config', args: ['unset', 'code'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['dag update', { word: 'dag', args: ['update', ws.alphaId, '--title', 'Hacked'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['cycle add (coloring existing nodes)', { word: 'cycle', args: ['add', 'demo', ws.alphaId], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['node rm', { word: 'node', args: ['rm', ws.alphaId], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
+    ['docs smuggled onto a read', { word: 'dag', args: ['list'], cwd: workspace, docs: { x: { intention: 'no' } } }, 'smuggled write'],
+    ['settle dry-run', { word: 'settle', args: [ws.alphaId, '--dry-run'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
   ]
-  for (const [label, args] of refusals) {
+  for (const [label, args, expected] of refusals) {
     const refused = await codexCall(`refused:${label}`, args)
-    if (!refused.isError || !refused.text.includes('Refused by the Codex SuperWorker read-only phase-1 entry')) {
+    if (!refused.isError || !refused.text.includes(expected)) {
       throw new Error(`Codex call ${label} was not refused: isError=${refused.isError} ${refused.text.slice(0, 300)}`)
     }
   }
   const workspaceAfter = snapshotTree(workspace)
-  const unchanged = JSON.stringify(workspaceAfter) === JSON.stringify(workspaceBefore)
+  const unchanged = JSON.stringify(workspaceAfter) === JSON.stringify(workspaceBeforeRefusals)
   evidence.checks.workspaceUnchanged = unchanged
-  if (!unchanged) throw new Error('a Codex tool call changed the isolated sample workspace')
+  if (!unchanged) throw new Error('a refused Codex tool call changed the isolated sample workspace')
   evidence.checks.workspaceFileCount = Object.keys(workspaceAfter).length
   evidence.checks.codexEventsObserved = server.events.length
   // The isolation promise, checked at the very end: the real user's config.toml is byte for byte

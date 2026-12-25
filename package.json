@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "SuperWorker as a local Codex plugin: bundled DSH engine and skills, one read-only superworker stdio tool.",
+  "description": "SuperWorker as a local Codex plugin: bundled DSH engine and skills, one planning superworker stdio tool.",
   "engines": {
     "node": ">=26"
   },

@@ -7,7 +7,8 @@ import { McpClient } from './helpers/mcp-client.mjs'
 import { createSampleWorkspace, loadEngine, snapshotTree } from './helpers/sample.mjs'
 import { REPO_ROOT, VENDOR_ROOT, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
 import {
-  READ_ONLY_SUBVERBS, READ_ONLY_TOP, argvOf, dispatchRehearsalReading, evaluatePolicy, hostGitRunner, isHelpOnly, phaseOneHelpNotice,
+  PLANNING_HELPER_WORD, PLANNING_WRITE_SUBVERBS, READ_ONLY_SUBVERBS, READ_ONLY_TOP,
+  argvOf, dispatchRehearsalReading, evaluatePolicy, hostGitRunner, isHelpOnly, planningHelpNotice,
 } from '../mcp/superworker-mcp.mjs'
 
 const upstream = findUpstream()
@@ -64,44 +65,51 @@ after(async () => {
   if (base !== undefined) rmSync(base, { recursive: true, force: true })
 })
 
-test('the plugin server exposes exactly one read-only superworker tool and answers help/version', async () => {
+test('the plugin server exposes exactly one planning superworker tool and answers help/version', async () => {
   const init = await client.initialize()
   assert.equal(init.result.serverInfo.name, 'codex-superworker')
   assert.equal(init.result.serverInfo.version, JSON.parse(readFileSync(join(REPO_ROOT, 'plugin.json'), 'utf8')).version)
   const tools = await client.listTools()
   assert.equal(tools.length, 1)
   assert.equal(tools[0].name, 'superworker')
-  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'cwd', 'help', 'word'])
-  assert.equal(tools[0].annotations.readOnlyHint, true)
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'cwd', 'docs', 'help', 'word'])
+  // The tool writes the plan now: it must not claim to be read-only.
+  assert.equal(tools[0].annotations.readOnlyHint, false)
+  assert.equal(tools[0].title, 'SuperWorker (planning)')
+  assert.match(tools[0].description, /cycle create/)
+  assert.match(tools[0].description, /node docs/)
+  assert.match(tools[0].description, /Claim, launch, real dispatch/)
 
-  const notice = phaseOneHelpNotice('zh')
+  const notice = planningHelpNotice('zh')
   const noticePrefix = `${notice}\n\n`
   const bodyOf = (result, label) => {
     assert.equal(result.isError, false, label)
-    assert.ok(result.text.startsWith(noticePrefix), `${label} must lead with the phase-1 read-only notice`)
+    assert.ok(result.text.startsWith(noticePrefix), `${label} must lead with the planning-entry notice`)
     return result.text.slice(noticePrefix.length)
   }
-  // The tool's help surfaces must let a caller distinguish phase-1 availability from upstream
-  // reference text: the notice names the allowed words and the refused writes, then preserves
-  // the upstream help body verbatim as reference.
+  // The tool's help surfaces must let a caller distinguish entry availability from upstream
+  // reference text: the notice names the open read-back words, the planning writes and the
+  // refused dispatch/close words, then preserves the upstream help body verbatim as reference.
   for (const token of [
     '`help:true`', '`version`', '`doctor`（不含 `--fix`）', '`plan`',
     '`dag list|info|context|search|open|validate|help`', '`cycle list|current|show|preflight`',
     '`config list|get|describe`', '`session show|list`', '`instruction list`', '`spark list`',
     '`hosts`', '`hosts --models <host>`', '`dispatch <cycle> --dry-run`',
-    '不带 `--dry-run` 的 `dispatch`', '`advance`', '`hold`', '`config set`', '`spark add`', '`doctor --fix`',
+    '建线 `cycle create`', '批量建点 `dag add`', '连边 `dag depend`', '`config set`', '`node docs`',
+    '不带 `--dry-run` 的 `dispatch`', '`advance`', '`hold`', '`config unset`', '`config set --global`',
+    '`dag update`', '`cycle start`', '`spark add`', '`doctor --fix`',
   ]) {
-    assert.ok(notice.includes(token), `phase-1 help notice names ${token}`)
+    assert.ok(notice.includes(token), `planning help notice names ${token}`)
   }
   assert.match(notice, /仅作只读参照/)
-  assert.match(notice, /都会?被拒绝|一律被拒绝/)
-  assert.match(notice, /不写台账、不认领或占位、不开会话、不排队、不转发/)
+  assert.match(notice, /一律被拒绝|被拒绝/)
+  assert.match(notice, /不认领或占位、不开会话、不排队、不转发/)
   assert.match(notice, /列得出模型不代表已具备执行能力/)
   assert.match(notice, /本入口不会派发任何任务|不会派发任何任务/)
   assert.match(notice, /不构成运行任务的授权/)
-  assert.match(phaseOneHelpNotice('en'), /Codex phase-1 read-only help/)
-  assert.match(phaseOneHelpNotice('en'), /never authorizes running tasks/)
-  assert.match(phaseOneHelpNotice('en'), /listing a model does not mean execution capability exists/)
+  assert.match(planningHelpNotice('en'), /Codex planning-entry help/)
+  assert.match(planningHelpNotice('en'), /never authorizes running tasks/)
+  assert.match(planningHelpNotice('en'), /listing a model does not mean execution capability exists/)
 
   const index = await client.callTool({ help: true })
   assert.equal(index.isError, false)
@@ -118,10 +126,13 @@ test('the plugin server exposes exactly one read-only superworker tool and answe
   assert.match(dagHelp.text, /usage: dag \[-h\]/)
 
   const callHelp = await client.callTool({ word: 'dag', args: ['add'], help: true })
-  // `dag add` is a write sub-verb: its help is refused rather than showing runnable upstream usage.
-  assert.equal(callHelp.isError, true)
-  assert.match(callHelp.text, /Refused by the Codex SuperWorker read-only phase-1 entry: `dag add` is not a read-only query/)
-  assert.doesNotMatch(callHelp.text, /usage: dag add/)
+  // `dag add` is an open planning write: its help answers the upstream usage page like every
+  // open sub-verb's, with the notice leading.
+  assert.equal(callHelp.isError, false)
+  const dshAddHelp = await dshEngine.answer(['dag', 'add', '--help'], dshIo)
+  assert.equal(dshAddHelp.code, 0, dshAddHelp.stderr)
+  assert.equal(bodyOf(callHelp, 'dag add help'), dshAddHelp.stdout)
+  assert.match(callHelp.text, /usage: dag add/)
   const listHelp = await client.callTool({ word: 'dag', args: ['list', '--help'], cwd: ws.root })
   const dshListHelp = await dshEngine.answer(['dag', 'list', '--help'], dshIo)
   assert.equal(dshListHelp.code, 0)
@@ -143,9 +154,17 @@ test('the plugin server exposes exactly one read-only superworker tool and answe
   assert.match(dispatchHelp.text, /only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed/)
   const updateHelp = await client.callTool({ word: 'dag', args: ['update'], help: true })
   assert.equal(updateHelp.isError, true)
-  assert.match(updateHelp.text, /`dag update` is not a read-only query/)
+  assert.match(updateHelp.text, /`dag update` is not an open query/)
+  const nodeRmHelp = await client.callTool({ word: PLANNING_HELPER_WORD, args: ['rm'], help: true })
+  assert.equal(nodeRmHelp.isError, true)
+  assert.match(nodeRmHelp.text, /`node rm` is not an open planning write/)
+  const nodeHelp = await client.callTool({ word: PLANNING_HELPER_WORD, args: ['docs'], help: true, cwd: ws.root })
+  assert.equal(nodeHelp.isError, false)
+  assert.ok(nodeHelp.text.startsWith(noticePrefix), 'node docs help leads with the entry notice')
+  assert.match(nodeHelp.text, /usage: node docs/)
+  assert.doesNotMatch(nodeHelp.text, /usage: dag/)
 
-  // The newly exposed planning words answer their own help pages like every read-only word.
+  // The open planning words answer their own help pages like every read-only word.
   const hostsHelp = await client.callTool({ word: 'hosts', help: true })
   const dshHostsHelp = await dshEngine.answer(['hosts', '--help'], dshIo)
   assert.equal(dshHostsHelp.code, 0, dshHostsHelp.stderr)
@@ -318,7 +337,7 @@ test('missing workspace and bad parameters give explicit errors without falling 
   assert.deepEqual(snapshotTree(ws.root), beforeSnap, 'error paths must not write to the sample')
 })
 
-test('read-only policy is decided by word/sub-verb before any help flag and never by raw tokens', () => {
+test('policy is decided by word/sub-verb before any help flag and never by raw tokens', () => {
   // Allowed surface: every declared word/sub-verb plus its help form.
   for (const word of READ_ONLY_TOP) {
     assert.equal(evaluatePolicy([word]).allowed, true, word)
@@ -331,9 +350,38 @@ test('read-only policy is decided by word/sub-verb before any help flag and neve
     }
     assert.equal(evaluatePolicy([word, '--help']).allowed, true, `${word} --help`)
   }
+  // The planning-write tier: line/node/edge creation and in-workspace selection writes.
+  for (const [word, subverbs] of Object.entries(PLANNING_WRITE_SUBVERBS)) {
+    for (const sub of subverbs) {
+      const policy = evaluatePolicy([word, sub, 'x'])
+      assert.equal(policy.allowed, true, `${word} ${sub}`)
+      assert.equal(policy.scope, 'workspace-write', `${word} ${sub} scope`)
+      assert.equal(evaluatePolicy([word, sub, '--help']).allowed, true, `${word} ${sub} --help`)
+    }
+  }
+  // The plugin helper word exposes only `node docs`.
+  assert.deepEqual(evaluatePolicy(['node', 'docs']).scope, 'workspace-write')
+  assert.equal(evaluatePolicy(['node']).allowed, true)
+  assert.equal(evaluatePolicy(['node', '--help']).allowed, true)
+  assert.equal(evaluatePolicy(['node', 'rm', 'x']).allowed, false)
+  // `config set --global` writes the user home: refused in every spelling before `--`.
+  for (const argv of [
+    ['config', 'set', 'parallel', '2', '--global'],
+    ['config', 'set', 'parallel', '2', '--global=1'],
+    ['config', 'set', 'model', 'm', '--host', 'dsh', '--global'],
+    ['config', 'set', '--global', 'parallel', '2'],
+    ['config', 'set', 'parallel', '2', '--cycle', 'demo', '--global'],
+  ]) {
+    const policy = evaluatePolicy(argv)
+    assert.equal(policy.allowed, false, `refused: ${argv.join(' ')}`)
+    assert.match(policy.reason, /--global.*user home|user home/)
+  }
+  // A `--global` parked after the terminator is a positional, not a layer choice: the engine's
+  // own usage error handles it, so the line stays an allowed (failing) config set.
+  assert.equal(evaluatePolicy(['config', 'set', 'parallel', '2', '--', '--global']).allowed, true)
   assert.equal(evaluatePolicy(['doctor', '--fix']).allowed, false)
   assert.equal(evaluatePolicy(['doctor', '--fix', '--help']).allowed, false)
-  // The phase-2 planning surface: discovery, preflight and the dry-run rehearsal are allowed;
+  // The rehearsal surface: discovery, preflight and the dry-run rehearsal are allowed;
   // a real dispatch (or any misspelling of the rehearsal flag) is not.
   for (const argv of [
     ['hosts'], ['hosts', '--json'], ['hosts', '--models', 'dsh'], ['hosts', '--help'],
@@ -383,10 +431,12 @@ test('read-only policy is decided by word/sub-verb before any help flag and neve
     assert.equal(isHelpOnly({ word, help: true }, [word, '--help']), false, `${word} help is not authorization`)
   }
 
+  // Every write sub-verb that stayed closed: claims, launch, graph surgery, relay and plugin
+  // writes. `dag add`/`dag depend`, `cycle create` and `config set` are open now (asserted above).
   const sideEffectSubverbs = {
-    dag: ['add', 'split', 'rm', 'update', 'depend', 'undepend', 'status', 'approve', 'revive'],
-    cycle: ['create', 'start', 'add', 'pause', 'resume', 'rename', 'close', 'retry', 'rm'],
-    config: ['set', 'unset'],
+    dag: ['split', 'rm', 'update', 'undepend', 'status', 'approve', 'revive'],
+    cycle: ['start', 'add', 'pause', 'resume', 'rename', 'close', 'retry', 'rm'],
+    config: ['unset'],
     session: ['delete', 'prune'],
     instruction: ['add', 'resolve', 'rm', 'revive'],
     spark: ['add', 'promote', 'done', 'drop'],
@@ -445,7 +495,7 @@ test('Object.prototype property names are unknown words refused at the entry in 
       assert.equal(result.isError, true, `${word} / ${shape} must be refused: ${result.text}`)
       assert.match(
         result.text,
-        /^Refused by the Codex SuperWorker read-only phase-1 entry: unknown or unavailable word/,
+        /^Refused by the Codex SuperWorker planning entry: unknown or unavailable word/,
         `${word} / ${shape} must be refused by the entry's own policy`,
       )
       assert.ok(result.text.includes(`unknown or unavailable word \`${word}\``), `${word} / ${shape} names the refused word`)

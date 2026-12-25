@@ -108,7 +108,7 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   }
   // Scripted adaptations are recorded against the files they touched.
   assert.deepEqual(byPath.get('skills/sw-route/SKILL.md').adaptations, [
-    'banner:phase1-readonly',
+    'banner:planning-entry',
     'zh-route-step5-no-launch',
     'zh-route-boundary-no-launch',
     'zh-route-flow-phase1',
@@ -124,7 +124,7 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
     'qualify:phase1-action-lines',
   ])
   assert.deepEqual(byPath.get('skills/sw-conduct/SKILL.md').adaptations, [
-    'banner:phase1-readonly',
+    'banner:planning-entry',
     'zh-conduct-redline-no-relay',
     'zh-conduct-duty-no-relay',
     'zh-conduct-mode-auto-no-relay',
@@ -319,7 +319,7 @@ test('sync supports the English overlay set as well as Chinese', (t) => {
   assert.ok(manifest.skills.every((skill) => skill.lang === 'en'))
   const route = readFileSync(join(target, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(target, 'skills/sw-conduct/SKILL.md'), 'utf8')
-  assert.match(route, /Codex phase-1 boundary/)
+  assert.match(route, /Codex planning-entry boundary/)
   assert.match(route, /In Codex phase 1 nothing launches/)
   assert.match(conduct, /Not executed in Codex phase 1/)
   assert.doesNotMatch(readFileSync(join(target, 'skills/sw-route/docs/cycle-launch.md'), 'utf8'), /```pwsh\n\s*advance --json/)

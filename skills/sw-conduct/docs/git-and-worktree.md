@@ -55,7 +55,7 @@ git commit -m "chore: untrack the superworker ledger"
 
 ## 二、`worktree_mode` 与 Fork / 合回规程（上游语义；Codex 第一阶段不执行/不开放）
 
-`worktree_mode`（在 `config describe` 中查看生效值，修改用 `config set worktree_mode <值>`）三档行为：（上游语义；Codex 第一阶段不执行/不开放）
+`worktree_mode`（在 `config describe` 中查看生效值，修改用 `config set worktree_mode <值>`）三档行为：
 
 | 档位 | 行为 |
 |---|---|

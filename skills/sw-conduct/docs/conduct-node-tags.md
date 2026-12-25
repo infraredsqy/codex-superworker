@@ -18,7 +18,7 @@
 
 - **`cycle start <slug> --nodes <ids>`**：建线、染色、并钉住其中就绪的节点（同时写下默认线指针 `current`）。（上游语义；Codex 第一阶段不执行/不开放）
 - **`cycle add <line> <node…>`**：把节点染进线而不认领——这正是收编 `unassigned` 的动作。（上游语义；Codex 第一阶段不执行/不开放）
-- **`dag add <title> --cycle <line>`**：新节点出生即入线；不带旗标则保持 `unassigned`。（上游语义；Codex 第一阶段不执行/不开放）
+- **`dag add <title> --cycle <line>`**：新节点出生即入线；不带旗标则保持 `unassigned`。
 - **`hold <node> --cycle <line>`**：染色加认领一步到位。（上游语义；Codex 第一阶段不执行/不开放）
 - **排他归属**：一个未完成节点同一时刻只归属一条线，按子图与认领双重把关。`cycle add`、`hold`、`dag add --cycle` 都过这道闸——节点已被别的线染色或持有时当场拒绝，并点名那条线。（上游语义；Codex 第一阶段不执行/不开放）
 

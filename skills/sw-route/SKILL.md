@@ -4,7 +4,7 @@ description: 手动维护依赖图：退一步对齐需求，拆分为节点、�
 disable-model-invocation: true
 ---
 
-> **Codex 第一阶段边界（本插件生产入口，优先于下文）**：当前 Codex 插件只提供**只读入口**——帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）。所有写入、认领、收尾、真实派发与接力命令（包括 `init`、`config set`、`dag add`、`cycle start`、`hold`、`handoff`、`settle`、不带 `--dry-run` 的 `dispatch`、`advance` 等）都会被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及写入、建节点/改图、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明本阶段未开放。
+> **Codex 规划入口边界（本插件生产入口，优先于下文）**：当前 Codex 插件经唯一 `superworker` 工具开放**规划面**——读回：帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）；规划写入：建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目/线/节点层，`--global` 拒绝）、节点意图与规格 `node docs`。规划写入只作用于 cwd 指定的工作区。认领、起跑、真实派发、收尾结算、接力与提交推送（`init`、`hold`、`dispatch` 真实、`settle`、`advance`、`handoff`、`dag rm/update/split/status/approve/revive/undepend`、`cycle start/add/close/...`、`config unset`、`git commit/push` 等）仍被入口拒绝；不会开会话、排队、占位，也不会转发给 DSH、Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及起跑/派发、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明未开放。（上游语义；Codex 第一阶段不执行/不开放）
 
 # sw-route
 
@@ -16,7 +16,7 @@ disable-model-invocation: true
 
 你扮演**产品经理 / 设计师**：负责把想法聊清楚、把依赖图维护准确，把实现细节留给下游（`sw-conduct`）。
 
-- **需求落图**（上游语义；Codex 第一阶段只读，不建节点、不写台账、不执行/不开放）：对齐目标、分析价值与依赖，确认后落成节点
+- **需求落图**（规划写入经唯一 `superworker` 工具执行；起跑与派 subagent 按第一阶段边界不执行）：对齐目标、分析价值与依赖，确认后落成节点
 - **改图**：增删节点、修改属性（标题/`mode`/`weight`）、增删依赖边、改状态、拆分未开始节点（`dag split <node> --from-file <子图.json>`）及染线（`cycle add` / `dag add --cycle`）（上游语义；Codex 第一阶段不执行/不开放）
 - **查图**：列出图结构、查看就绪节点与单个节点状态
 
@@ -24,7 +24,7 @@ disable-model-invocation: true
 
 先判别用户请求属于哪种场景，只走对应分支、只读需要的模块：
 
-> **Codex 第一阶段流程限定**：以下流程中只有「纯查图」分支可按只读查询执行；改图、建图、落节点、配置写入、派 subagent 与提交推送都是上游语义，本阶段不执行/不开放，遇到这类请求只如实向用户说明未开放。
+> **Codex 规划入口流程限定**：以下流程中「纯查图」按只读查询执行；「改图」「已收敛建图」「需求未收敛」分支里的规划写入（建线、建点、连边、节点规格、选型）可经唯一 `superworker` 工具执行；起跑/派发、派 subagent 执行任务与提交推送是上游语义，本阶段不执行/不开放，遇到这类请求只如实向用户说明未开放。（上游语义；Codex 第一阶段不执行/不开放）
 
 | 场景 | 路径 |
 |---|---|
@@ -36,12 +36,12 @@ disable-model-invocation: true
 ### 第一步：读上下文
 
 1. 读项目 `docs/` 与相关规格文档。
-2. **冷启动初始化**（上游语义；Codex 第一阶段不执行/不开放）：若当前工作区无 `.superworker/` 台账，上游会先执行 `init`（工作区根目录有歧义时先向用户确认）。本阶段 `init`/`register`/`migrate` 均被只读入口拒绝，缺台账时只如实说明尚未初始化、无法建图或查询，不得改用命令行或其他宿主建台账。
+2. **冷启动初始化**（上游语义；Codex 第一阶段不执行/不开放）：若当前工作区无 `.superworker/` 台账，上游会先执行 `init`（工作区根目录有歧义时先向用户确认）。本阶段 `init`/`register`/`migrate` 均被规划入口拒绝，缺台账时只如实说明尚未初始化、无法建图或查询，不得改用命令行或其他宿主建台账。
 3. **核对配置与任务匹配度**：
    - 运行 `config describe --verbose`（查未激活旋钮加 `--all`，查单项用 `config get <键…>`）一次读齐生效旋钮、合法取值与 `guides:` 路径。
    - **每次建图或开新线 / 节点时，双向核对生效配置与本批任务性质是否匹配**（如非代码任务沿用 `code = on`，或非代码工作区开脚本/代码任务沿用 `code = off`），发现错配留待第三步显式确认，禁止静默沿用。
-   - 需调整未在工作区落盘的旋钮时，参考 `config describe` 只问一次并给建议，由用户拍板后用 `config set` 写入 `.superworker/config.json`（**禁止写入项目根 `AGENTS.md` / `CLAUDE.md`**）。（上游语义；Codex 第一阶段不执行/不开放）
-   - **涉及跨宿主 / 多模型路由时**：先读 [`docs/cross-host.md`](docs/cross-host.md) 再探测宿主与配置模型。若 `config describe` 返回了 `roster:` 块，按其中保存的 `(host, model)` 偏好选型（常规规划期间不要顺手改写花名册）。（跨宿主探测、路由配置与花名册写入均为上游语义；Codex 第一阶段不执行/不开放）
+   - 需调整未在工作区落盘的旋钮时，参考 `config describe` 只问一次并给建议，由用户拍板后用 `config set` 写入 `.superworker/config.json`（**禁止写入项目根 `AGENTS.md` / `CLAUDE.md`**）。
+   - **涉及跨宿主 / 多模型路由时**：先读 [`docs/cross-host.md`](docs/cross-host.md) 再探测宿主与配置模型。若 `config describe` 返回了 `roster:` 块，按其中保存的 `(host, model)` 偏好选型（常规规划期间不要顺手改写花名册）。（宿主探测与 `config set` 选型写入（工作区层）可经唯一工具执行；`roster` 花名册写入与跨端派发是上游语义，Codex 第一阶段不执行/不开放）
 4. **读图与 cycle 状态**：运行 `dag list`、`cycle list`、`cycle current` 摸清未完成节点（`unassigned` / `in flight`）与在跑的线（命令细节见下方「查询模式」）。
 5. **浏览脑洞池**：运行 `spark list`（`--status promoted` 可回看已转化项），挑出本轮相关 `open` 想法，避免重复建节点。
 
@@ -56,18 +56,18 @@ disable-model-invocation: true
 把拆解方案连同「落笔前压缩」结果整份呈现给用户一次性确认（价值、拆分/合并、依赖、执行路径、归线、`mode` 与 `weight`）。给出明确选项（如方案 A/B），不表述为既成事实；用户打断则重新确认。
 
 **两条必查确认红线：**
-- **配置错配必须显式确认**：若第一步发现本批任务性质与 `config describe` 生效配置双向错配，在确认项中明确列出建议覆写的 `--cycle` / `--node` 配置，由用户拍板后再通过 `config set` 落盘。（上游语义；Codex 第一阶段不执行/不开放）
-- **离开当前宿主的执行必须获得明确批准**：凡将节点或 cycle 路由到**非当前宿主**执行，按 [`docs/cross-host.md`](docs/cross-host.md) 附「节点 / 线 → 目标宿主 → 模型名称与 ID」分配表并提醒各平台配额与计费独立（命中 `roster:` 条目时一并带出其中的成本或风险提醒）；**取得用户明确批准后才能写入配置和创建节点**（上游语义；Codex 第一阶段不执行/不开放）。
+- **配置错配必须显式确认**：若第一步发现本批任务性质与 `config describe` 生效配置双向错配，在确认项中明确列出建议覆写的 `--cycle` / `--node` 配置，由用户拍板后再通过 `config set` 落盘。
+- **离开当前宿主的执行必须获得明确批准**：凡将节点或 cycle 路由到**非当前宿主**执行，按 [`docs/cross-host.md`](docs/cross-host.md) 附「节点 / 线 → 目标宿主 → 模型名称与 ID」分配表并提醒各平台配额与计费独立（命中 `roster:` 条目时一并带出其中的成本或风险提醒）；**取得用户明确批准后才能写入配置和创建节点**（经唯一工具执行：`config set` 工作区层与建点可写；起跑与派发仍是上游语义，Codex 第一阶段不执行/不开放）。
 
 拆活时核对四件事：
 - **价值与交付单元尺寸**：确认必要性；节点以「能独立验收整体结果」为下界、「单次 Execute 能做完主体、留边角给 Review-Fix」为上界，不把需要整体对齐的产物切碎。
 - **关系与依赖边**：核查与已有节点是同属、前后置、共享前置还是独立（「独立」需查证）。**改动同一批文件的两个节点必须连先后边**（以实际落盘文件为准，不确定时派 subagent 查）；文件冲突靠加边解决，不靠调低 `parallel`，两两冲突成环则合并为一个节点。（上游语义；Codex 第一阶段不执行/不开放）
-- **归线（cycle）**：一个未完成节点同一时刻只归属一条线，未染线的节点不会被调度。请用户二选一——**并入已有线**或**新开一条线**（具体命令见 [`docs/cycle-launch.md`](docs/cycle-launch.md)），并一并拍板第一步查出的 `unassigned` 节点去向。（归线/开线的写入属上游语义；Codex 第一阶段不执行/不开放）
+- **归线（cycle）**：一个未完成节点同一时刻只归属一条线，未染线的节点不会被调度。请用户二选一——**并入已有线**或**新开一条线**（具体命令见 [`docs/cycle-launch.md`](docs/cycle-launch.md)），并一并拍板第一步查出的 `unassigned` 节点去向。（新开线 `cycle create` 与出生染线 `dag add --cycle` 可经唯一工具执行；把已有节点染入线 `cycle add`、起跑与交钥匙是上游语义，Codex 第一阶段不执行/不开放）
 - **接手脑洞**：本轮接手了 `spark list` 里的停泊想法时，节点落定后逐个执行 `spark promote <id> --node <node-id>` 或 `--cycle <线名>` 保留来源。（上游语义；Codex 第一阶段不执行/不开放）
 
 #### 为每项任务选路
 
-> **Codex 第一阶段选路限定**：下表与「落笔前压缩」是上游选路语义；本阶段不派 subagent 执行任务、不建节点/不改图、不写任何台账，只能按只读查询汇报现状。
+> **Codex 第一阶段选路限定**：下表与「落笔前压缩」是上游选路语义；本阶段不派 subagent 执行任务；「进图」的规划写入（建点、出生染线、连边、节点规格）可经唯一 `superworker` 工具执行，台账写入只走工具。
 
 | 路径 | 适用条件 |
 |---|---|
@@ -99,19 +99,19 @@ disable-model-invocation: true
 
 ### 第四步：落地
 
-> **Codex 第一阶段落地限定（优先于本小节全部条目）**：本阶段只允许只读查询。以下「执行『现在就做』/新增节点/修改图」都是上游写入与执行循环语义：不派 subagent 执行任务、不执行 `dag add --from-file` 或其他 `dag`/`cycle`/`config` 写入、不改图或删节点、不提交；遇到这类请求只如实向用户说明未开放。
+> **Codex 规划入口落地限定（优先于本小节全部条目）**：本小节的规划写入——新增节点（`dag add`，含 `--from-file` 批量与 `--cycle` 出生染线）、连边（`dag depend`）、写节点 `intention.md`/`spec.md`（`node docs`）、选型写入（`config set` 工作区层）——都可经唯一 `superworker` 工具执行；「执行『现在就做』」派 subagent 执行任务、起跑、删节点/改属性/去边/改状态等图手术（`dag rm/update/split/status/approve/revive/undepend`）与提交推送是上游语义，Codex 第一阶段不执行/不开放，遇到这类请求只如实向用户说明。
 
 管线命令统一经 `superworker` 工具调用（传 `word`、`args`，查手册传 `help: true`）；互不依赖的调用可同消息批量发出，参数以 `dag --help` 为准。
 
 - **执行「现在就做」**：按 [`../shared/subagents.md`](../shared/subagents.md) 检查并发上限后派 subagent 执行（**subagent 只改文件，不提交**）。常见类型：文档追平现状（`code = on && doc_sync = on` 时按 `guides:` 中 `code.md` 同目录 `doc-sync.md` 执行）、零行为小改、一次性探针、盘点复现、仓库卫生、`config set`、记录债、选型对比回填 spec。（上游语义；Codex 第一阶段不执行/不开放）
-- **新增节点**：**落笔前先读 [`docs/node-spec.md`](docs/node-spec.md)**（含 `intention.md` / `spec.md`、`method:` 清债节点、标题/建点/连边规范）→ 执行 `dag add --from-file` 并写入节点文件 → 向用户汇报新节点及其上下游拓扑。（上游语义；Codex 第一阶段不执行/不开放）
-- **修改图**：标题、`mode`、`weight` 均可改。连边、去边、删节点前先查上下游并告知用户受影响连接，改完复核拓扑。删节点会连带删除 spec，存在下游依赖时工具会拒绝，仅用户明确要求「连边一起断」才绕过。节点自身状态仅 `todo` / `shelved` / `completed`，禁止替 `sw-conduct` 手动标 `completed`。（以上修改图动作均为上游语义；Codex 第一阶段只读，不执行改图、连边、删节点或任何写入）
+- **新增节点**：**落笔前先读 [`docs/node-spec.md`](docs/node-spec.md)**（含 `intention.md` / `spec.md`、`method:` 清债节点、标题/建点/连边规范）→ 执行 `dag add --from-file` 并写入节点文件 → 向用户汇报新节点及其上下游拓扑。
+- **修改图**：标题、`mode`、`weight` 均可改。连边、去边、删节点前先查上下游并告知用户受影响连接，改完复核拓扑。删节点会连带删除 spec，存在下游依赖时工具会拒绝，仅用户明确要求「连边一起断」才绕过。节点自身状态仅 `todo` / `shelved` / `completed`，禁止替 `sw-conduct` 手动标 `completed`。（其中删节点、改属性、去边、改状态等图手术是上游语义，Codex 第一阶段不执行；新增连边 `dag depend` 与建点 `dag add` 可经唯一工具执行）
 
 ### 第五步：收尾
 
-看用户是否要求立刻起跑。**Codex 第一阶段一律不起跑**：
-- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start/create/add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被只读入口拒绝，宿主不会开新会话；`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、DSH、Antigravity 或后台服务代跑。只向用户如实说明只读入口可以查图、校验与预演，但落线、起跑与交钥匙尚未开放；[`docs/cycle-launch.md`](docs/cycle-launch.md) 仅作上游语义的只读参考（已由 Codex 适配覆盖）。（上游语义；Codex 第一阶段不执行/不开放）
-- **暂不起跑**：不落线、不起跑；本阶段同样不写入图或记录，只做只读查询与汇报。
+看用户是否要求立刻起跑。**Codex 本入口只做规划，不起跑**：
+- **立刻起跑（上游默认）**：**本阶段不执行**。`cycle start`、`cycle add`、`hold`、`dispatch`（真实派发）与 `advance` 都会被规划入口拒绝，宿主不会开新会话；建线（`cycle create`）、建点与出生染线（`dag add --cycle`）、连边（`dag depend`）、选型（`config set` 工作区层）与节点规格（`node docs`）这些规划写入可以经唯一工具完成，但落线之后的起跑与交钥匙不开放。`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的只读校验/预演，不起跑。不得改用命令行、DSH、Antigravity 或后台服务代跑；只向用户如实说明起跑与交钥匙尚未开放。[`docs/cycle-launch.md`](docs/cycle-launch.md) 已按 Codex 规划入口适配：建线与校验可执行，起跑仍是上游语义参考。（上游语义；Codex 第一阶段不执行/不开放）
+- **暂不起跑**：完成规划写入（建线、建点、连边、节点规格、选型）后收在只读汇报：用 `plan` / `cycle preflight` 读回就绪计划并向用户确认，不执行任何起跑动作。
 
 **提交**：仅提交「现在就做」的项目产物（`docs:` / `style:` / `chore:`）。`.superworker/` 属本机台账（`init` 已写入 `info/exclude`），绝不 `git add` 进项目仓库；记录历史使用 `.superworker/.git`。（上游语义；Codex 第一阶段不执行/不开放）
 
@@ -121,7 +121,7 @@ disable-model-invocation: true
 
 ## 边界
 
-- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话；上游语义；Codex 第一阶段不执行/不开放）。不亲自执行节点或改工程代码。
+- **sw-route（你）**：维护依赖图、编写 `intention.md` / `spec.md`、`config set`，以及经确认后的落线与起跑触发（只开出 `/sw-conduct` 会话）。规划面写入（建线、建点/批量建点、连边、节点规格、选型）可经唯一 `superworker` 工具执行；起跑触发与 `/sw-conduct` 会话开启是上游语义（上游语义；Codex 第一阶段不执行/不开放）。不亲自执行节点或改工程代码。
 - **sw-conduct**：消费节点并跑完准备 → 执行 → 按需复审修复 → 收尾。不造节点、不主动开线（仅兜底直接 `/sw-conduct`）。
 - 用户想深入讨论某节点实现细节 → 建议转 `/sw-conduct`。
 
