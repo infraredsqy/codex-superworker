@@ -29,15 +29,16 @@
  *   confirmed turn id is `unknown` — pending check, never disguised.
  * - **The delivery token gates the close-out.** The effective token is minted at send time and
  *   travels only inside the dispatched prompt; the record carries its SHA-256 (never the token),
- *   swapped in the same write that records the send — so only the chat that received the prompt
+ *   persisted before submission — so only the chat that received the prompt
  *   can present the token that closes this node out, in this process or after a restart.
  *
  * Standalone by construction: node builtins plus its sibling desktop library files only.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { DesktopDispatchError, buildTurnInput, confirmIdle, createDesktopThread, resolveModel, resolveProject, resolveSkill, verifyWorktreeAssociation } from './dispatch.mjs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { WORKSPACE_PERMISSIONS, DesktopDispatchError, buildTurnInput, confirmIdle, createDesktopThread, resolveModel, resolveProject, resolveSkill, verifyWorktreeAssociation } from './dispatch.mjs'
 import { connectDesktopSession } from './session.mjs'
 import { createProxyTransport } from './transport.mjs'
 
@@ -95,17 +96,47 @@ export function readDeliveryRecord(projectRoot, node) {
 function writeDeliveryRecord(projectRoot, record) {
   const path = deliveryRecordPathOf(projectRoot, record.node)
   mkdirSync(resolve(path, '..'), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+  const temp = `${path}.${randomBytes(12).toString('hex')}.tmp`
+  try {
+    writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx', mode: 0o600, flush: true })
+    renameSync(temp, path)
+  } finally {
+    try { unlinkSync(temp) } catch { /* moved into place or left for inspection */ }
+  }
   return path
 }
 
-/** Patch one existing record on disk; a missing record reads as null (bookkeeping stays explicit). */
+// Serialize only a node's read/change/replace, never a network call. A crashed writer's
+// lock is not a lease: its age alone cannot prove that another send is safe.
+async function updateDeliveryRecord(projectRoot, node, change) {
+  const lock = deliveryRecordPathOf(projectRoot, node) + '.lock'
+  for (let attempt = 0; ; attempt++) {
+    try {
+      mkdirSync(lock)
+      break
+    } catch (error) {
+      if (error.code === 'ENOENT') return null
+      if (error.code !== 'EEXIST') throw error
+      if (attempt >= 100) throw unknownOut('record-busy', `delivery record locked at ${lock}; check the original sender before proceeding`)
+      await delay(10)
+    }
+  }
+  try {
+    const record = readDeliveryRecord(projectRoot, node)
+    if (record === null || record.node !== node) return null
+    const patch = change(record)
+    if (patch === null) return record
+    const next = { ...record, ...patch }
+    writeDeliveryRecord(projectRoot, next)
+    return next
+  } finally {
+    rmdirSync(lock)
+  }
+}
+
+/** Merge the executing chat's close-out with any concurrent turn receipt. */
 export function patchDeliveryRecord(projectRoot, node, patch) {
-  const record = readDeliveryRecord(projectRoot, node)
-  if (record === null) return null
-  const next = { ...record, ...patch }
-  writeDeliveryRecord(projectRoot, next)
-  return next
+  return updateDeliveryRecord(projectRoot, node, () => patch)
 }
 
 /** Constant-time comparison of a presented token against the record's stored hash. */
@@ -134,7 +165,7 @@ export function gitMainRootOf(checkoutRoot) {
   if (match === null) return { ok: false, reason: `the .git file carries no gitdir pointer: ${gitEntry}` }
   const raw = match[1].trim()
   const gitdir = /^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('/') ? resolve(raw) : resolve(root, raw)
-  const marker = `${join('.git', 'worktrees')}\\`.toLowerCase()
+  const marker = join('.git', 'worktrees') + sep
   const at = gitdir.toLowerCase().indexOf(marker)
   if (at < 0) return { ok: false, reason: `the worktree gitdir does not point into a main .git/worktrees directory: ${gitdir}` }
   return { ok: true, repoRoot: resolve(gitdir.slice(0, at)), association: 'worktree' }
@@ -182,7 +213,6 @@ export function createDesktopExecutor(options = {}) {
     codexHome,
     env = process.env,
     modelProvider = null,
-    sandbox = 'danger-full-access',
     skillName = 'codex-superworker:sw-conduct',
     skillPluginId = 'codex-superworker@superworker-local',
     broadcastTimeoutMs = 5000,
@@ -215,7 +245,7 @@ export function createDesktopExecutor(options = {}) {
 
   /** The workspace association gate the chat target must pass before anything is created. */
   function verifyTarget() {
-    const association = verifyWorktreeAssociation({ workspaceRoot: chatCwd, repoRoot: root })
+    const association = verifyWorktreeAssociation({ workspaceRoot: chatCwd, repoRoot: root, requireBacklink: true })
     if (!association.ok) {
       throw refused('workspace-association', `the chat directory ${chatCwd} is not the ledger root ${root} nor a git worktree genuinely linked to it (${association.reason}) — nothing was created`)
     }
@@ -276,7 +306,7 @@ export function createDesktopExecutor(options = {}) {
           effort: selection.effort,
           modelProvider,
           name,
-          sandbox,
+          workspaceDelivery: true,
         })
         const placeholderHash = createHash('sha256').update(`pending:${dispatchId}`, 'utf8').digest('hex')
         const record = {
@@ -294,7 +324,7 @@ export function createDesktopExecutor(options = {}) {
           model: selection.model,
           effort: selection.effort,
           skill: { name: skill.name, pluginId: skill.pluginId, path: skill.path },
-          sandbox,
+          ...WORKSPACE_PERMISSIONS,
           modelProvider,
           tokenHash: placeholderHash,
           prompt: null,
@@ -339,14 +369,12 @@ export function createDesktopExecutor(options = {}) {
   /**
    * Phase 2 — the entry-called send, after the user confirmed the chat is visible and the line
    * carries `--visible`: re-verify the untouched fresh target, mint the effective delivery
-   * token, then start exactly one turn. The record's token hash is swapped in the same write
-   * that records the send outcome, so the prompt's token and the record agree in every state.
+   * token, then start exactly one turn. Claim the pending delivery on disk before turn/start
+   * so a crash or missing reply leaves a verifiable credential and no permission to resend.
    */
   async function sendDelivery({ node, cycle, visible = false } = {}) {
     const record = readDeliveryRecord(root, typeof node === 'string' ? node : '')
-    let sendTokenHash = null
-    let promptFingerprint = null
-    let startWritten = false
+    let claimed = false
     try {
       if (record === null) {
         throw refused('no-delivery-record', `no desktop delivery record for node ${JSON.stringify(node ?? '')} in this workspace — nothing was sent`)
@@ -366,12 +394,15 @@ export function createDesktopExecutor(options = {}) {
       if (record.broadcastObserved !== true) {
         throw refused('broadcast-unconfirmed', 'the shared service never confirmed broadcasting the chat (creation/naming events unseen), so the sidebar cannot be trusted to show it — reconcile read-only; nothing was sent')
       }
+      if (Object.entries(WORKSPACE_PERMISSIONS).some(([key, value]) => record[key] !== value)) {
+        throw refused('permission-mismatch', 'this pending chat has no verified workspace permission profile. Do not send to it')
+      }
       if (typeof record.skill?.path !== 'string' || !existsSync(record.skill.path)) {
         throw refused('skill-mismatch', `the selected installed skill file no longer exists: ${JSON.stringify(record.skill?.path ?? null)} — nothing was sent`)
       }
 
       const sendToken = randomBytes(24).toString('hex')
-      sendTokenHash = createHash('sha256').update(sendToken, 'utf8').digest('hex')
+      const sendTokenHash = createHash('sha256').update(sendToken, 'utf8').digest('hex')
       let session = null
       try {
         session = await openSession()
@@ -394,33 +425,51 @@ export function createDesktopExecutor(options = {}) {
           workspaceRoot: root,
         })
         const input = buildTurnInput({ text: turnText, skill: { name: record.skill.name, path: record.skill.path } })
-        promptFingerprint = { bytes: Buffer.byteLength(turnText, 'utf8'), sha256: createHash('sha256').update(turnText, 'utf8').digest('hex') }
-        startWritten = true
+        const prompt = { bytes: Buffer.byteLength(turnText, 'utf8'), sha256: createHash('sha256').update(turnText, 'utf8').digest('hex') }
+        // Two clients can both have seen an idle thread. Only the winner of this
+        // pending -> unknown transition may put the request on the wire.
+        const claim = await updateDeliveryRecord(root, node, current => {
+          if (current.dispatchId !== record.dispatchId || current.threadId !== record.threadId) {
+            throw refused('delivery-changed', 'the pending delivery changed during confirmation; nothing was sent by this client')
+          }
+          if (current.status === 'sent') return null
+          if (current.status !== 'created-pending-visible') {
+            throw refused('send-claimed', 'another sender claimed this delivery; reconcile the original request without resending')
+          }
+          return { status: 'unknown', unknownAt: now(), tokenHash: sendTokenHash, prompt }
+        })
+        if (!claim) throw refused('delivery-changed', 'the pending delivery disappeared during confirmation')
+        if (claim.status === 'sent') {
+          return { alreadySent: true, threadId: claim.threadId, turnId: claim.turnId, dispatchId: claim.dispatchId }
+        }
+        claimed = true
         const started = await session.call('turn/start', {
           threadId: record.threadId,
           input,
           model: record.model,
           effort: record.effort,
+          ...WORKSPACE_PERMISSIONS,
         }, { timeoutMs: Math.min(submissionTimeoutMs, 30000) })
         const turnId = started?.turn?.id
         if (typeof turnId !== 'string' || turnId === '') {
-          // The start may still have been processed server-side: record the in-flight token hash
-          // (the prompt that may be out carries it) and stay pending check. Never resent.
-        patchDeliveryRecord(root, record.node, { status: 'unknown', tokenHash: sendTokenHash, prompt: promptFingerprint, unknownAt: now(), error: 'turn/start answered no turn id' })
           throw unknownOut('submission-lost', 'turn/start was written but answered no turn id — whether the turn is out is unknown; nothing will be resent (reconcile read-only by threadId)')
         }
-        patchDeliveryRecord(root, record.node, { status: 'sent', turnId, sentAt: now(), tokenHash: sendTokenHash, prompt: promptFingerprint })
+        const confirmed = await updateDeliveryRecord(root, node, current => {
+          if (current.dispatchId !== record.dispatchId || current.tokenHash !== sendTokenHash) {
+            throw unknownOut('delivery-changed', 'the receipt no longer matches this delivery; reconcile without resending')
+          }
+          return { status: 'sent', turnId, sentAt: now(), unknownAt: undefined }
+        })
+        if (!confirmed) throw unknownOut('record-missing', 'turn receipt could not be saved; reconcile without resending')
         return { alreadySent: false, threadId: record.threadId, turnId, dispatchId: record.dispatchId }
       } finally {
         try { session?.close() } catch { /* already gone */ }
       }
     } catch (error) {
       if (isTerminal(error)) throw error
-      if (record !== null && startWritten) {
-        // The start hit the wire without a confirmed id: honest unknown, the in-flight token hash
-        // belongs in the record (the prompt that may be out carries it).
-        patchDeliveryRecord(root, record.node, { status: 'unknown', tokenHash: sendTokenHash, prompt: promptFingerprint, unknownAt: now(), error: error instanceof Error ? error.message : String(error) })
-        throw unknownOut('submission-lost', `the single turn/start failed before a turn id was confirmed (${error instanceof Error ? error.message : String(error)}) — whether the turn is out is unknown; nothing will be resent`)
+      if (claimed) {
+        // No second write is needed to survive a dropped reply or a failed receipt write.
+        throw unknownOut('submission-lost', 'the single turn/start has no durable receipt; reconcile without resending')
       }
       throw refused('send-failed', `the send could not begin (${error instanceof Error ? error.message : String(error)}) — provably nothing was written to the chat; a retry after fixing the reason is a fresh decision`)
     }

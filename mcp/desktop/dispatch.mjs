@@ -7,8 +7,8 @@
  * state immediately before the single `turn/start`, require an explicit visible confirmation
  * gate, never resend on a lost receipt, and interrupt only the turn this client dispatched.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { resolve, sep } from 'node:path'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
 import { isInside, sameFilePath } from './session.mjs'
 
 export class DesktopDispatchError extends Error {
@@ -37,7 +37,7 @@ export const NO_SHARED_CONNECTION_NOTICE =
  * association is judged by git's own on-disk layout, which is what "correctly associated"
  * means for a cross-repo mismatch check.
  */
-export function verifyWorktreeAssociation({ workspaceRoot, repoRoot }) {
+export function verifyWorktreeAssociation({ workspaceRoot, repoRoot, requireBacklink = false }) {
   const isDir = (path) => {
     try { return statSync(path).isDirectory() } catch { return false }
   }
@@ -64,22 +64,27 @@ export function verifyWorktreeAssociation({ workspaceRoot, repoRoot }) {
   if (gitdirMatch === null) {
     return { ok: false, association: null, reason: `the workspace .git file carries no gitdir pointer: ${workspaceGit}` }
   }
-  const rawGitdir = gitdirMatch[1].trim()
-  const gitdir = isAbsolutePath(rawGitdir) ? resolve(rawGitdir) : resolve(workspaceRoot, rawGitdir)
+  const gitdir = resolve(workspaceRoot, gitdirMatch[1].trim())
   const worktreesBase = resolve(repoRoot, '.git', 'worktrees')
-  const gitdirLower = gitdir.toLowerCase()
-  const baseLower = worktreesBase.toLowerCase()
-  if (gitdirLower === baseLower || gitdirLower.startsWith(`${baseLower}${sep.toLowerCase()}`) || gitdirLower.startsWith(`${baseLower}/`)) {
-    if (!existsSync(gitdir)) {
-      return { ok: false, association: null, reason: `the worktree pointer targets a gitdir that no longer exists (stale worktree): ${gitdir}` }
-    }
-    return { ok: true, association: 'worktree', reason: `workspace is a git worktree of the repo root (gitdir ${gitdir})` }
+  if (!sameFilePath(dirname(gitdir), worktreesBase)) {
+    return { ok: false, association: null, reason: `the workspace .git pointer targets ${gitdir}, which is outside ${worktreesBase}: this is another repository's worktree or an unrelated checkout` }
   }
-  return { ok: false, association: null, reason: `the workspace .git pointer targets ${gitdir}, which is outside ${worktreesBase}: this is another repository's worktree or an unrelated checkout` }
-}
-
-function isAbsolutePath(path) {
-  return typeof path === 'string' && (path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path))
+  if (!isDir(gitdir)) {
+    return { ok: false, association: null, reason: `the worktree pointer targets a gitdir that no longer exists (stale worktree): ${gitdir}` }
+  }
+  // Before an authorized dispatch, verify Git still registers this exact checkout.
+  // A copied .git pointer alone can refer to another live checkout in the same repo.
+  if (requireBacklink) {
+    let registered = false
+    try {
+      const backlink = readFileSync(resolve(gitdir, 'gitdir'), 'utf8').trim()
+      registered = sameFilePath(realpathSync(resolve(gitdir, backlink)), realpathSync(workspaceGit))
+    } catch { /* missing registration or stale path */ }
+    if (!registered) {
+      return { ok: false, association: null, reason: `Git no longer registers this checkout at ${workspaceRoot}` }
+    }
+  }
+  return { ok: true, association: 'worktree', reason: `workspace is a git worktree of the repo root (gitdir ${gitdir})` }
 }
 
 function projectRootsOf(project) {
@@ -224,9 +229,15 @@ export async function readServiceIdentity(session) {
   return { pid }
 }
 
+// The legacy workspace-write sandbox field can be silently mapped to read-only.
+// Use the named profile on both calls and verify the effective policy before delivery.
+export const WORKSPACE_PERMISSIONS = Object.freeze({
+  permissions: ':workspace', approvalPolicy: 'on-request', approvalsReviewer: 'user',
+})
+
 /**
  * Create the session with the strict creation parameters the experiments validated: persistent
- * (`ephemeral: false`), model fallback disabled, read-only sandbox, never-ask approvals, the
+ * (`ephemeral: false`), model fallback disabled, read-only unless an explicit workspace delivery, the
  * explicit effort in config; then the user-facing name and a `thread/settings/update` that pins
  * model+effort again (create-time selection alone did not stick on the tested builds).
  */
@@ -238,7 +249,7 @@ export async function createDesktopThread({
   effort,
   modelProvider = null,
   name,
-  sandbox = 'read-only',
+  workspaceDelivery = false,
 }) {
   if (typeof projectId !== 'string' || projectId === '') throw new DesktopDispatchError('bad-target', 'projectId is required')
   if (typeof workspaceRoot !== 'string' || workspaceRoot === '') throw new DesktopDispatchError('bad-target', 'workspaceRoot is required')
@@ -253,8 +264,7 @@ export async function createDesktopThread({
     cwd: resolve(workspaceRoot),
     model,
     ...(modelProvider === null ? {} : { modelProvider }),
-    approvalPolicy: 'never',
-    sandbox,
+    ...(workspaceDelivery ? WORKSPACE_PERMISSIONS : { approvalPolicy: 'never', sandbox: 'read-only' }),
     ephemeral: false,
     allowProviderModelFallback: false,
     config: { model_reasoning_effort: effort },
@@ -262,6 +272,16 @@ export async function createDesktopThread({
   const threadId = started?.thread?.id
   if (typeof threadId !== 'string' || threadId === '') {
     throw new DesktopDispatchError('bad-start', `thread/start answered no thread id: ${JSON.stringify(started)}`)
+  }
+  if (workspaceDelivery) {
+    const policy = started.sandbox
+    if (started.activePermissionProfile?.id !== WORKSPACE_PERMISSIONS.permissions ||
+        started.approvalPolicy !== WORKSPACE_PERMISSIONS.approvalPolicy ||
+        started.approvalsReviewer !== WORKSPACE_PERMISSIONS.approvalsReviewer ||
+        policy?.type !== 'workspaceWrite' || policy.networkAccess !== false ||
+        !Array.isArray(policy.writableRoots) || policy.writableRoots.some(path => !sameFilePath(path, workspaceRoot))) {
+      throw new DesktopDispatchError('permission-mismatch', 'the host did not confirm the :workspace profile and user approvals for this chat. No turn will be sent')
+    }
   }
   if (started?.model !== model) {
     throw new DesktopDispatchError('bad-start', `thread/start answered model ${JSON.stringify(started?.model ?? null)}, expected ${JSON.stringify(model)}`)

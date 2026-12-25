@@ -25,6 +25,8 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DESKTOP_HOST_WORD, createDesktopExecutor, deliveryRecordPathOf, patchDeliveryRecord, readDeliveryRecord, verifyDeliveryToken } from './desktop/executor.mjs'
+import { verifyWorktreeAssociation } from './desktop/dispatch.mjs'
+import { sameFilePath } from './desktop/session.mjs'
 import { createDshExecutor, defaultDshDeps } from './dsh/dsh-dispatch.mjs'
 import { createHostsProbe, resolveCodexExeDefault } from './hosts-probe.mjs'
 import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
@@ -746,7 +748,7 @@ export function dispatchVisibleFlagOf(argv = []) {
 /**
  * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot`, `language`,
  * `dshDeps` (the machine seams of the DSH executor), `dshEnv` (the door-discovery environment)
- * and `desktop` (the desktop delivery seams: exe, sockPath, codexHome, env, sandbox, connect…);
+ * and `desktop` (the desktop delivery seams: exe, sockPath, codexHome, env, connect…);
  * the production stdio entry uses the packaged vendor root, the engine's normal home default,
  * the process environment and the default local-Codex connection seams.
  */
@@ -784,44 +786,29 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     }
     return executor
   }
-  // One desktop delivery executor per served workspace root, built lazily on the first desktop
-  // dispatch: its delivery records live in the workspace's own record tree, so the executing
-  // chat's own entry process — a fresh one, after any restart — verifies close-outs from disk.
-  const desktopExecutors = new Map()
-  const desktopExecutorOf = (projectRoot) => {
-    let executor = desktopExecutors.get(projectRoot)
-    if (executor === undefined) {
+  // A single ledger can serve multiple checkouts. Bind the chat directory per dispatch
+  // request. Only the delivery record (stored in the main tree) survives between calls.
+  const desktopExecutorOf = (projectRoot, threadCwd) => {
+    const seams = { workspaceRoot: projectRoot, threadCwd, ...(desktop ?? {}) }
+    if (seams.connect === undefined) {
       const env = desktop?.env ?? process.env
-      // Isolated callers pin `homeDir` (then `.codex` under it); production falls to the host
-      // home default — `CODEX_HOME` when the environment carries one, `<user home>/.codex`
-      // otherwise — the same precedence the hosts probe uses for the driving host's catalog home.
-      const resolvedHome = desktop?.codexHome
+      seams.codexHome = desktop?.codexHome
         ?? (homeDir !== undefined ? join(homeDir, '.codex') : undefined)
         ?? desktopHomeDefault(env)
-      const seams = { workspaceRoot: projectRoot, ...(desktop ?? {}) }
-      if (seams.connect === undefined) {
-        // Production connection seams: the local Codex executable, the shared service socket
-        // (`SW_DESKTOP_SOCK` overrides; the app-server default layout under the pinned home
-        // otherwise) and the home the shared service answers from.
-        seams.codexHome = resolvedHome
-        seams.exe = desktop?.exe ?? resolveCodexExeDefault(env) ?? undefined
-        seams.sockPath = desktop?.sockPath
-          ?? (typeof env.SW_DESKTOP_SOCK === 'string' && env.SW_DESKTOP_SOCK.trim() !== '' ? env.SW_DESKTOP_SOCK.trim() : undefined)
-          ?? (resolvedHome !== undefined ? join(resolvedHome, 'app-server-control', 'app-server-control.sock') : undefined)
-      }
-      executor = createDesktopExecutor(seams)
-      desktopExecutors.set(projectRoot, executor)
+      seams.exe = desktop?.exe ?? resolveCodexExeDefault(env) ?? undefined
+      seams.sockPath = desktop?.sockPath
+        ?? (typeof env.SW_DESKTOP_SOCK === 'string' && env.SW_DESKTOP_SOCK.trim() !== '' ? env.SW_DESKTOP_SOCK.trim() : undefined)
+        ?? join(seams.codexHome, 'app-server-control', 'app-server-control.sock')
     }
-    return executor
+    return createDesktopExecutor(seams)
   }
   /**
    * The routing executor the engine receives: the request's own host word picks the face —
    * `dsh` at the local DSH door, `codex` (the driving host) as a new chat on the running
    * desktop. Any other host is refused before anything is claimed or created.
    */
-  const routingExecutorOf = (projectRoot) => {
+  const routingExecutorOf = (projectRoot, desktopExecutor) => {
     const dsh = executorOf(projectRoot)
-    const desktopExecutor = desktopExecutorOf(projectRoot)
     return {
       adapter: dsh.adapter,
       async dispatch(request = {}) {
@@ -1029,8 +1016,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         return { result: toolError('Invalid arguments for superworker: `dispatch` names the cycle whose held node it opens (dispatch <cycle> --authorize). Nothing was run.') }
       }
       const authorizedNode = args.authorize.node
+      const desktopExecutor = desktopExecutorOf(projectRoot, dir.path)
       const handle = engine.open(projectRoot, {
-        executor: routingExecutorOf(projectRoot),
+        executor: routingExecutorOf(projectRoot, desktopExecutor),
         pluginsDir,
         packageRoot: vendorRoot,
         drivingHost: 'codex',
@@ -1041,7 +1029,6 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       })
       const started = await handle.conductor.startedHolding({ cycle: line.cycle })
       const asJson = dispatchJsonFlagOf(argv)
-      const desktopExecutor = desktopExecutorOf(projectRoot)
       const deliveryRecord = desktopExecutor.deliveryRecordOf(authorizedNode)
       if (started.includes(authorizedNode)) {
         // A desktop delivery continues here: the create step landed its record, and the send
@@ -1070,6 +1057,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
             ].filter((line) => line !== '').join('\n')) }
           }
           if (deliveryRecord.status === 'created-pending-visible') {
+            if (!sameFilePath(deliveryRecord.threadCwd, dir.path) || !sameFilePath(deliveryRecord.workspaceRoot, projectRoot)) {
+              return { result: toolError('desktop-dispatch-refused workspace-mismatch: confirm from the same checkout used to create this chat. Nothing was sent.') }
+            }
             if (!dispatchVisibleFlagOf(argv)) {
               const payload = {
                 action: 'pending_visible',
@@ -1088,6 +1078,10 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
                 'no model request has been made; nothing was queued, nothing will be sent without the confirmation',
               ].join('\n')
               return { result: asJson ? { content: [{ type: 'text', text: `${JSON.stringify(payload, null, 2)}\n` }] } : { content: [{ type: 'text', text }] } }
+            }
+            const association = verifyWorktreeAssociation({ workspaceRoot: dir.path, repoRoot: projectRoot, requireBacklink: true })
+            if (!association.ok) {
+              return { result: toolError(`desktop-dispatch-refused workspace-association: ${association.reason}. Nothing was sent.`) }
             }
             let sent
             try {
@@ -1112,6 +1106,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
                   'this entry never re-sends on its own: reconcile read-only (thread/read by threadId, the turn items against the delivery record) and only then decide a fresh dispatch',
                 ].join('\n')) }
               }
+              if (/^desktop-dispatch-refused send-claimed\b/.test(message)) {
+                return { result: toolError('This call sent nothing. The original delivery may be in progress. Reconcile it without re-sending.') }
+              }
               if (/^desktop-dispatch-refused\b/.test(message)) {
                 return { result: toolError([
                   'dispatch send refused — provably nothing was sent (a retry after fixing the named reason is safe):',
@@ -1119,6 +1116,10 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
                 ].join('\n')) }
               }
               throw error
+            }
+            if (sent.alreadySent) {
+              const prior = { action: 'already_sent', cycle: deliveryRecord.cycle, node_id: authorizedNode, thread_id: sent.threadId, turn_id: sent.turnId }
+              return { result: { content: [{ type: 'text', text: asJson ? JSON.stringify(prior) : 'Already sent by another caller. No new turn was started.' }] } }
             }
             const payload = {
               action: 'sent',
@@ -1148,6 +1149,10 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       // unselected or naming anything but dsh) or a blocked schedule refuses before the claim.
       const preview = await handle.conductor.dispatchPreview({ cycle: line.cycle, node: authorizedNode, ...(line.model === undefined ? {} : { model: line.model }) })
       if (preview.host === DESKTOP_HOST_WORD) {
+        const association = verifyWorktreeAssociation({ workspaceRoot: dir.path, repoRoot: projectRoot, requireBacklink: true })
+        if (!association.ok) {
+          return { result: toolError(`desktop-dispatch-refused workspace-association: ${association.reason}. Nothing was created.`) }
+        }
         if (deliveryRecord !== null) {
           return { result: toolError(
             `dispatch refused before the claim (nothing was created): node ${authorizedNode} already carries a desktop delivery record in status "${deliveryRecord.status}" — one node carries one delivery; read ${deliveryRecordPathOf(projectRoot, authorizedNode)} and reconcile instead of re-dispatching.`,
@@ -1383,7 +1388,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       })
       const result = engineResult(outcome)
       if (outcome.code !== 0) return { result }
-      const patched = patchDeliveryRecord(projectRoot, closeNode, policy.word === 'handoff'
+      const patched = await patchDeliveryRecord(projectRoot, closeNode, policy.word === 'handoff'
         ? { ticketFiledAt: new Date().toISOString() }
         : { settled: true, settledAt: new Date().toISOString() })
       const note = `desktop delivery ${record.dispatchId}: ${policy.word} accepted for node ${closeNode} (delivery record updated${patched === null ? ' failed' : ''})`

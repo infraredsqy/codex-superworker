@@ -225,6 +225,25 @@ test('thread creation uses the strict parameters and pins model+effort via setti
   await session.close()
 })
 
+test('workspace delivery fails closed when the host returns a different permission or reviewer', async () => {
+  const policy = { type: 'workspaceWrite', networkAccess: false, writableRoots: [] }
+  for (const mismatch of [
+    { sandbox: { type: 'dangerFullAccess' } }, { sandbox: { type: 'readOnly' } },
+    { sandbox: { ...policy, networkAccess: true } }, { sandbox: { ...policy, writableRoots: [tmpdir()] } },
+    { activePermissionProfile: null }, { approvalPolicy: 'never' }, { approvalsReviewer: 'auto_review' },
+  ]) {
+    const session = { async call(method) {
+      assert.equal(method, 'thread/start')
+      return { thread: { id: 'sample', projectId: 'p' }, model: 'm', activePermissionProfile: { id: ':workspace' },
+        approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: policy, ...mismatch }
+    } }
+    await assert.rejects(createDesktopThread({
+      session, projectId: 'p', workspaceRoot: join(tmpdir(), 'checkout'), model: 'm', effort: 'low',
+      name: 'Check the returned permission', workspaceDelivery: true,
+    }), { code: 'permission-mismatch' })
+  }
+})
+
 test('confirmIdle: zero turns passes; a turn, queued item, goal, model drift or name drift fails the gate', async () => {
   const ws = join(tmpdir(), `swd-idle-${Math.random().toString(16).slice(2, 8)}`)
   mkdirSync(trackWs(ws), { recursive: true })

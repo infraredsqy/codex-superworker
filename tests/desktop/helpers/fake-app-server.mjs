@@ -123,7 +123,11 @@ export function createFakeAppServer({ codexHome, projects = [], models = [], ski
         })
         server.threads.set(id, record)
         broadcast({ method: 'thread/started', params: { thread: publicThread(record) } })
-        return { thread: publicThread(record), model: params.model, modelProvider: params.modelProvider }
+        return { thread: publicThread(record), model: params.model, modelProvider: params.modelProvider,
+          approvalPolicy: params.approvalPolicy, approvalsReviewer: params.approvalsReviewer,
+          activePermissionProfile: { id: params.permissions },
+          sandbox: { type: params.permissions === ':workspace' ? 'workspaceWrite' : 'readOnly', networkAccess: false, writableRoots: [] },
+        }
       }
       case 'thread/read': {
         const record = server.threads.get(params.threadId)

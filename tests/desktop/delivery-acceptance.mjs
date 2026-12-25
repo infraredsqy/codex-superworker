@@ -9,9 +9,11 @@
  * Everything is isolated: temp CODEX_HOME, offline-enforced environment, temp git repo, mock
  * model on 127.0.0.1, no real inference, no user configuration touched.
  */
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createProxyTransport } from '../../mcp/desktop/transport.mjs'
+import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
 import { createMcpHandler } from '../../mcp/superworker-mcp.mjs'
 import { startDesktopLab, DesktopSurrogate } from './helpers/lab.mjs'
 
@@ -27,6 +29,7 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
   const lab = await startDesktopLab()
   let surrogate = null
   let completionClient = null
+  let reviewer = null
   try {
     const facts = { startedAt: new Date().toISOString(), serverPid: lab.serverPid }
     // The packed plugin installed into the lab CODEX_HOME: the dispatched chat gets the plugin's
@@ -87,19 +90,17 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
     const specPath = join(workspace, '.superworker', 'nodes', deliveryNodeId, 'spec.md')
     if (readFileSync(specPath, 'utf8') !== specText) throw new Error('the delivery spec did not land byte for byte')
 
-    // The planning entry with the desktop delivery seams pinned to the isolated lab service.
-    const desktopEntry = createMcpHandler({
-      vendorRoot: join(packed, 'vendor', 'superworker-core'),
-      homeDir: userHome,
-      language: 'zh',
-      desktop: {
-        exe: lab.exe,
-        sockPath: lab.sockPath,
-        codexHome: lab.codexHome,
-        env: lab.env,
-        skillName: 'codex-superworker:sw-conduct',
-        skillPluginId: pluginId,
-      },
+    // Exercise the published stdio entry in a fresh process on each call.
+    const desktopEntry = request => new Promise((resolve, reject) => {
+      const child = execFile(process.execPath, [join(packed, 'mcp', 'superworker-mcp.mjs')], {
+        cwd: workspace, windowsHide: true, timeout: 30000,
+        env: { ...lab.env, SW_DESKTOP_SOCK: lab.sockPath, SW_CODEX_EXE: exe },
+      }, (err, stdout) => {
+        if (err) return reject(err)
+        try { resolve(JSON.parse(stdout)) } catch (error) { reject(error) }
+      })
+      child.stdin.on('error', reject)
+      child.stdin.end(JSON.stringify(request) + '\n')
     })
     const desktopCall = async (label, args) => {
       const response = await desktopEntry({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'superworker', arguments: args } })
@@ -134,6 +135,40 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
     // round 2 closes out through the plugin's own MCP tool with the delivered token; round 3
     // finishes. Every observed artifact lands in `facts`.
     const observed = { toolOutputs: [], sawSkillBoundary: false, sawPrompt: false, sawSpecBody: false, token: null }
+    // Simulate a user reviewing just this scripted lab thread. No approval
+    // behavior is installed in the plugin, its dispatcher, or a real desktop.
+    // A single fixed, local command is portable across PowerShell and POSIX shells.
+    const fixtureName = 'delivery-fixture.cjs'
+    const fixtureCommand = 'node ' + fixtureName
+    writeFileSync(join(workspace, fixtureName), [
+      "const fs = require('node:fs')",
+      "const { execFileSync } = require('node:child_process')",
+      "process.stdout.write(fs.readFileSync(" + JSON.stringify(specPath) + ", 'utf8'))",
+      "const file = 'delivery.test.mjs'",
+      "const source = fs.readFileSync(file, 'utf8')",
+      "fs.writeFileSync(file, source.replace(\"mode = 'broken'\", \"mode = 'fixed'\"))",
+      "fs.writeFileSync('rerun-output.txt', execFileSync(process.execPath, ['--test', file], { windowsHide: true }))",
+      "fs.appendFileSync(" + JSON.stringify(runDocPath) + ", '- fixed the delivery sample; node --test passes (rerun-output.txt)\\n')",
+      "fs.writeFileSync('node-report.md', '# delivery node report - fixed; rerun pass')",
+    ].join('\n'), 'utf8')
+    facts.simulatedApprovals = 0
+    const wire = await createProxyTransport({ exe, sock: lab.sockPath, env: lab.env })
+    reviewer = await connectDesktopSession({
+      clientName: 'delivery-lab-reviewer', expectedCodexHome: lab.codexHome,
+      transport: { ...wire, onLine: next => wire.onLine(line => {
+        const message = JSON.parse(line)
+        if (message.params?.threadId !== deliveryThreadId) return next(line)
+        if (message.id == null || message.method !== 'item/commandExecution/requestApproval') return next(line)
+        const { cwd, command } = message.params
+        const ok = facts.simulatedApprovals === 0 && cwd === workspace && (
+          command === fixtureCommand || command.endsWith(" -Command '" + fixtureCommand + "'") ||
+          command.endsWith(' -Command ' + JSON.stringify(fixtureCommand)) ||
+          command.endsWith(' -lc ' + JSON.stringify(fixtureCommand)) || command.endsWith(" -lc '" + fixtureCommand + "'"))
+        if (ok) facts.simulatedApprovals++
+        wire.writeLine(JSON.stringify({ id: message.id, result: { decision: ok ? 'accept' : 'cancel' } }))
+      }) },
+    })
+    await reviewer.call('thread/resume', { threadId: deliveryThreadId })
     lab.mock.setScript({
       mode: 'handler',
       handler(body, index) {
@@ -148,27 +183,9 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
         const tokenMatch = /delivery token: ([0-9a-f]{48})/.exec(inputText)
         if (tokenMatch !== null) observed.token = tokenMatch[1]
         if (index === 1) {
-          const specCmd = `Get-Content -LiteralPath '${specPath.split('\\').join('\\\\')}'`
-          const reportCmd = [
-            `Add-Content -LiteralPath '${runDocPath.split('\\').join('\\\\')}' -Value '- fixed the delivery sample; node --test passes (rerun-output.txt)'`,
-            `Set-Content -LiteralPath '${join(workspace, 'node-report.md').split('\\').join('\\\\')}' -Value '# delivery node report - fixed; rerun pass'`,
-          ].join('; ')
           const js = [
-            `const spec = await tools.exec_command({ cmd: ${JSON.stringify(specCmd)} });`,
-            'text("spec-read:" + String(JSON.stringify(spec)).slice(0, 300));',
-            `const patch = await tools.apply_patch(${JSON.stringify([
-              '*** Begin Patch',
-              '*** Update File: delivery.test.mjs',
-              '@@',
-              "-const mode = 'broken'",
-              "+const mode = 'fixed'",
-              '*** End Patch',
-            ].join('\n'))});`,
-            'text("patch:" + String(JSON.stringify(patch)).slice(0, 200));',
-            'const run = await tools.exec_command({ cmd: "node --test delivery.test.mjs > rerun-output.txt 2>&1" });',
-            'text("run-exit:" + String(run.exit_code));',
-            `const report = await tools.exec_command({ cmd: ${JSON.stringify(reportCmd)} });`,
-            'text("report:" + String(JSON.stringify(report)).slice(0, 200));',
+            `const result = await tools.exec_command({ cmd: ${JSON.stringify(fixtureCommand)} });`,
+            'text("spec-read:" + String(JSON.stringify(result)).slice(0, 800));',
           ].join('\n')
           return [{ type: 'custom_tool_call', id: 'ctc_acc_1', call_id: 'call_acc_1', name: 'exec', input: js }]
         }
@@ -201,10 +218,10 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
     // Turn-level completion events belong to the dispatching client (which closed after the
     // send); every other client sees the thread-level transitions — wait for the thread to go
     // idle, then read the turn's own terminal status.
-    await completionClient.waitEvent('thread/status/changed', {
-      predicate: (params) => JSON.stringify(params).includes('idle'),
-      timeoutMs: 120000,
-    })
+    const idle = params => params.threadId === deliveryThreadId && params.status?.type === 'idle'
+    if (!reviewer.recentEvents().some(event => event.method === 'thread/status/changed' && idle(event.params))) {
+      await reviewer.waitEvent('thread/status/changed', { predicate: idle, timeoutMs: 30000 })
+    }
     const finished = await completionClient.call('thread/read', { threadId: deliveryThreadId, includeTurns: true })
     const deliveryTurn = (finished.thread.turns ?? []).find((turn) => turn.id === deliveryTurnId)
     facts.turnStatus = deliveryTurn?.status ?? 'not-found'
@@ -243,6 +260,7 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
     if (!facts.sawSpecBody) throw new Error('the node spec was not actually read in the execution context')
     evidence.checks.desktopDelivery = facts
   } finally {
+    try { reviewer?.close() } catch { /* already gone */ }
     try { completionClient?.close() } catch { /* already gone */ }
     try { surrogate?.dispose() } catch { /* already gone */ }
     try { await lab.close() } catch { /* a locked lab dir must not fail the acceptance */ }
