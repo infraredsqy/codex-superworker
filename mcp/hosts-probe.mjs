@@ -842,3 +842,7 @@ export function createHostsProbe({
 
   return { discover, fetchModels, preflight }
 }
+
+/** The default Codex executable resolution, exported for the desktop delivery executor's
+ * production seams (the same order and cache discipline the probe itself uses). */
+export { defaultResolveCodexExe as resolveCodexExeDefault }

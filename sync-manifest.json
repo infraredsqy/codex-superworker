@@ -11,13 +11,13 @@
   "overlays": {
     "script": {
       "path": "scripts/host-adaptation.mjs",
-      "sha256": "71686747b6af410dd27083f8c4262b606d12d3c6406dffc643197f55b56c301b"
+      "sha256": "34a20e48d46eaa196054607d0313f8c04a21c1a9a7164b929e23a9efb4c3fa3c"
     },
     "replacements": [
       {
         "path": "overlays/zh/sw-conduct/docs/close-and-handoff.md",
         "target": "skills/sw-conduct/docs/close-and-handoff.md",
-        "sha256": "c3aa85f89a6acfa9a13b58ecf270008c07586eca083d435c6bf180ed7ce06baa"
+        "sha256": "bf1ec158ff64dcfcc7f074e479fb313d9660b4aac86382f97536cafe2b6da510"
       },
       {
         "path": "overlays/zh/sw-conduct/docs/conduct-dispatch-troubleshooting.md",
@@ -27,7 +27,7 @@
       {
         "path": "overlays/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
         "target": "skills/sw-conduct/docs/conduct-dsh-dispatch.md",
-        "sha256": "609c1ed3a75ae1c5ed9df6bdc327ee607297628d8e20fa0d2df8671862463338"
+        "sha256": "8d8f8afb13913d2bd0c59f4dc065ab2593e742a70a3d1d94eec4530766b1be8f"
       },
       {
         "path": "overlays/zh/sw-conduct/docs/startup.md",
@@ -37,12 +37,12 @@
       {
         "path": "overlays/zh/sw-route/docs/cross-host.md",
         "target": "skills/sw-route/docs/cross-host.md",
-        "sha256": "00d87c590421696822973c4d25b1a4e67860b1cb8445a4e3be094f8d48d3ef78"
+        "sha256": "44b11755493cbb4c26c9888d6b9c99ce052bfba261924978b56fe40d36f07567"
       },
       {
         "path": "overlays/zh/sw-route/docs/cycle-launch.md",
         "target": "skills/sw-route/docs/cycle-launch.md",
-        "sha256": "d2e380f7478d78d10a4d21c556d544a54882dfa910b3f0dd31cfb40f53c00c90"
+        "sha256": "32ff2574349297ad2ad37c508e76defbc881bf891cfb72694e4653f8b8453480"
       }
     ]
   },
@@ -116,8 +116,8 @@
     },
     {
       "path": "skills/sw-conduct/SKILL.md",
-      "bytes": 23693,
-      "sha256": "b5ebb220f7d591f76caa07af455d0df8cab7c635202e02b2093bc4685b6cd58c",
+      "bytes": 24659,
+      "sha256": "0e47ac61b9a786b8bb864eaa621773a907c968a773862f9461eef6abc9c8f2a6",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md",
       "adaptations": [
@@ -159,8 +159,8 @@
     },
     {
       "path": "skills/sw-conduct/docs/close-and-handoff.md",
-      "bytes": 2457,
-      "sha256": "c3aa85f89a6acfa9a13b58ecf270008c07586eca083d435c6bf180ed7ce06baa",
+      "bytes": 2994,
+      "sha256": "bf1ec158ff64dcfcc7f074e479fb313d9660b4aac86382f97536cafe2b6da510",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/close-and-handoff.md",
       "adaptations": [
@@ -179,8 +179,8 @@
     },
     {
       "path": "skills/sw-conduct/docs/conduct-dsh-dispatch.md",
-      "bytes": 2313,
-      "sha256": "609c1ed3a75ae1c5ed9df6bdc327ee607297628d8e20fa0d2df8671862463338",
+      "bytes": 2562,
+      "sha256": "8d8f8afb13913d2bd0c59f4dc065ab2593e742a70a3d1d94eec4530766b1be8f",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-dsh-dispatch.md",
       "adaptations": [
@@ -289,8 +289,8 @@
     },
     {
       "path": "skills/sw-instruct/SKILL.md",
-      "bytes": 3804,
-      "sha256": "b158fc99b2ef55a7361f575da263a57a379f128e42b6a079826f4ee33a15410c",
+      "bytes": 4355,
+      "sha256": "b4cac9749a72cdcda62597a2a2ea71865c6f586ce93893346b3908f2e430e502",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/instruction/skills/zh/sw-instruct/SKILL.md",
       "adaptations": [
@@ -299,8 +299,8 @@
     },
     {
       "path": "skills/sw-issue-discuss/SKILL.md",
-      "bytes": 6010,
-      "sha256": "7c7ebb0bc1239c482924ad392312fa7248d5354d8c10d49d77931596cf4b83a0",
+      "bytes": 6561,
+      "sha256": "7ac472596f958873196b471098cdfe97871cd45d161f50bb7bfd2eb4b109fb74",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-discuss/SKILL.md",
       "adaptations": [
@@ -316,8 +316,8 @@
     },
     {
       "path": "skills/sw-issue-repair/SKILL.md",
-      "bytes": 8036,
-      "sha256": "ae7989edabc716080050bc30820392bd00c51f6893d78e75c12b0a83e9d122f8",
+      "bytes": 8587,
+      "sha256": "08cd78145ddb38fe608b55ed1c8e59da815b2840ef1f05d576a42d68efb75579",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-repair/SKILL.md",
       "adaptations": [
@@ -340,8 +340,8 @@
     },
     {
       "path": "skills/sw-issue-scan/SKILL.md",
-      "bytes": 5837,
-      "sha256": "ac6734365706688835ad63ff817afb833d04a26ea17c915df98e27e0c3c6a30d",
+      "bytes": 6388,
+      "sha256": "8a7bd8dd4a803e5a4b9729e8e194c530f3b6c70e5085727b4f6aebafdcc2337a",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/issue/skills/zh/sw-issue-scan/SKILL.md",
       "adaptations": [
@@ -364,8 +364,8 @@
     },
     {
       "path": "skills/sw-review/SKILL.md",
-      "bytes": 6164,
-      "sha256": "ccb90a31d331f925ee752a0306a00717f03283b460ad438f7e1607803f6ec7d2",
+      "bytes": 6715,
+      "sha256": "2d80f336f66d52ad6ae288e627e77224df26cc36ba4bedb66cc2990d8cfb043d",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/review/skills/zh/sw-review/SKILL.md",
       "adaptations": [
@@ -374,8 +374,8 @@
     },
     {
       "path": "skills/sw-route/SKILL.md",
-      "bytes": 17737,
-      "sha256": "3d7c9331c48c0a61e1146fbee51984e128a6082461c697ee6f7f5773806b850c",
+      "bytes": 18675,
+      "sha256": "1be7bb7d433c76ef6b09a891e3ce68b1b9c1e6db4a4d86a71239ad8f50afd82e",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md",
       "adaptations": [
@@ -417,8 +417,8 @@
     },
     {
       "path": "skills/sw-route/docs/cross-host.md",
-      "bytes": 2125,
-      "sha256": "00d87c590421696822973c4d25b1a4e67860b1cb8445a4e3be094f8d48d3ef78",
+      "bytes": 2361,
+      "sha256": "44b11755493cbb4c26c9888d6b9c99ce052bfba261924978b56fe40d36f07567",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cross-host.md",
       "adaptations": [
@@ -427,8 +427,8 @@
     },
     {
       "path": "skills/sw-route/docs/cycle-launch.md",
-      "bytes": 4647,
-      "sha256": "d2e380f7478d78d10a4d21c556d544a54882dfa910b3f0dd31cfb40f53c00c90",
+      "bytes": 5735,
+      "sha256": "32ff2574349297ad2ad37c508e76defbc881bf891cfb72694e4653f8b8453480",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/docs/cycle-launch.md",
       "adaptations": [
@@ -456,8 +456,8 @@
     },
     {
       "path": "skills/sw-split/SKILL.md",
-      "bytes": 8195,
-      "sha256": "5ad070433dd39437a20c2388c162f08a197e51ee85ed6d72c04ef889321c52ea",
+      "bytes": 8746,
+      "sha256": "3853296c6bcc2c988790f37efe86b91dc376089257ef0c76bac6899e257c75ee",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/file-split/skills/zh/sw-split/SKILL.md",
       "adaptations": [
@@ -473,8 +473,8 @@
     },
     {
       "path": "skills/sw-test-audit/SKILL.md",
-      "bytes": 10531,
-      "sha256": "d9e65639c94928ed0f23ae4b87fb05a63b3dfe83f3614292e813d66ccb00b240",
+      "bytes": 11082,
+      "sha256": "912a38bb9fd0050c507e6b86029d7305b9ee69bf810586759733033b37dd34e8",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/SKILL.md",
       "adaptations": [

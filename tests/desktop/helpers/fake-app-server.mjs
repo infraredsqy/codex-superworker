@@ -46,6 +46,8 @@ export function createFakeAppServer({ codexHome, projects = [], models = [], ski
     ignoreMethods: new Set(),
     /** After this many requests the connection drops instead of answering (receipt-loss paths). */
     dropConnectionAfter: null,
+    /** Requests of these methods are answered with a connection drop (submission-loss paths). */
+    dropMethods: new Set(),
   }
   const transports = new Set()
   let requestCount = 0
@@ -187,6 +189,10 @@ export function createFakeAppServer({ codexHome, projects = [], models = [], ski
       return
     }
     if (msg.method === 'initialized') return
+    if (server.dropMethods.has(msg.method)) {
+      for (const transport of transports) transport._drop()
+      return
+    }
     if (server.dropConnectionAfter !== null && requestCount >= server.dropConnectionAfter) {
       for (const transport of transports) transport._drop()
       return

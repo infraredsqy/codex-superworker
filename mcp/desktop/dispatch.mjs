@@ -236,13 +236,15 @@ export async function createDesktopThread({
   workspaceRoot,
   model,
   effort,
-  modelProvider,
+  modelProvider = null,
   name,
   sandbox = 'read-only',
 }) {
   if (typeof projectId !== 'string' || projectId === '') throw new DesktopDispatchError('bad-target', 'projectId is required')
   if (typeof workspaceRoot !== 'string' || workspaceRoot === '') throw new DesktopDispatchError('bad-target', 'workspaceRoot is required')
-  if (typeof modelProvider !== 'string' || modelProvider === '') throw new DesktopDispatchError('bad-target', 'modelProvider is required (the catalog provider or the explicit lab provider)')
+  if (modelProvider !== null && (typeof modelProvider !== 'string' || modelProvider === '')) {
+    throw new DesktopDispatchError('bad-target', 'modelProvider must be a non-empty string or null (null omits the field; the served config then answers the provider)')
+  }
   if (typeof name !== 'string' || name.trim() === '' || name.length > 200) {
     throw new DesktopDispatchError('bad-target', 'name must be a non-empty string of at most 200 characters')
   }
@@ -250,7 +252,7 @@ export async function createDesktopThread({
     projectId,
     cwd: resolve(workspaceRoot),
     model,
-    modelProvider,
+    ...(modelProvider === null ? {} : { modelProvider }),
     approvalPolicy: 'never',
     sandbox,
     ephemeral: false,

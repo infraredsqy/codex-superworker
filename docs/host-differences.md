@@ -18,22 +18,22 @@ DSH 的技能默认宿主会派发会话、自动接力、跨宿主路由；Code
 
 | 补丁 id | 目标生成文件 | 改了什么、为什么 |
 |---|---|---|
-| `zh-route-step5-no-launch` | `skills/sw-route/SKILL.md` | 把第五步「立刻起跑」改为自动起跑不执行：`cycle start`、`cycle add` 与 `advance` 被规划入口拒绝；建线/建点/连边/选型/节点规格等规划写入可经唯一工具完成；DSH 单节点交付在用户明确授权时开放（`hold` 认领 + 带 `authorize` 载荷的 `dispatch`，一次授权一个节点，接单回执、待核对、不自动重发、不轮询），`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的校验/预演；不得改走命令行/Antigravity/后台服务，结算归执行宿主、本入口只读回结果。 |
+| `zh-route-step5-no-launch` | `skills/sw-route/SKILL.md` | 把第五步「立刻起跑」改为自动起跑不执行：`cycle start`、`cycle add` 与 `advance` 被规划入口拒绝；建线/建点/连边/选型/节点规格等规划写入可经唯一工具完成；单节点交付在用户明确授权时开放，按路由宿主词分通道——`dsh` 交本机 DSH 门牌（`hold` 认领 + 带 `authorize` 载荷的 `dispatch`），`codex` 走两步桌面交付（建聊天、确认侧栏可见、`--visible` 发送唯一一轮），一次授权一个节点，接单回执、待核对、不自动重发、不轮询，桌面派发节点凭交付令牌收尾；`cycle preflight` 与 `dispatch <cycle> --dry-run` 只是无副作用的校验/预演；不得改走命令行/Antigravity/后台服务，结算归执行侧、本入口只读回结果。 |
 | `zh-route-boundary-no-launch` | `skills/sw-route/SKILL.md` | 在「边界」角色条就地补齐：规划面写入经唯一工具执行；起跑触发与 `/sw-conduct` 会话开启是上游角色语义，第一阶段不执行也不开放；角色条其余只读事实保留。 |
 | `zh-route-flow-phase1` | `skills/sw-route/SKILL.md` | 在流程总表前插入规划入口限定：「纯查图」按只读查询执行，各建图分支里的规划写入可经唯一工具执行；起跑/派发、派 subagent 与提交推送是上游语义。 |
 | `zh-route-role-phase1` | `skills/sw-route/SKILL.md` | 「需求落图」角色条就地标注规划写入经唯一工具执行，起跑与派 subagent 按第一阶段边界不执行。 |
 | `zh-route-init-not-executed` | `skills/sw-route/SKILL.md` | 第一步「冷启动初始化」标明上游先执行 `init` 是上游语义；第一阶段 `init`/`register`/`migrate` 被规划入口拒绝，缺台账时如实说明未初始化，不得改走命令行或其他宿主。 |
-| `zh-route-crosshost-not-executed` | `skills/sw-route/SKILL.md` | 跨宿主/多模型路由条就地标注：宿主探测、`config set` 选型写入（工作区层）与用户明确授权的单节点 DSH 派发可经唯一工具执行；`roster` 花名册写入与派给 Antigravity 或其他宿主是上游语义。 |
-| `zh-route-config-write-not-executed` | `skills/sw-route/SKILL.md` | 「取得用户批准后才能写入配置和创建节点」就地标注：经唯一工具执行，`config set` 工作区层与建点可写；起跑与自动派发仍是上游语义，用户明确授权的单节点 DSH 派发指向 cycle-launch 文档。 |
+| `zh-route-crosshost-not-executed` | `skills/sw-route/SKILL.md` | 跨宿主/多模型路由条就地标注：宿主探测、`config set` 选型写入（工作区层）与用户明确授权的单节点派发（`dsh` 门牌 / `codex` 桌面两步交付）可经唯一工具执行；`roster` 花名册写入与派给 Antigravity 或其他宿主是上游语义。 |
+| `zh-route-config-write-not-executed` | `skills/sw-route/SKILL.md` | 「取得用户批准后才能写入配置和创建节点」就地标注：经唯一工具执行，`config set` 工作区层与建点可写；起跑与自动派发仍是上游语义，用户明确授权的单节点派发（DSH 门牌 / Codex 桌面两步交付）指向 cycle-launch 文档。 |
 | `zh-route-color-not-executed` | `skills/sw-route/SKILL.md` | 「归线」条就地标注：新开线 `cycle create` 与出生染线 `dag add --cycle` 可经唯一工具执行；把已有节点染入线 `cycle add`、起跑与交钥匙是上游语义。 |
 | `zh-route-choose-override` | `skills/sw-route/SKILL.md` | 在「为每项任务选路」前插入限定：选路表与落笔前压缩是上游选路语义，本阶段不派 subagent 执行任务；「进图」的规划写入（建点、出生染线、连边、节点规格）可经唯一工具执行。 |
 | `zh-route-landing-override` | `skills/sw-route/SKILL.md` | 在「第四步：落地」前插入覆盖规则：新增节点（`dag add`，含批量与出生染线）、连边（`dag depend`）、节点规格（`node docs`）与选型写入可经唯一工具执行；派 subagent 执行任务、起跑与图手术（`dag rm/update/split/...`）及提交推送是上游语义。 |
 | `zh-route-edit-not-executed` | `skills/sw-route/SKILL.md` | 「修改图」条就地标注：删节点/改属性/去边/改状态等图手术是上游语义、第一阶段不执行；新增连边 `dag depend` 与建点 `dag add` 可经唯一工具执行。 |
 | `zh-route-query-phase1` | `skills/sw-route/SKILL.md` | 将「查询模式」标题标为 Codex 规划入口可执行，帮助模型区分近处可执行范围。 |
-| `zh-conduct-redline-no-relay` | `skills/sw-conduct/SKILL.md` | 第 4 条红线保留上游「交票即止」的语义，同时写明第一阶段自动接力不开放、`advance` 一律拒绝；`dispatch` 只在用户对单个已认领节点明确授权时经唯一工具派给本机 DSH 门牌（接单回执、待核对、不自动重发），不得把授权派发当作自动接力。 |
+| `zh-conduct-redline-no-relay` | `skills/sw-conduct/SKILL.md` | 第 4 条红线保留上游「交票即止」的语义，同时写明第一阶段自动接力不开放、`advance` 一律拒绝；`dispatch` 只在用户对单个已认领节点明确授权时经唯一工具派发（`dsh` 宿主=本机 DSH 门牌；`codex` 宿主=当前桌面两步交付；接单回执、待核对、不自动重发），不得把授权派发当作自动接力。 |
 | `zh-conduct-duty-no-relay` | `skills/sw-conduct/SKILL.md` | 在文件开头「职责」行就地补「上游语义；Codex 第一阶段不执行/不开放」：把节点带到收尾后「再决定派发下一棒或停手」只是上游职责语义，第一阶段不执行/不开放派发下一棒与接力。 |
 | `zh-conduct-mode-auto-no-relay` | `skills/sw-conduct/SKILL.md` | 在「模式」表的 `auto` 行就地补「上游语义；Codex 第一阶段不执行/不开放」：保留上游「自动接力，交票即止；仅卡死或需求冲突时上报用户」的说明，同时标明第一阶段不执行/不开放自动接力。 |
-| `zh-conduct-close-override` | `skills/sw-conduct/SKILL.md` | 在收尾 9 步表之前插入「Codex 第一阶段收尾覆盖规则」，声明本入口只开放规划面写入，第 6、9 步等收尾写入与接力不可执行，只读汇总并告知用户。 |
+| `zh-conduct-close-override` | `skills/sw-conduct/SKILL.md` | 在收尾 9 步表之前插入「Codex 第一阶段收尾覆盖规则」，声明本入口开放规划面写入与一项授权交付；收尾写入只有一条例外——桌面派发的节点由被派聊天出示 `delivery` 令牌经工具先 `handoff` 再 `settle` 自己那个节点，`advance` 始终拒绝，无令牌/其他节点/规划端一律拒绝，只读汇总并告知用户。 |
 | `zh-conduct-row6-not-executed` | `skills/sw-conduct/SKILL.md` | 收尾表第 6 步标注 **Codex 第一阶段不执行**（规划入口不开放收尾写入，`handoff`/`settle` 被拒绝），上游关节点语义留在同一行作参考。 |
 | `zh-conduct-row9-not-executed` | `skills/sw-conduct/SKILL.md` | 收尾表第 9 步标注 **Codex 第一阶段不执行**：`advance` 被规划入口拒绝、宿主不会自动接力，也不得改用命令行或其他宿主。 |
 | `zh-conduct-entry-override` | `skills/sw-conduct/SKILL.md` | 在「开局入口」表前插入限定：上游入口方式本阶段只做只读查询汇报，不写 `run.md`/`report.md`、不派 subagent、不提交推送。 |
@@ -71,11 +71,11 @@ DSH 的技能默认宿主会派发会话、自动接力、跨宿主路由；Code
 
 | 生成文件（overlay 目标） | 上游内容 | Codex 规划入口生成内容 |
 |---|---|---|
-| `skills/sw-route/docs/cycle-launch.md` | 落线 → 校验 → `advance`/`hold`+`dispatch` 起跑 → 交钥匙 | 建线（`cycle create`）、出生染线（`dag add --cycle` / `--from-file --cycle`）、连边、节点规格与选型写入经唯一工具执行；`cycle preflight`、`hosts` 发现与 `dispatch --dry-run` 预演可用；`hold` 认领与带 `authorize` 载荷的 `dispatch`（单节点、本机 DSH 门牌、接单回执、待核对、不自动重发、不轮询、结算归执行宿主、只读回看）可用；`cycle start`/`cycle add`/`advance` 自动起跑与交钥匙不开放，保留上游起跑语义为只读参考，不给可执行 `pwsh` 块。 |
+| `skills/sw-route/docs/cycle-launch.md` | 落线 → 校验 → `advance`/`hold`+`dispatch` 起跑 → 交钥匙 | 建线（`cycle create`）、出生染线（`dag add --cycle` / `--from-file --cycle`）、连边、节点规格与选型写入经唯一工具执行；`cycle preflight`、`hosts` 发现与 `dispatch --dry-run` 预演可用；`hold` 认领与带 `authorize` 载荷的 `dispatch` 按宿主词分通道（`dsh` 单节点、本机门牌；`codex` 两步桌面交付：建聊天回执尚无模型请求 → 确认侧栏可见 → `--visible` 发送唯一一轮；接单回执、待核对、不自动重发、不轮询、结算归执行侧、只读回看；桌面派发凭交付令牌收尾）可用；`cycle start`/`cycle add`/`advance` 自动起跑与交钥匙不开放，保留上游起跑语义为只读参考，不给可执行 `pwsh` 块。 |
 | `skills/sw-route/docs/cross-host.md` | `hosts` 探测、`config set host/model`、跨宿主显式模型与批准红线 | 只读的宿主与模型发现（`hosts`、`hosts --models <host>` 定向查询）、工作区层选型写入（`config set` 项目/线/节点层）与用户明确授权的单节点 DSH 派发可用；派给 Antigravity 或其他宿主与 `roster` 写入未开放且不得借道；保留上游路由/计费语义为只读参考。 |
 | `skills/sw-conduct/docs/startup.md` | `/sw-conduct` 手动选线、`cycle start`、`advance` 收手规则 | 开局场景只做 `cycle list`/`cycle current`/`plan` 只读查询并如实汇报，不得声称已起跑或等待下一棒；`hold` 认领与带 `authorize` 载荷的单节点授权派发指回规划入口边界、不经本场景代跑；保留上游语义。 |
-| `skills/sw-conduct/docs/close-and-handoff.md` | `handoff`/`settle`/`advance` 收尾动作表、`checkpoint` 续跑 | 不执行/不调用收尾写入与接力，仅可只读 `plan --after`；保留上游关节点与交接单语义以及「读数未测不填 0」等只读规则。 |
-| `skills/sw-conduct/docs/conduct-dsh-dispatch.md` | DSH 宿主派发链、`DSH_CONDUCT_SPAWN_DRY_RUN` 等 | 标注为上游只读参考：conduct 侧的派发链（Sidecar 控制面、宿主接力、演练开关、面板批量推进）不读取、不启用；唯一工具里的单节点授权派发（`dispatch <cycle>` 带 `authorize` 载荷，遇演练开关按拒绝处理）是入口唯一启用的 DSH 通道，`advance` 拒绝；保留 DSH 链路事实。 |
+| `skills/sw-conduct/docs/close-and-handoff.md` | `handoff`/`settle`/`advance` 收尾动作表、`checkpoint` 续跑 | 收尾默认拒绝、仅可只读 `plan --after`；唯一例外是桌面派发的聊天凭 `delivery` 交付令牌经工具先 `handoff` 再 `settle` 自己那个节点；保留上游关节点与交接单语义以及「读数未测不填 0」等只读规则。 |
+| `skills/sw-conduct/docs/conduct-dsh-dispatch.md` | DSH 宿主派发链、`DSH_CONDUCT_SPAWN_DRY_RUN` 等 | 标注为上游只读参考：conduct 侧的派发链（Sidecar 控制面、宿主接力、演练开关、面板批量推进）不读取、不启用；唯一工具里的单节点授权派发（`dispatch <cycle>` 带 `authorize` 载荷，遇演练开关按拒绝处理）按宿主词分两通道——`dsh` 交本机门牌、`codex` 走两步桌面交付，`advance` 拒绝；保留 DSH 链路事实。 |
 | `skills/sw-conduct/docs/conduct-dispatch-troubleshooting.md` | DSH 派发故障排查、Sidecar/hub 降级 | 标注为上游只读参考：不运行 conduct 侧 DSH 派发链/Sidecar/自动恢复；`advance` 与无 `authorize` 载荷的真实 `dispatch` 拒绝，`dispatch --dry-run` 预演与 `cycle preflight` 校验可用，唯一启用的 DSH 通道是带 `authorize` 载荷的单节点授权派发；保留故障语义。 |
 
 `--lang en` 时有对应的 6 份英文 overlay，以及 5 个英文锚点补丁：`en-route-step5-no-launch`、`en-conduct-redline-no-relay`、`en-conduct-close-override`、`en-conduct-row6-not-executed`、`en-conduct-row9-not-executed`；英文技能同样经过顶部边界 banner、整份 overlay 与 `qualify:phase1-action-lines` 就地限定。当前发布件只包含选定语言的一套技能（`sync-manifest.json` 的 `language` 为 `zh`）。

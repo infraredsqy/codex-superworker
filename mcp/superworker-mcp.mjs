@@ -20,11 +20,13 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { DESKTOP_HOST_WORD, createDesktopExecutor, deliveryRecordPathOf, patchDeliveryRecord, readDeliveryRecord, verifyDeliveryToken } from './desktop/executor.mjs'
 import { createDshExecutor, defaultDshDeps } from './dsh/dsh-dispatch.mjs'
-import { createHostsProbe } from './hosts-probe.mjs'
+import { createHostsProbe, resolveCodexExeDefault } from './hosts-probe.mjs'
 import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -81,11 +83,18 @@ function planningWriteSubverbsOf(word) {
 }
 
 /** Words whose effects are intentionally refused (for a precise refusal message). `hold` left the
- * set: the claim write that pins the selected task is an open planning write now. */
+ * set: the claim write that pins the selected task is an open planning write now. `handoff` and
+ * `settle` left the set too: the close-out of a desktop-delivered node is open behind the
+ * delivery credential that only its dispatched chat received — every other use is still refused
+ * by the delivery gate below. */
 const SIDE_EFFECT_WORDS = new Set([
-  'init', 'register', 'migrate', 'settle', 'advance', 'clean-temp',
-  'handoff', 'merge-ledger', 'roster', 'issue',
+  'init', 'register', 'migrate', 'advance', 'clean-temp',
+  'merge-ledger', 'roster', 'issue',
 ])
+
+/** The bare flag that carries the user's visible confirmation on the send step of a desktop
+ * delivery. It never takes a value and never rides a dsh line. */
+const DESKTOP_VISIBLE_FLAG = '--visible'
 
 /** The machine-wide drill switch (`DSH_CONDUCT_SPAWN_DRY_RUN`), read with the engine's own rule:
  * trimmed, blank off, `0`/`false`/`False` off, everything else on. */
@@ -99,7 +108,7 @@ const INPUT_SCHEMA = {
   properties: {
     word: {
       type: 'string',
-      description: 'The SuperWorker word to answer or run ("help" answers the index). Only the planning words are accepted: read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers) and the plugin-side helper word "node" with its "docs" sub-verb; omitted with help:true answers the index.',
+      description: 'The SuperWorker word to answer or run ("help" answers the index). Only the planning words are accepted: read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers), the plugin-side helper word "node" with its "docs" sub-verb, and the delivery-scoped close-out words "handoff"/"settle" for a desktop-delivered node (they need the delivery credential); omitted with help:true answers the index.',
     },
     args: {
       type: 'array',
@@ -116,11 +125,20 @@ const INPUT_SCHEMA = {
     },
     authorize: {
       type: 'object',
-      description: 'The dispatch authorization, only beside word:"dispatch" without --dry-run: { "node": "<node id>" } names exactly one node the user explicitly picked. One authorization covers that one node; the node must be pinned (held) by the named cycle and route at the dsh host. Without this payload a real dispatch is refused; the rehearsal never takes it.',
+      description: 'The dispatch authorization, only beside word:"dispatch" without --dry-run: { "node": "<node id>" } names exactly one node the user explicitly picked. One authorization covers that one node; the node must be pinned (held) by the named cycle and route at the dsh host (one-step door open) or the codex host (two-step desktop delivery: create, visible confirmation, then the same line with --visible sends the single turn). Without this payload a real dispatch is refused; the rehearsal never takes it.',
       additionalProperties: false,
       required: ['node'],
       properties: {
         node: { type: 'string', description: 'The selected node id (the one task this authorization covers).' },
+      },
+    },
+    delivery: {
+      type: 'object',
+      description: 'The close-out credential, only beside word:"handoff" or word:"settle": { "token": "<delivery token>" } presents the token the dispatched desktop chat received in its prompt, authorizing the close-out of exactly that one node. Without it (or with a wrong token) the close-out is refused; on any other line it is a smuggled credential.',
+      additionalProperties: false,
+      required: ['token'],
+      properties: {
+        token: { type: 'string', description: 'The delivery token minted when the node was dispatched to the desktop.' },
       },
     },
     docs: {
@@ -158,8 +176,8 @@ export function validateToolArguments(raw) {
   const value = objectOf(raw)
   if (value === null) return { ok: false, error: 'superworker arguments must be a JSON object' }
   for (const key of Object.keys(value)) {
-    if (!['word', 'args', 'help', 'cwd', 'authorize', 'docs'].includes(key)) {
-      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, authorize, docs)` }
+    if (!['word', 'args', 'help', 'cwd', 'authorize', 'docs', 'delivery'].includes(key)) {
+      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, authorize, docs, delivery)` }
     }
   }
   const out = {}
@@ -220,6 +238,20 @@ export function validateToolArguments(raw) {
       return { ok: false, error: 'authorize["node"] must be a non-empty string naming the selected node' }
     }
     out.authorize = { node: payload.node }
+  }
+  if (value.delivery !== undefined) {
+    const payload = value.delivery
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, error: 'delivery must be a JSON object { "token": "<delivery token>" }' }
+    }
+    const keys = Object.keys(payload)
+    if (keys.length !== 1 || !keys.includes('token')) {
+      return { ok: false, error: 'delivery names exactly one field, "token": the close-out credential of a desktop-delivered node' }
+    }
+    if (typeof payload.token !== 'string' || payload.token.trim() === '') {
+      return { ok: false, error: 'delivery["token"] must be a non-empty string' }
+    }
+    out.delivery = { token: payload.token }
   }
   return { ok: true, value: out }
 }
@@ -468,6 +500,13 @@ export function evaluatePolicy(argv = []) {
     // write). It shapes the plan; it opens nothing — the session is the authorized dispatch's act.
     return { allowed: true, scope: 'workspace-write', word, sub: 'hold' }
   }
+  if (word === 'handoff' || word === 'settle') {
+    // The close-out of one desktop-delivered node: allowed as a word, gated one step down by the
+    // delivery credential minted for that node at dispatch time (the handler proves the token
+    // against the workspace's delivery record). Without it the same refusal face as every other
+    // side-effect word applies; help requests answer the passive page like every open word.
+    return { allowed: true, scope: 'delivery', word, sub: word }
+  }
   return {
     allowed: false,
     scope: 'refused',
@@ -502,9 +541,9 @@ function helpArgvOf(args = {}) {
 /** The planning-surface allowed/refused notice placed ahead of upstream help reference text. */
 export function planningHelpNotice(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (\`help:true\` / \`word:"help"\`), \`version\`, \`doctor\` (without \`--fix\`), \`plan\` (graph reading: upstream / ready items / next step / blocking reasons), \`dag list|info|context|search|open|validate|help\`, \`cycle list|current|show|preflight\`, \`config list|get|describe\`, \`session show|list\`, \`instruction list\`, \`spark list\`, \`hosts\` (discover reachable hosts first) and \`hosts --models <host>\` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal \`dispatch <cycle> --dry-run\` — and it writes the plan itself: \`cycle create\` (create a line), \`dag add\` (one node or a \`--from-file\` batch, birth coloring with \`--cycle\`), \`dag depend\` (wire dependency edges), \`config set\` (selection knobs at the project, \`--cycle <id>\` or \`--node <id>\` layer; \`--global\` writes the user home and is refused), and \`node docs\` (the plugin helper word: its \`docs\` field writes \`.superworker/nodes/<id>/intention.md\` / \`spec.md\` for not-yet-started nodes), plus \`hold <node> --cycle <line>\` (pin the selected task onto the line; it opens no session). Planning writes act only on the workspace passed in \`cwd\`; a \`--from-file\` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: \`dispatch <cycle>\` must carry the \`authorize\` payload (\`{ "node": "<node id>" }\`, naming exactly one held node) — one authorization covers that one node, running the shared engine claim, material and DSH executor path against the local DSH inbound door; the opening receipt is an acceptance receipt, never a settlement (settlement is the close-out the execution host owns), an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. Every other word and sub-verb is refused — including \`init\`, \`register\`, \`migrate\`, \`settle\`, \`advance\`, \`dispatch\` without the \`authorize\` payload, \`clean-temp\`, \`handoff\`, \`merge-ledger\`, \`roster\`, \`issue\`, \`doctor --fix\`, \`config unset\`, \`config set --global\`, \`dag update\`, \`dag rm\`, \`dag split\`, \`dag status\`, \`dag approve\`, \`dag revive\`, \`dag undepend\`, \`cycle start\`, \`cycle add\`, \`cycle pause\`, \`cycle resume\`, \`cycle rename\`, \`cycle close\`, \`cycle retry\`, \`cycle rm\`, \`instruction add\`, \`instruction resolve\`, \`instruction rm\`, \`instruction revive\`, \`spark add\`, \`spark promote\`, \`spark done\`, \`spark drop\` and every unlisted writing/dispatching sub-verb: launch, close-out, settlement and relay are downstream work this entry does not do — no session is opened outside the explicitly authorized single-node dispatch, nothing is queued or forwarded. A help request for a refused word or sub-verb is refused too. Host and model listings are planning readings only: listing a model does not mean execution capability exists, and without the user\u0027s explicit authorization this entry dispatches nothing. The text below is the bundled upstream engine\u0027s help verbatim, kept only as read-only reference; it does not mean those capabilities are exposed. Installing the plugin, reading help or inspecting a workspace never authorizes running tasks.'
+    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal `dispatch <cycle> --dry-run` — and it writes the plan itself: `cycle create` (create a line), `dag add` (one node or a `--from-file` batch, birth coloring with `--cycle`), `dag depend` (wire dependency edges), `config set` (selection knobs at the project, `--cycle <id>` or `--node <id>` layer; `--global` writes the user home and is refused), and `node docs` (the plugin helper word: its `docs` field writes `.superworker/nodes/<id>/intention.md` / `spec.md` for not-yet-started nodes), plus `hold <node> --cycle <line>` (pin the selected task onto the line; it opens no session). Planning writes act only on the workspace passed in `cwd`; a `--from-file` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: `dispatch <cycle>` must carry the `authorize` payload (`{ "node": "<node id>" }`, naming exactly one held node) — one authorization covers that one node, and the request\'s own host word picks the face: the `dsh` host opens the chat through the shared engine claim, material and DSH executor path against the local DSH inbound door, while the `codex` host (the driving host) runs a two-step desktop delivery — the first call creates and names one new chat on the running desktop (no model request yet, and the shared service must have broadcast the creation), then, after the user confirms the chat is visible in the sidebar, the same line plus the bare `--visible` flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: `handoff` and `settle` answer only when they carry the `delivery` credential (`{ "token": "..." }` — the token the dispatched chat received in its prompt, checked against the workspace\'s delivery record), so one chat can close out exactly its own node and nothing else; every other `handoff`/`settle` call is refused with the same face as the other side-effect words. Every other word and sub-verb is refused — including `init`, `register`, `migrate`, `advance`, `dispatch` without the `authorize` payload, `clean-temp`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config unset`, `config set --global`, `dag update`, `dag rm`, `dag split`, `dag status`, `dag approve`, `dag revive`, `dag undepend`, `cycle start`, `cycle add`, `cycle pause`, `cycle resume`, `cycle rename`, `cycle close`, `cycle retry`, `cycle rm`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop`, and every unlisted write/dispatch sub-verb: launch, unattended relay and close-out beyond the scoped delivery credential are downstream work this entry does not do — no session is opened (outside the authorized single-node dispatch), nothing is queued, nothing is forwarded. A help request for a refused word or sub-verb is refused as well. Host and model listings are planning reads only: listing a model does not mean execution capability exists; without the user\'s explicit authorization this entry dispatches nothing. The upstream engine help below is a read-only reference; installing the plugin, reading help or probing the workspace never authorizes running tasks.'
   }
-  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（\`help:true\` / \`word:"help"\`）、\`version\`、\`doctor\`（不含 \`--fix\`）、\`plan\`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、\`dag list|info|context|search|open|validate|help\`、\`cycle list|current|show|preflight\`、\`config list|get|describe\`、\`session show|list\`、\`instruction list\`、\`spark list\`、\`hosts\`（先发现可达宿主）与 \`hosts --models <host>\`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 \`dispatch <cycle> --dry-run\`；规划写入——建线 \`cycle create\`、建点与批量建点 \`dag add\`（含 \`--from-file\` 批量与 \`--cycle\` 出生染线）、连边 \`dag depend\`、选型写入 \`config set\`（仅项目 / \`--cycle <id>\` / \`--node <id>\` 层；\`--global\` 写用户主目录，一律拒绝）、节点意图与规格 \`node docs\`（插件辅助词：用 \`docs\` 字段为未开跑节点写 \`.superworker/nodes/<id>/intention.md\` 与 \`spec.md\`）、认领选中任务 \`hold <node> --cycle <线名>\`（把选中的点钉到线上，不开会话）。规划写入只作用于 \`cwd\` 指定的工作区；\`--from-file\` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：\`dispatch <cycle>\` 必须带 \`authorize\` 载荷（\`{ "node": "<节点 id>" }\`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，走共享引擎的认领、材料与 DSH 执行器，由本机 DSH 入站门牌接单；开聊回执只是接单回执、不是完成结算（结算归执行宿主），回执不完整时保持待核对，绝不自动重发、不轮询。其余词与子词一律被拒绝——包括 \`init\`、\`register\`、\`migrate\`、\`settle\`、\`advance\`、不带 \`authorize\` 授权载荷的 \`dispatch\`、\`clean-temp\`、\`handoff\`、\`merge-ledger\`、\`roster\`、\`issue\`、\`doctor --fix\`、\`config unset\`、\`config set --global\`、\`dag update\`、\`dag rm\`、\`dag split\`、\`dag status\`、\`dag approve\`、\`dag revive\`、\`dag undepend\`、\`cycle start\`、\`cycle add\`、\`cycle pause\`、\`cycle resume\`、\`cycle rename\`、\`cycle close\`、\`cycle retry\`、\`cycle rm\`、\`instruction add\`、\`instruction resolve\`、\`instruction rm\`、\`instruction revive\`、\`spark add\`、\`spark promote\`、\`spark done\`、\`spark drop\` 及未列出的写入/派发子词：起跑、收尾结算与接力是下游工作，本入口不做——不开会话（用户明确授权的单节点派发除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
+  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 `dispatch <cycle> --dry-run`；规划写入——建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目 / `--cycle <id>` / `--node <id>` 层；`--global` 写用户主目录，一律拒绝）、节点意图与规格 `node docs`（插件辅助词：用 `docs` 字段为未开跑节点写 `.superworker/nodes/<id>/intention.md` 与 `spec.md`）、认领选中任务 `hold <node> --cycle <线名>`（把选中的点钉到线上，不开会话）。规划写入只作用于 `cwd` 指定的工作区；`--from-file` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：`dispatch <cycle>` 必须带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，由请求自己的宿主词选择通道：`dsh` 宿主走共享引擎的认领、材料与 DSH 执行器，由本机 DSH 入站门牌接单；`codex` 宿主（驱动宿主）走两步桌面交付——第一次调用在正在运行的桌面上新建并命名一个聊天（尚无模型请求，且共享服务须已广播创建事件），待用户确认该聊天在桌面侧栏可见后，同一行再加裸旗标 `--visible` 才发出唯一一轮。回执只是接单回执、不是完成结算，回执不完整时保持待核对，绝不自动重发、不轮询。桌面派发节点的收尾是唯一放开的结算：`handoff` 与 `settle` 只在携带 `delivery` 凭据（`{ "token": "..." }`，即被派聊天在提示里收到的交付令牌，入口对照工作区的交付记录核验）时放行，一个聊天只能收尾它自己那个节点；其余任何 `handoff`/`settle` 调用都与其余副作用词一样被拒绝。其余词与子词一律被拒绝——包括 `init`、`register`、`migrate`、`advance`、不带 `authorize` 授权载荷的 `dispatch`、`clean-temp`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config unset`、`config set --global`、`dag update`、`dag rm`、`dag split`、`dag status`、`dag approve`、`dag revive`、`dag undepend`、`cycle start`、`cycle add`、`cycle pause`、`cycle resume`、`cycle rename`、`cycle close`、`cycle retry`、`cycle rm`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词：起跑、无人值守接力与超出交付凭据范围的收尾结算是下游工作，本入口不做——不开会话（用户明确授权的单节点派发除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
 }
 
 /**
@@ -681,12 +720,37 @@ function dispatchJsonFlagOf(argv = []) {
 }
 
 /**
- * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot`, `language`,
- * `dshDeps` (the machine seams of the DSH executor) and `dshEnv` (the door-discovery environment);
- * the production stdio entry uses the packaged vendor root, the engine's normal home default and
- * the process environment.
+ * Whether the line spells the desktop send's bare `--visible` confirmation flag before the
+ * options terminator, under the same parsed-token rules as the rehearsal reader: a flag an
+ * option swallowed as its value, or one parked after `--`, is not this flag; an inline value
+ * (`--visible=true`) is not the bare flag either — the confirmation is spelled `--visible`
+ * and nothing else.
  */
-export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, language, pluginRoot = PLUGIN_ROOT, gitRunner = hostGitRunner(), hostsProbe, dshDeps, dshEnv, dshTimeouts } = {}) {
+export function dispatchVisibleFlagOf(argv = []) {
+  const list = Array.isArray(argv) ? argv : []
+  let expectValue = false
+  for (const token of list.slice(1)) {
+    if (token === '--') return false
+    const shape = dispatchFlagOf(token)
+    if (expectValue) {
+      expectValue = false
+      continue
+    }
+    if (shape === null) continue
+    if (shape.flag === DESKTOP_VISIBLE_FLAG) return shape.inline === undefined
+    if (DISPATCH_VALUE_FLAGS.has(shape.flag) && shape.inline === undefined) expectValue = true
+  }
+  return false
+}
+
+/**
+ * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot`, `language`,
+ * `dshDeps` (the machine seams of the DSH executor), `dshEnv` (the door-discovery environment)
+ * and `desktop` (the desktop delivery seams: exe, sockPath, codexHome, env, sandbox, connect…);
+ * the production stdio entry uses the packaged vendor root, the engine's normal home default,
+ * the process environment and the default local-Codex connection seams.
+ */
+export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, language, pluginRoot = PLUGIN_ROOT, gitRunner = hostGitRunner(), hostsProbe, dshDeps, dshEnv, dshTimeouts, desktop } = {}) {
   let enginePromise
   const getEngine = () => {
     if (enginePromise === undefined) {
@@ -720,6 +784,56 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     }
     return executor
   }
+  // One desktop delivery executor per served workspace root, built lazily on the first desktop
+  // dispatch: its delivery records live in the workspace's own record tree, so the executing
+  // chat's own entry process — a fresh one, after any restart — verifies close-outs from disk.
+  const desktopExecutors = new Map()
+  const desktopExecutorOf = (projectRoot) => {
+    let executor = desktopExecutors.get(projectRoot)
+    if (executor === undefined) {
+      const env = desktop?.env ?? process.env
+      // Isolated callers pin `homeDir` (then `.codex` under it); production falls to the host
+      // home default — `CODEX_HOME` when the environment carries one, `<user home>/.codex`
+      // otherwise — the same precedence the hosts probe uses for the driving host's catalog home.
+      const resolvedHome = desktop?.codexHome
+        ?? (homeDir !== undefined ? join(homeDir, '.codex') : undefined)
+        ?? desktopHomeDefault(env)
+      const seams = { workspaceRoot: projectRoot, ...(desktop ?? {}) }
+      if (seams.connect === undefined) {
+        // Production connection seams: the local Codex executable, the shared service socket
+        // (`SW_DESKTOP_SOCK` overrides; the app-server default layout under the pinned home
+        // otherwise) and the home the shared service answers from.
+        seams.codexHome = resolvedHome
+        seams.exe = desktop?.exe ?? resolveCodexExeDefault(env) ?? undefined
+        seams.sockPath = desktop?.sockPath
+          ?? (typeof env.SW_DESKTOP_SOCK === 'string' && env.SW_DESKTOP_SOCK.trim() !== '' ? env.SW_DESKTOP_SOCK.trim() : undefined)
+          ?? (resolvedHome !== undefined ? join(resolvedHome, 'app-server-control', 'app-server-control.sock') : undefined)
+      }
+      executor = createDesktopExecutor(seams)
+      desktopExecutors.set(projectRoot, executor)
+    }
+    return executor
+  }
+  /**
+   * The routing executor the engine receives: the request's own host word picks the face —
+   * `dsh` at the local DSH door, `codex` (the driving host) as a new chat on the running
+   * desktop. Any other host is refused before anything is claimed or created.
+   */
+  const routingExecutorOf = (projectRoot) => {
+    const dsh = executorOf(projectRoot)
+    const desktopExecutor = desktopExecutorOf(projectRoot)
+    return {
+      adapter: dsh.adapter,
+      async dispatch(request = {}) {
+        const host = typeof request.host === 'string' ? request.host.trim() : ''
+        if (host === 'dsh') return dsh.dispatch(request)
+        if (host === DESKTOP_HOST_WORD) return desktopExecutor.dispatch(request)
+        throw new Error(
+          `dispatch-refused host-unsupported: this entry delivers only at the dsh host (the local DSH inbound door) and the ${DESKTOP_HOST_WORD} host (a new chat on the running desktop), and the request names ${host === '' ? 'no host' : `"${host}"`} — nothing was dispatched`,
+        )
+      },
+    }
+  }
 
   async function callTool(rawArguments) {
     const validated = validateToolArguments(rawArguments)
@@ -746,6 +860,13 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     if (args.authorize !== undefined && (policy.scope !== 'dispatch' || isHelpRequest(args))) {
       return { result: toolError(
         'Invalid arguments for superworker: the `authorize` argument is the dispatch authorization of a real `dispatch <cycle>` line only; on this line it is a smuggled authorization and was refused. Nothing was read, dispatched or written.',
+      ) }
+    }
+    // The close-out credential rides the handoff/settle line only: on any other word (or on a
+    // help request) it is a smuggled delivery credential, refused before anything is read.
+    if (args.delivery !== undefined && (policy.scope !== 'delivery' || isHelpRequest(args))) {
+      return { result: toolError(
+        'Invalid arguments for superworker: the `delivery` argument is the close-out credential of `handoff`/`settle` only; on this line it is a smuggled delivery credential and was refused. Nothing was read, closed out or written.',
       ) }
     }
 
@@ -887,12 +1008,14 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     // The one authorized delivery: `dispatch <cycle>` with `authorize: { node }`. The shared
     // engine runs the whole path — the dispatch plan read, the claim placeholder, the launch
     // material, the host/selection resolution and the executor — and this entry binds the
-    // executor to the DSH door and one node. The same read-only gates as the rehearsal judge the
-    // line first, so a missing selection or an unsupported host is refused before the claim.
+    // executor to two faces by the request's own host word: `dsh` at the local DSH door, and
+    // `codex` (the driving host) as a two-step desktop delivery. The same read-only gates as the
+    // rehearsal judge the line first, so a missing selection or an unsupported host is refused
+    // before the claim.
     if (policy.scope === 'dispatch') {
       if (args.authorize === undefined) {
         return { result: toolError(
-          'Refused by the Codex SuperWorker planning entry: `dispatch` without `--dry-run` would open real sessions and is refused without an explicit dispatch authorization; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed without one. To dispatch the selected task, pass the `authorize` payload naming exactly one held node ({ "node": "<node id>" }) — one authorization covers one node, routed at the dsh host and judged by the same gates as the rehearsal. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
+          'Refused by the Codex SuperWorker planning entry: `dispatch` without `--dry-run` would open real sessions and is refused without an explicit dispatch authorization; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed without one. To dispatch the selected task, pass the `authorize` payload naming exactly one held node ({ "node": "<node id>" }) — one authorization covers one node, routed at the dsh host (the local DSH door) or the codex host (a new chat on the running desktop), and judged by the same gates as the rehearsal. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
         ) }
       }
       const drill = envSpawnDrillSwitch(dshEnv ?? process.env)
@@ -907,7 +1030,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       }
       const authorizedNode = args.authorize.node
       const handle = engine.open(projectRoot, {
-        executor: executorOf(projectRoot),
+        executor: routingExecutorOf(projectRoot),
         pluginsDir,
         packageRoot: vendorRoot,
         drivingHost: 'codex',
@@ -918,7 +1041,102 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       })
       const started = await handle.conductor.startedHolding({ cycle: line.cycle })
       const asJson = dispatchJsonFlagOf(argv)
+      const desktopExecutor = desktopExecutorOf(projectRoot)
+      const deliveryRecord = desktopExecutor.deliveryRecordOf(authorizedNode)
       if (started.includes(authorizedNode)) {
+        // A desktop delivery continues here: the create step landed its record, and the send
+        // step (the same authorization re-presented with `--visible`) starts the single turn.
+        if (deliveryRecord !== null && deliveryRecord.cycle === line.cycle) {
+          if (deliveryRecord.status === 'sent') {
+            const payload = {
+              action: 'already_sent',
+              cycle: deliveryRecord.cycle,
+              node_id: authorizedNode,
+              thread_id: deliveryRecord.threadId,
+              turn_id: deliveryRecord.turnId ?? null,
+            }
+            const text = [
+              `dispatch skipped: the desktop delivery of ${authorizedNode} was already sent (turn ${deliveryRecord.turnId ?? 'unknown'} in chat ${deliveryRecord.threadId})`,
+              'nothing was sent again — one delivery sends one turn; reconcile read-only instead of re-sending',
+            ].join('\n')
+            return { result: asJson ? { content: [{ type: 'text', text: `${JSON.stringify(payload, null, 2)}\n` }] } : { content: [{ type: 'text', text }] } }
+          }
+          if (deliveryRecord.status === 'unknown') {
+            return { result: toolError([
+              'dispatch outcome UNKNOWN: this desktop delivery is pending check (待核对) — the record says the send never reached a confirmed turn',
+              `delivery record: ${deliveryRecordPathOf(projectRoot, authorizedNode)}`,
+              deliveryRecord.error === undefined ? '' : `recorded error: ${deliveryRecord.error}`,
+              'this entry never re-sends on its own: reconcile read-only (chat, turns, the mock/host record) and only then decide a fresh dispatch',
+            ].filter((line) => line !== '').join('\n')) }
+          }
+          if (deliveryRecord.status === 'created-pending-visible') {
+            if (!dispatchVisibleFlagOf(argv)) {
+              const payload = {
+                action: 'pending_visible',
+                cycle: deliveryRecord.cycle,
+                node_id: authorizedNode,
+                thread_id: deliveryRecord.threadId,
+                thread_name: deliveryRecord.threadName,
+                broadcast_observed: deliveryRecord.broadcastObserved === true,
+              }
+              const text = [
+                `dispatch pending visible confirmation: the chat "${deliveryRecord.threadName}" (${deliveryRecord.threadId}) is created on the running desktop and carries no input yet`,
+                deliveryRecord.broadcastObserved === true
+                  ? 'the shared service broadcast the creation and naming events (the precondition for the sidebar to show it)'
+                  : 'the shared service has not confirmed broadcasting the chat yet; the send gate stays closed',
+                'ask the user to confirm the chat is visible in the desktop sidebar; then re-run the very same line with --visible beside the authorize payload to start the single turn',
+                'no model request has been made; nothing was queued, nothing will be sent without the confirmation',
+              ].join('\n')
+              return { result: asJson ? { content: [{ type: 'text', text: `${JSON.stringify(payload, null, 2)}\n` }] } : { content: [{ type: 'text', text }] } }
+            }
+            let sent
+            try {
+              sent = await desktopExecutor.sendDelivery({ node: authorizedNode, cycle: line.cycle, visible: true })
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error)
+              if (/^desktop-dispatch-unknown\b/.test(message)) {
+                try {
+                  await engine.recordRelayFault(projectRoot, {
+                    node: authorizedNode,
+                    cycle: line.cycle,
+                    code: 'desktop-dispatch-unknown',
+                    detail: message,
+                    source: 'codex-superworker-mcp',
+                    host: DESKTOP_HOST_WORD,
+                  })
+                } catch { /* the doubt lives in this answer and the delivery record */ }
+                return { result: toolError([
+                  'dispatch outcome UNKNOWN: whether the turn was started in the desktop chat is unsettled — the node stays pending check (待核对)',
+                  message,
+                  `delivery record: ${deliveryRecordPathOf(projectRoot, authorizedNode)}`,
+                  'this entry never re-sends on its own: reconcile read-only (thread/read by threadId, the turn items against the delivery record) and only then decide a fresh dispatch',
+                ].join('\n')) }
+              }
+              if (/^desktop-dispatch-refused\b/.test(message)) {
+                return { result: toolError([
+                  'dispatch send refused — provably nothing was sent (a retry after fixing the named reason is safe):',
+                  message,
+                ].join('\n')) }
+              }
+              throw error
+            }
+            const payload = {
+              action: 'sent',
+              cycle: deliveryRecord.cycle,
+              node_id: authorizedNode,
+              thread_id: sent.threadId,
+              turn_id: sent.turnId,
+              delivery_record: deliveryRecordPathOf(projectRoot, authorizedNode),
+              receipt_note: 'acceptance only — the turn was started; completion and settlement belong to the executing chat',
+            }
+            const text = [
+              `dispatch sent: turn ${sent.turnId} started in chat ${sent.threadId} (${deliveryRecord.threadName})`,
+              'receipt: acceptance only — the executing chat now runs the node and will close it out (handoff, then settle) with its delivery token',
+              'read the result back with plan / cycle show / dag info once the executing chat has settled — this entry does not poll',
+            ].join('\n')
+            return { result: asJson ? { content: [{ type: 'text', text: `${JSON.stringify(payload, null, 2)}\n` }] } : { content: [{ type: 'text', text }] } }
+          }
+        }
         const text = [
           `dispatch skipped: ${authorizedNode} on cycle ${line.cycle} already has its session out (the started claim is on disk)`,
           'nothing was opened again — one node carries one session; check the running session or the record instead of dispatching a second one',
@@ -929,9 +1147,80 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       // selection resolution the real dispatch will use — a missing selection (a host left
       // unselected or naming anything but dsh) or a blocked schedule refuses before the claim.
       const preview = await handle.conductor.dispatchPreview({ cycle: line.cycle, node: authorizedNode, ...(line.model === undefined ? {} : { model: line.model }) })
+      if (preview.host === DESKTOP_HOST_WORD) {
+        if (deliveryRecord !== null) {
+          return { result: toolError(
+            `dispatch refused before the claim (nothing was created): node ${authorizedNode} already carries a desktop delivery record in status "${deliveryRecord.status}" — one node carries one delivery; read ${deliveryRecordPathOf(projectRoot, authorizedNode)} and reconcile instead of re-dispatching.`,
+          ) }
+        }
+        if (preview.ready !== true) {
+          return { result: toolError(
+            `dispatch refused before the claim (nothing was created): the engine's own gates block this node on cycle ${line.cycle}\n${preview.blocked.map((reason) => `  - ${reason}`).join('\n')}`,
+          ) }
+        }
+        const faults = await engine.readRelayFaults(projectRoot)
+        const priorFault = faults[authorizedNode]
+        const priorFaultNote = priorFault === undefined ? null : `note: this node still carries an unresolved dispatch fault (code ${priorFault.code}, last at ${priorFault.at}, count ${priorFault.count}) — verify it against the delivery record before treating any new dispatch as fresh`
+        let receipt
+        try {
+          receipt = await handle.conductor.dispatch({ cycle: line.cycle, node: authorizedNode, ...(line.model === undefined ? {} : { model: line.model }) })
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          if (/^desktop-dispatch-refused\b/.test(message)) {
+            return { result: toolError([
+              'dispatch refused — provably nothing was created and no model request was made (a retry after fixing the named reason is safe):',
+              message,
+            ].join('\n')) }
+          }
+          if (/^desktop-dispatch-unknown\b/.test(message)) {
+            return { result: toolError([
+              'dispatch outcome UNKNOWN: whether the desktop chat was created is unsettled — the node stays pending check (待核对)',
+              message,
+              ...(priorFaultNote !== null ? [priorFaultNote] : []),
+              'this entry never re-dispatches on its own: check the sidebar and the delivery record first; a second dispatch is a fresh, explicit decision',
+            ].join('\n')) }
+          }
+          throw error
+        }
+        const session = receipt.session ?? {}
+        const delivery = session.delivery ?? {}
+        const createdRecord = desktopExecutor.deliveryRecordOf(authorizedNode)
+        const payload = {
+          action: receipt.action,
+          cycle: receipt.cycle,
+          node_id: receipt.node_id,
+          node_title: receipt.node_title,
+          thread_id: session.sessionId,
+          thread_name: createdRecord?.threadName ?? null,
+          delivery: {
+            dispatch_id: delivery.dispatchId ?? createdRecord?.dispatchId ?? null,
+            status: delivery.status ?? createdRecord?.status ?? 'created-pending-visible',
+            broadcast_observed: delivery.broadcastObserved === true || createdRecord?.broadcastObserved === true,
+            record: delivery.record ?? deliveryRecordPathOf(projectRoot, authorizedNode),
+          },
+          receipt_note: 'created only — no model request has been made; the single turn waits for the visible confirmation',
+          ...(priorFaultNote !== null ? { warnings: [priorFaultNote] } : {}),
+        }
+        if (asJson) return { result: { content: [{ type: 'text', text: `${JSON.stringify(payload, null, 2)}\n` }] } }
+        const text = [
+          `dispatch created: chat "${createdRecord?.threadName ?? ''}" for ${receipt.node_id} "${receipt.node_title}" on cycle ${receipt.cycle}`,
+          delivery.broadcastObserved === true
+            ? 'the shared service broadcast the creation and naming events (the precondition for the sidebar to show it)'
+            : 'the shared service has not confirmed broadcasting the chat yet; the send gate stays closed',
+          'no model request has been made. Next: ask the user to confirm the chat is visible in the desktop sidebar, then re-run the same line with --visible beside the authorize payload to send the single turn',
+          `delivery record: ${delivery.record ?? deliveryRecordPathOf(projectRoot, authorizedNode)}`,
+          ...(priorFaultNote !== null ? [priorFaultNote] : []),
+        ].join('\n')
+        return { result: { content: [{ type: 'text', text }] } }
+      }
       if (preview.host !== 'dsh') {
         return { result: toolError(
-          `dispatch refused before the claim (nothing was dispatched, nothing was claimed): the authorized node routes at ${preview.host === undefined ? 'no host (the driving host would speak, which the DSH executor cannot serve)' : `the host "${preview.host}"`}; this entry delivers to the dsh host only. Name the selection first — config set host dsh --node ${authorizedNode} — or rehearse with dispatch ${line.cycle} --dry-run.`,
+          `dispatch refused before the claim (nothing was dispatched, nothing was claimed): the authorized node routes at ${preview.host === undefined ? 'no host' : `the host "${preview.host}"`}; this entry delivers only at the dsh host (the local DSH inbound door) and the ${DESKTOP_HOST_WORD} host (a new chat on the running desktop). Name the selection first — config set host dsh|codex --node ${authorizedNode} — or rehearse with dispatch ${line.cycle} --dry-run.`,
+        ) }
+      }
+      if (dispatchVisibleFlagOf(argv)) {
+        return { result: toolError(
+          `dispatch refused before the claim (nothing was dispatched): --visible belongs to the desktop delivery of a ${DESKTOP_HOST_WORD}-routed node, and this node routes at dsh — the DSH path opens its session in one step and has no send step. Nothing was dispatched, nothing was claimed.`,
         ) }
       }
       if (preview.ready !== true) {
@@ -1034,6 +1323,74 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       return { result: { content: [{ type: 'text', text }] } }
     }
 
+    // The one scoped close-out: `handoff`/`settle` for a node that was delivered to the desktop,
+    // authenticated by the delivery credential its dispatched chat received. The record lives in
+    // THIS workspace's record tree, so another workspace, another node, or a chat without the
+    // token can close out nothing. The engine's own gates still apply (ticket on disk, line
+    // state), and the engine still refuses a second settlement by itself.
+    if (policy.scope === 'delivery') {
+      if (args.delivery === undefined) {
+        return { result: toolError(
+          `Refused by the Codex SuperWorker planning entry: \`${policy.word}\` writes the pipeline record and is refused without the delivery credential ({ "token": "..." }) minted when this node was dispatched to the desktop — the executing chat presents it to close out exactly its own node, and the planning surface settles nothing on its own. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.`,
+        ) }
+      }
+      const positional = (() => {
+        const rest = argv.slice(1)
+        const terminatorAt = rest.indexOf('--')
+        return (terminatorAt === -1 ? rest : rest.slice(0, terminatorAt)).filter((item) => !item.startsWith('-'))
+      })()
+      const closeNode = policy.word === 'handoff' ? positional[1] : positional[0]
+      if (typeof closeNode !== 'string' || closeNode === '') {
+        return { result: toolError(`Invalid arguments for superworker: \`${policy.word}\` names the node to close out (settle <node> [--json]; handoff <cycle> <node> <status> -s <summary> -o <json>). Nothing was run.`) }
+      }
+      const record = readDeliveryRecord(projectRoot, closeNode)
+      if (record === null) {
+        return { result: toolError(
+          `Refused by the Codex SuperWorker planning entry: no desktop delivery record for node ${closeNode} in this workspace — the planning entry closes out only a node it has delivered to the desktop, and only through the credential that node's chat received. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.`,
+        ) }
+      }
+      if (!verifyDeliveryToken(record, args.delivery.token)) {
+        return { result: toolError(
+          'Refused by the Codex SuperWorker planning entry: the delivery token does not match the record for this node — the close-out credential belongs to the dispatched chat\'s prompt alone. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
+        ) }
+      }
+      const namedCycle = policy.word === 'handoff' ? positional[0] : (() => {
+        const rest = argv.slice(1)
+        const terminatorAt = rest.indexOf('--')
+        const bounded = terminatorAt === -1 ? rest : rest.slice(0, terminatorAt)
+        for (let i = 0; i < bounded.length; i += 1) {
+          if (bounded[i] === '--cycle') return bounded[i + 1]
+          if (bounded[i].startsWith('--cycle=')) return bounded[i].slice('--cycle='.length)
+        }
+        return undefined
+      })()
+      if (namedCycle !== undefined && namedCycle !== record.cycle) {
+        return { result: toolError(
+          `Refused by the Codex SuperWorker planning entry: the delivery record for node ${closeNode} names cycle ${JSON.stringify(record.cycle)}, not ${JSON.stringify(namedCycle)} — one delivery belongs to one line. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.`,
+        ) }
+      }
+      const outcome = await engine.answer(argv, {
+        root: dir.path,
+        pluginsDir,
+        packageRoot: vendorRoot,
+        drivingHost: 'codex',
+        language: chosenLanguage,
+        hostsProbe: probe,
+        preflightHost: probe.preflight,
+        git: gitRunner,
+        readInput: () => Promise.reject(new Error('an MCP tool call has no input stream')),
+        ...(homeDir === undefined ? {} : { homeDir }),
+      })
+      const result = engineResult(outcome)
+      if (outcome.code !== 0) return { result }
+      const patched = patchDeliveryRecord(projectRoot, closeNode, policy.word === 'handoff'
+        ? { ticketFiledAt: new Date().toISOString() }
+        : { settled: true, settledAt: new Date().toISOString() })
+      const note = `desktop delivery ${record.dispatchId}: ${policy.word} accepted for node ${closeNode} (delivery record updated${patched === null ? ' failed' : ''})`
+      const text = (result.content ?? []).map((item) => item.text ?? '').join('')
+      return { result: { content: [{ type: 'text', text: `${note}\n${text}` }] } }
+    }
+
     const io = {
       root: dir.path,
       pluginsDir,
@@ -1078,7 +1435,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         tools: [{
           name: TOOL_NAME,
           title: 'SuperWorker (planning)',
-          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node routes that one node at the dsh host through the shared engine and the bundled DSH executor — an acceptance receipt only, never a settlement; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, and an authorize payload is refused on any line that is not a real dispatch. Launch, close-out, settlement and relay words (settle, advance, handoff, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/close/..., config unset, instruction/spark writes) are refused whatever flags or help fields accompany them; host and model listings are planning readings only and never mean anything was dispatched.`,
+          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node delivers that one node by its own host word — the dsh host opens the chat through the shared engine and the bundled DSH executor at the local DSH door, while the codex host (the driving host) runs a two-step desktop delivery: the first call creates and names one new chat on the running desktop with no model request (the shared service must have broadcast the creation), and after the user confirms the chat is visible in the sidebar the same line plus the bare --visible flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: handoff and settle answer only when they carry the delivery credential ({ "token": "..." } — the token the dispatched chat received in its prompt, verified against the workspace's delivery record), so one chat closes out exactly its own node; every other handoff/settle call is refused. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, an authorize payload is refused on any line that is not a real dispatch, and a delivery credential is refused on any line that is not handoff/settle. Launch, unattended relay and close-out beyond the scoped delivery credential (advance, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/pause/resume/rename/close/retry/rm, instruction/spark writes, config unset, config set --global, doctor --fix, init/register/migrate, clean-temp, merge-ledger, roster, issue) are refused here before the engine or any child process is touched: no session is opened outside the authorized single-node dispatch, nothing is queued, nothing is forwarded, and an authorized dispatch never silently degrades into a drill when DSH_CONDUCT_SPAWN_DRY_RUN is on.`,
           inputSchema: INPUT_SCHEMA,
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         }],
@@ -1116,6 +1473,19 @@ function helpResult(outcome, language) {
   return {
     content: [{ type: 'text', text: `${planningHelpNotice(language)}\n\n${body}` }],
   }
+}
+
+/**
+ * The production desktop home default: `CODEX_HOME` when the environment carries one (a custom
+ * or isolated configuration), `<user home>/.codex` otherwise — the home the user's own desktop
+ * service answers from, in the same precedence the hosts probe applies to the catalog home.
+ */
+function desktopHomeDefault(env) {
+  const codexHome = typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim() !== '' ? env.CODEX_HOME.trim() : null
+  const userHome = typeof env.HOME === 'string' && env.HOME.trim() !== '' ? env.HOME.trim()
+    : typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim() !== '' ? env.USERPROFILE.trim()
+      : homedir()
+  return codexHome ?? join(userHome, '.codex')
 }
 
 function isMainModule() {

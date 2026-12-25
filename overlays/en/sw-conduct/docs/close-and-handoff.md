@@ -2,12 +2,12 @@
 
 > Generated from an overlay. The upstream close-record writes and `advance` relay steps are not executable in this phase; read-only semantics remain below.
 
-**The Codex phase-1 entry still refuses close-out and relay outright.** `handoff`, `settle`, `advance`, `dag approve`, `dag revive` and related words are refused here. The host will not run `advance` automatically and will not open another baton; the one exception is the planning entry's single-node DSH dispatch with the `authorize` payload plus the read-only look-back (see `conduct-dsh-dispatch.md`), while settlement stays with the execution host. Do not call them, and never bypass this with the command line, DSH, Antigravity or a background service.
+**The Codex phase-1 entry refuses close-out and relay by default; close-out has exactly one exception.** `advance`, `dag approve`, `dag revive` and related words are refused here. The host will not run `advance` automatically and will not open another baton. The exception: a **desktop-delivered node** (the planning entry's authorized `dispatch` with the `authorize` payload routed at the `codex` host, see `sw-route`'s `cycle-launch.md`) is closed out by its own dispatched chat — `handoff` first, then `settle`, always carrying the `delivery` token in the tool call (the one that chat's prompt received; the entry verifies it against the workspace's delivery record and releases exactly that one node). Calls without the token, with a wrong token, for another node, or from the planning side are refused; the settlement of a DSH dispatch (`dsh` host) stays with the DSH execution host. Never bypass these refusals with the command line, DSH, Antigravity or a background service.
 
 ## What this phase does
 
 - To inspect where closing would go, run the read-only `plan --after <node> --json` (nothing is written).
-- Do not call `handoff --form` / `handoff` / `settle`, do not hand-edit state files, and do not substitute raw `.superworker/.git` commands for closing the node.
+- Do not call `handoff --form` / `handoff` / `settle` on your own initiative, do not hand-edit state files, and do not substitute raw `.superworker/.git` commands for closing the node. The one exception is above: a desktop-delivered chat closes out its own node through the tool with the delivery token from its prompt.
 - If asked to close or relay in this phase: summarize only read-only results and tell the user that writes, close records and next-baton relay are not exposed. Never claim the node was closed or the next baton was opened.
 
 ## Upstream read-only semantics (not executable in this phase)

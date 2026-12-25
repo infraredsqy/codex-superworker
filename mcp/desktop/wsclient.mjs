@@ -50,6 +50,11 @@ export function wsHandshake(duplex, { path = '/rpc', host = 'localhost', timeout
       duplex.off('error', onError)
       duplex.off('close', onClose)
       if (error !== undefined) {
+        // Destroying the duplex can still surface a stream fault of its own (a bridge that died
+        // with the handshake request still unwritten aborts on destroy); a one-shot handler keeps
+        // that fault from escaping as an unhandled 'error' event — the rejection already carries
+        // the reason.
+        duplex.once('error', () => {})
         try { duplex.destroy() } catch { /* already gone */ }
         rejectHandshake(error)
       } else {

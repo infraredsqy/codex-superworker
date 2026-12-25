@@ -4,7 +4,7 @@ description: 指挥一个 DAG 节点从准备跑到收尾：通过 config descri
 disable-model-invocation: true
 ---
 
-> **Codex 规划入口边界（本插件生产入口，优先于下文）**：当前 Codex 插件经唯一 `superworker` 工具开放**规划面**——读回：帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）；规划写入：建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目/线/节点层，`--global` 拒绝）、节点意图与规格 `node docs`、认领选中任务 `hold <node> --cycle <线名>`。规划写入只作用于 cwd 指定的工作区。真实派发只在用户明确授权时开放：`dispatch <cycle>` 带 `authorize` 载荷（点名恰好一个已认领节点）经共享引擎的认领、材料与 DSH 执行器向本机 DSH 门牌派一单——一次授权只覆盖这一个节点；开聊回执只是接单回执、不是完成结算（结算归执行宿主），回执不明保持待核对，绝不自动重发、不轮询。起跑、自动接力与收尾结算（`cycle start`、`cycle add`、`init`、`settle`、`advance`、`handoff`、`dag rm/update/split/status/approve/revive/undepend`、`cycle start/add/close/...`、`config unset`、`git commit/push` 等）仍被入口拒绝；除授权的单节点派发外不开会话、不排队、不占位，也不转发给 Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及起跑/派发、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明未开放。（上游语义；Codex 第一阶段不执行/不开放）
+> **Codex 规划入口边界（本插件生产入口，优先于下文）**：当前 Codex 插件经唯一 `superworker` 工具开放**规划面**——读回：帮助、工作区识别、规划查询（`plan` 读图、`dag`/`cycle`/`config`/`session` 等只读查询、`cycle preflight` 选型校验）、宿主与模型发现（`hosts` 先发现可达宿主、`hosts --models <host>` 只向点名宿主定向查询）与无副作用的派发预演（`dispatch <cycle> --dry-run`）；规划写入：建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目/线/节点层，`--global` 拒绝）、节点意图与规格 `node docs`、认领选中任务 `hold <node> --cycle <线名>`。规划写入只作用于 cwd 指定的工作区。真实派发只在用户明确授权时开放：`dispatch <cycle>` 带 `authorize` 载荷（点名恰好一个已认领节点），由节点路由的宿主词选择通道——`dsh` 经共享引擎的认领、材料与 DSH 执行器向本机 DSH 门牌派一单；`codex`（驱动宿主）走两步桌面交付：先在正在运行的桌面上新建并命名一个聊天（尚无模型请求，共享服务须已广播创建事件），待用户确认侧栏可见后，同一行加 `--visible` 才发出唯一一轮。一次授权只覆盖这一个节点；回执只是接单回执、不是完成结算，回执不明保持待核对，绝不自动重发、不轮询。桌面派发节点的收尾是唯一放开的结算：`handoff`/`settle` 只在携带 `delivery` 交付令牌（被派聊天在提示里收到的那个，入口对照工作区交付记录核验）时放行，一个聊天只能收尾它自己那个节点。起跑、自动接力与超范围收尾（`cycle start`、`cycle add`、`init`、`advance`、不带交付令牌的 `handoff`/`settle`、`dag rm/update/split/status/approve/revive/undepend`、`cycle start/add/close/...`、`config unset`、`git commit/push` 等）仍被入口拒绝；除授权的单节点派发外不开会话、不排队、不占位，也不转发给 Antigravity 或其他宿主。宿主与模型清单只是规划读数，列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。不得改用命令行、直接调用引擎或其他宿主绕过本限制。下文保留上游流程与只读事实作参考；其中涉及起跑/派发、派 subagent、执行循环、提交或推送的祈使句均为上游语义，本阶段不执行/不开放，也不得用原生 subagent、git 提交或推送代跑；只如实向用户说明未开放。（上游语义；Codex 第一阶段不执行/不开放）
 
 # sw-conduct
 
@@ -19,7 +19,7 @@ disable-model-invocation: true
 1. **不造节点、不动图**：需要拆节点或改图时停手，回到 `sw-route`。
 2. **不改 `intention.md`，不篡改 `spec.md` 范围**：`intention.md` 严格只读（仅用户可改）；`spec.md` 作为契约不改目标与范围，仅当现状数字/清单过期时刷新现值（老节点无 `intention.md` 时，`spec.md` 视同 `intention.md` 严格只读）。若发现需求本身站不住，停手交用户。
 3. **不亲自读/改工作区产物**：了解细节时派 subagent 并写清路径和问题。**`light` 节点例外**（见「重量」）。（上游语义；Codex 第一阶段不执行/不开放）
-4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。上游语义里管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时交票即止。**Codex 第一阶段例外（优先）**：自动接力不开放，`advance` 一律拒绝；`dispatch` 只在用户对单个已认领节点明确授权时经唯一工具派给本机 DSH 门牌（接单回执不是完成结算，回执不明保持待核对、绝不自动重发），不得把授权派发当作自动接力，也不得改走命令行或其他宿主。
+4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。上游语义里管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时交票即止。**Codex 第一阶段例外（优先）**：自动接力不开放，`advance` 一律拒绝；`dispatch` 只在用户对单个已认领节点明确授权时经唯一工具派发（`dsh` 宿主=本机 DSH 门牌；`codex` 宿主=当前桌面两步交付：建聊天、确认侧栏可见、`--visible` 发送唯一一轮；接单回执不是完成结算，回执不明保持待核对、绝不自动重发），不得把授权派发当作自动接力，也不得改走命令行或其他宿主。
 
 ### 模式（`mode`）
 
@@ -150,7 +150,7 @@ disable-model-invocation: true
 
 按顺序执行以下 9 步（仅第 1、2 步并行）：（上游语义；Codex 第一阶段不执行/不开放）
 
-> **Codex 第一阶段收尾覆盖规则（优先于下表与相关文档）**：本阶段生产入口只开放规划面写入（建线/建点/连边/节点规格/选型），conduct 侧的收尾写入与接力不开放。第 6 步的 `handoff`/`settle`、依赖关节点记录的写入、第 9 步的 `advance` 接力都会被拒绝或不可执行；宿主不会自动接力。不要调用它们，也不得改用命令行、DSH、Antigravity 或后台服务代跑。收尾只汇总只读结果并向用户说明收尾写入与接力未开放；下表及 `docs/` 里关于这些命令的文字仅作上游语义的只读参考。
+> **Codex 第一阶段收尾覆盖规则（优先于下表与相关文档）**：本阶段生产入口开放规划面写入（建线/建点/连边/节点规格/选型）与一项授权交付。conduct 侧的收尾写入只有一条例外：**桌面派发的节点**由被派聊天出示 `delivery` 交付令牌（提示里收到的那个）经工具先 `handoff` 再 `settle`，且只限它自己那个节点；`advance` 始终拒绝，宿主不会自动接力。无令牌、其他节点或规划端主动收尾一律拒绝。不要绕过这些拒绝，也不得改用命令行、DSH、Antigravity 或后台服务代跑。收尾只汇总只读结果并向用户说明收尾写入与接力未开放；下表及 `docs/` 里关于这些命令的文字仅作上游语义的只读参考。
 
 | 步骤 | 动作 |
 |---|---|
@@ -159,7 +159,7 @@ disable-model-invocation: true
 | 3. 提交 / 合回 | **Codex 第一阶段不执行**：上游按激活指南完成合回与提交（`git commit`/merge/squash）；本阶段不提交、不合回、不写任何 git 记录，也不得改用原生提交动作代跑 |
 | 4. 最终核验 | **Codex 第一阶段仅只读核验**：上游按激活指南与 `spec.md` 完成判定逐条核验交付物、命令读数与格式标准；本阶段不执行上游验证/构建写入，只做只读查询核对 |
 | 5. 自查 | **Codex 第一阶段不产生交付物或报告集**：上游核对指令清单、交付物与报告集归档；本阶段只核对只读查询读数并如实向用户说明未开放项 |
-| 6. 关节点 | **Codex 第一阶段不执行**（规划入口不开放收尾写入，`handoff`/`settle` 被拒绝；见上方覆盖规则）。上游语义参考：仅 `[pipeline]` 派发执行 `handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |
+| 6. 关节点 | **规划端不执行**（收尾写入只对桌面派发的节点、由被派聊天出示 `delivery` 令牌时经工具放行；无令牌、其他节点或规划端一律拒绝；见上方覆盖规则）。上游语义参考：仅 `[pipeline]` 派发执行 `handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成  （上游语义；Codex 第一阶段不执行/不开放） |
 | 7. 提交记录 | **Codex 第一阶段不执行**：上游若存在 `.superworker/.git`，会提交关节点产生的图、cycle 与交接单；本阶段不提交记录仓库，也不改任何台账 |
 | 8. Push | **Codex 第一阶段不执行**：上游在 git 仓库存在远端时推送所有应推提交；本阶段不推送任何远端、不改写仓库历史，也不得改用原生推送动作代跑 |
 | 9. 推进 | **Codex 第一阶段不执行**：`advance` 被规划入口拒绝，宿主不会自动接力，也不得改用命令行或其他宿主（见上方覆盖规则）。上游语义参考：执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |

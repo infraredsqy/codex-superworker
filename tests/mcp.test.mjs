@@ -8,7 +8,7 @@ import { createSampleWorkspace, loadEngine, snapshotTree } from './helpers/sampl
 import { REPO_ROOT, VENDOR_ROOT, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
 import {
   PLANNING_HELPER_WORD, PLANNING_WRITE_SUBVERBS, READ_ONLY_SUBVERBS, READ_ONLY_TOP,
-  argvOf, dispatchRehearsalReading, evaluatePolicy, hostGitRunner, isHelpOnly, planningHelpNotice,
+  argvOf, dispatchRehearsalReading, dispatchVisibleFlagOf, evaluatePolicy, hostGitRunner, isHelpOnly, planningHelpNotice,
 } from '../mcp/superworker-mcp.mjs'
 
 const upstream = findUpstream()
@@ -72,7 +72,8 @@ test('the plugin server exposes exactly one planning superworker tool and answer
   const tools = await client.listTools()
   assert.equal(tools.length, 1)
   assert.equal(tools[0].name, 'superworker')
-  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'authorize', 'cwd', 'docs', 'help', 'word'])
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'authorize', 'cwd', 'delivery', 'docs', 'help', 'word'])
+  assert.deepEqual(tools[0].inputSchema.properties.delivery.required, ['token'])
   // The tool writes the plan now: it must not claim to be read-only.
   assert.equal(tools[0].annotations.readOnlyHint, false)
   assert.equal(tools[0].title, 'SuperWorker (planning)')
@@ -99,6 +100,7 @@ test('the plugin server exposes exactly one planning superworker tool and answer
     '建线 `cycle create`', '批量建点 `dag add`', '连边 `dag depend`', '`config set`', '`node docs`',
     '认领选中任务 `hold <node> --cycle <线名>`', '不带 `authorize` 授权载荷的 `dispatch`', '`advance`', '`config unset`', '`config set --global`',
     '`dag update`', '`cycle start`', '`spark add`', '`doctor --fix`',
+    '两步桌面交付', '`--visible`', '`delivery`', '一个聊天只能收尾它自己那个节点',
   ]) {
     assert.ok(notice.includes(token), `planning help notice names ${token}`)
   }
@@ -113,6 +115,8 @@ test('the plugin server exposes exactly one planning superworker tool and answer
   assert.match(planningHelpNotice('en'), /Codex planning-entry help/)
   assert.match(planningHelpNotice('en'), /never authorizes running tasks/)
   assert.match(planningHelpNotice('en'), /listing a model does not mean execution capability exists/)
+  assert.match(planningHelpNotice('en'), /two-step desktop delivery/)
+  assert.match(planningHelpNotice('en'), /--visible/)
 
   const index = await client.callTool({ help: true })
   assert.equal(index.isError, false)
@@ -418,7 +422,7 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
     ['dispatch', '--help'],
     ['dispatch', 'demo', '--model', '--dry-run'], ['dispatch', 'demo', '--project', '--dry-run'],
     ['dispatch', 'demo', '--', '--dry-run'],
-    ['settle', 'x', '--dry-run'], ['advance', '--dry-run'],
+    ['advance', '--dry-run'],
   ]) {
     const policy = evaluatePolicy(argv)
     assert.equal(policy.allowed, false, `refused: ${argv.join(' ')}`)
@@ -439,9 +443,20 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
   assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--', '--dry-run']), 'pseudo-terminator')
   assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--dry-run=true']), 'absent')
   assert.equal(dispatchRehearsalReading(['dispatch', 'demo', '--dryrun']), 'absent')
+  // The desktop send's bare `--visible` flag: judged by the parsed line like the rehearsal —
+  // swallowed as a value or parked after the terminator it is not the flag; an inline value is
+  // not the bare flag either.
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--visible']), true)
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--model', 'provider/x', '--visible']), true)
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--visible', '--json']), true)
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo']), false)
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--visible=true']), false, 'an inline value is not the bare flag')
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--model', '--visible']), false, 'swallowed as the model value')
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--', '--visible']), false, 'parked after the terminator')
+  assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--dry-run']), false)
 
   const sideEffectWords = [
-    'init', 'register', 'migrate', 'settle', 'advance', 'clean-temp', 'handoff',
+    'init', 'register', 'migrate', 'advance', 'clean-temp',
     'merge-ledger', 'roster', 'issue', 'frobnicate',
   ]
   for (const word of sideEffectWords) {
@@ -449,6 +464,17 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
       assert.equal(evaluatePolicy(argv).allowed, false, `refused: ${argv.join(' ')}`)
     }
     assert.equal(isHelpOnly({ word, help: true }, [word, '--help']), false, `${word} help is not authorization`)
+  }
+  // `handoff`/`settle` left the refused set as delivery-scoped close-out words: allowed as words,
+  // gated one step down by the delivery credential (refusal.test.mjs locks the tool-level
+  // refusal without one). Their help requests answer the passive page like every open word.
+  for (const word of ['handoff', 'settle']) {
+    for (const argv of [[word], [word, 'x'], [word, 'x', '--dry-run'], [word, '--json']]) {
+      const policy = evaluatePolicy(argv)
+      assert.equal(policy.allowed, true, `delivery word allowed: ${argv.join(' ')}`)
+      assert.equal(policy.scope, 'delivery', `delivery scope: ${argv.join(' ')}`)
+    }
+    assert.equal(isHelpOnly({ word, help: true }, [word, '--help']), true, `${word} help is a presentation request on a delivery-scoped word`)
   }
   // `hold` left the refused set: the claim write that pins the selected task is an open planning
   // write now (workspace-write scope, help answering its page like every open word).

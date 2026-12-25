@@ -62,7 +62,15 @@ async function startSharedServer({ exe, env, codexHome, workspace, sockPath }) {
           async stop() {
             if (child.exitCode === null && child.signalCode === null) {
               const exited = new Promise((resolveExit) => child.once('exit', resolveExit))
-              child.kill()
+              // Tree-kill first: with a plugin registered in the lab home the app-server spawns
+              // MCP server children; killing only the root would orphan them, and an orphaned
+              // grandchild holding the inherited stderr pipe keeps this process alive forever and
+              // locks the lab directory against cleanup.
+              if (process.platform === 'win32' && typeof child.pid === 'number') {
+                try { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }) } catch { /* best effort */ }
+              } else {
+                try { child.kill() } catch { /* already gone */ }
+              }
               await exited
             }
           },
@@ -126,8 +134,11 @@ export function makeLabEnv({ codexHome, userHome }) {
 /**
  * The mock model provider: a Responses-API SSE endpoint on an ephemeral localhost port.
  * `setScript({ mode: 'reply', text })` answers every request with an assistant message;
- * `{ mode: 'hold' }` opens the stream and keeps it until `releaseAll()` (for interrupt tests).
- * Every request body is recorded (model, reasoning effort, input items) for verification.
+ * `{ mode: 'hold' }` opens the stream and keeps it until `releaseAll()` (for interrupt tests);
+ * `{ mode: 'handler', handler }` calls `handler(body, requestIndex)` per request and streams the
+ * returned array of output items (messages or function calls) — the hook the delivery lab uses
+ * to drive tool calls (fix files, then close out through the plugin's own MCP tool). Every
+ * request body is recorded (model, reasoning effort, input items, served tools) for verification.
  */
 export function startMockModel() {
   const state = {
@@ -135,6 +146,16 @@ export function startMockModel() {
     script: { mode: 'reply', text: 'OK' },
     held: [],
     closed: false,
+  }
+  const requestWaiters = []
+  const flushRequestWaiters = () => {
+    for (let i = requestWaiters.length - 1; i >= 0; i -= 1) {
+      if (state.requests.length >= requestWaiters[i].count) {
+        clearTimeout(requestWaiters[i].timer)
+        requestWaiters[i].resolve()
+        requestWaiters.splice(i, 1)
+      }
+    }
   }
   const sse = (res, event, data) => {
     res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -153,7 +174,7 @@ export function startMockModel() {
     }
     const chunks = []
     req.on('data', (chunk) => chunks.push(chunk))
-    req.on('end', () => {
+    req.on('end', async () => {
       let body = {}
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { body = {} }
       state.requests.push({
@@ -162,7 +183,9 @@ export function startMockModel() {
         reasoningEffort: body.reasoning?.effort ?? null,
         input: body.input ?? null,
         stream: body.stream ?? null,
+        tools: Array.isArray(body.tools) ? body.tools : null,
       })
+      flushRequestWaiters()
       res.statusCode = 200
       res.setHeader('Content-Type', 'text/event-stream')
       res.setHeader('Cache-Control', 'no-cache')
@@ -180,10 +203,22 @@ export function startMockModel() {
         })
         return
       }
-      const item = messageItem(state.script.text ?? 'OK')
-      sse(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } })
-      sse(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: 0, item })
-      sse(res, 'response.completed', { type: 'response.completed', response: { id: responseId, status: 'completed', output: [item] } })
+      let output
+      if (state.script.mode === 'handler') {
+        try {
+          output = await state.script.handler(body, state.requests.length)
+        } catch (error) {
+          output = [messageItem(`mock handler failed: ${error instanceof Error ? error.message : String(error)}`)]
+        }
+      } else {
+        output = [messageItem(state.script.text ?? 'OK')]
+      }
+      for (let index = 0; index < output.length; index += 1) {
+        const item = output[index]
+        sse(res, 'response.output_item.added', { type: 'response.output_item.added', output_index: index, item: item.type === 'message' ? { ...item, content: [] } : item })
+        sse(res, 'response.output_item.done', { type: 'response.output_item.done', output_index: index, item })
+      }
+      sse(res, 'response.completed', { type: 'response.completed', response: { id: responseId, status: 'completed', output } })
       res.end()
     })
   })
@@ -201,6 +236,14 @@ export function startMockModel() {
     },
     get requests() {
       return state.requests
+    },
+    /** Resolves when the mock has received `count` requests (event-driven, no polling). */
+    whenRequests(count, timeoutMs = 15000) {
+      if (state.requests.length >= count) return Promise.resolve()
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`the mock model received ${state.requests.length} request(s), waited for ${count}`)), timeoutMs)
+        requestWaiters.push({ count, resolve, timer })
+      })
     },
     get heldCount() {
       return state.held.length
@@ -346,7 +389,6 @@ export async function startDesktopLab() {
     throw new Error(`the lab socket path is ${sockPath.length} chars; Windows named pipes cap at 104 — shorten the isolation root (set SW_DESKTOP_ISOLATION_ROOT to a short path)`)
   }
   const server = await startSharedServer({ exe, env, codexHome, workspace, sockPath })
-
   const lab = {
     root,
     codexHome,

@@ -33,6 +33,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHostsProbe } from '../mcp/hosts-probe.mjs'
 import { createDshDoorDouble, doorRecord, writeDoorFile } from './dsh/helpers/door-double.mjs'
+import { runDesktopDeliveryAcceptance } from './desktop/delivery-acceptance.mjs'
 import { loadEngine } from './helpers/sample.mjs'
 import { parsePromptInputCatalogue } from './helpers/prompt-input.mjs'
 import { createSampleWorkspace, snapshotTree } from './helpers/sample.mjs'
@@ -769,6 +770,10 @@ try {
     readBackCompleted: true,
   }
   await door.close()
+
+  // The desktop delivery E2E through the packed artifact (isolated shared service, mock model,
+  // desktop surrogate, executing chat closing out through its own plugin MCP process).
+  await runDesktopDeliveryAcceptance({ exe, packed, pluginId: PLUGIN_ID, userHome, packedEngine, evidence })
 
   // The real-Codex entry proves the claim write and the authorization gate: hold is an open
   // planning write through Codex, the unauthorized real dispatch stays refused. No authorized
