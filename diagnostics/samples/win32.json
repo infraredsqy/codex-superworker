@@ -1,0 +1,36 @@
+{
+  "comment": "win32 platform sample state root for the diagnostic (offline smoke / multi-platform test fixture). Placeholder __SAMPLE_DIR__ is substituted when the sample is materialized; all paths are fake. launcherPid/desktop pid are 0/null on purpose: a sample record must never look like a live process.",
+  "pointer": {
+    "launchId": "a0000000000000000000000000000001",
+    "dir": "__SAMPLE_DIR__\\l-swdsamp",
+    "pid": 0
+  },
+  "record": {
+    "schema": 1,
+    "launchId": "a0000000000000000000000000000001",
+    "launcherPid": 0,
+    "platform": "win32",
+    "state": "open",
+    "stateReason": null,
+    "codexHome": "C:\\Users\\sample\\AppData\\Local\\superworker-desktop\\l-swdsamp\\home",
+    "endpoints": {
+      "sockPath": "C:\\Users\\sample\\AppData\\Local\\superworker-desktop\\l-swdsamp\\rpc.sock",
+      "pipeName": "swd-sample-not-a-real-pipe",
+      "desktopUrl": "ws+unix://localhost//.\\pipe\\swd-sample-not-a-real-pipe:/rpc"
+    },
+    "service": {
+      "exe": "C:\\Users\\sample\\AppData\\Local\\OpenAI\\Codex\\bin\\sample\\codex.exe",
+      "version": "sample 0.0.0 (placeholder)",
+      "pid": null,
+      "startedAt": null
+    },
+    "desktop": {
+      "pid": null,
+      "exe": "C:\\Users\\sample\\AppData\\Local\\Codex\\Codex.exe",
+      "connectedAt": null,
+      "disconnectedAt": null
+    },
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  }
+}

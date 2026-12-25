@@ -1,0 +1,468 @@
+/**
+ * Fast tier for the environment diagnostic: the nine-state judgment core, the honesty red lines
+ * (unknown never passes as known; GUI visibility is never claimed), the CLI envelope, the
+ * read-only guarantee and host-check independence — all in-process or through hidden-window CLI
+ * children against synthetic/sampled state roots. No Codex executable, no shared service, no
+ * network. The isolated real-CLI tier (true connection, wrong identity, drift against a live
+ * server) is diagnose-lab.test.mjs.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { once } from 'node:events'
+import {
+  STATE_CODES, STATE_LABELS, TESTED_VERSIONS, adviceFor, buildReport, checkResult, classifyConnection,
+  classifyEntry, classifyNativeTools, classifyTurnScan, classifyVersion, classifyVisibility, summarize, unknownResult,
+} from '../../diagnostics/diagnose-lib.mjs'
+import { judgeConnectionLayer, probeInstallLayer, resolveAppToolsDir } from '../../diagnostics/native-tools.mjs'
+import { initialLaunchRecord, probeExeVersion, serializeRecord } from '../../launcher/platforms/common.mjs'
+import { POINTER_NAME, RECORD_NAME } from '../../launcher/desktop-launcher.mjs'
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
+const DIAGNOSE_CLI = join(REPO_ROOT, 'diagnostics', 'diagnose.mjs')
+const DIAGNOSTIC_SOURCES = ['diagnose.mjs', 'diagnose-lib.mjs', 'native-tools.mjs']
+
+function makeRoot(label) {
+  return mkdtempSync(join(tmpdir(), `sw-diagtest-${label}-`))
+}
+
+/** Write one synthetic launch record + pointer into a state root. */
+function writeLaunch({ root, state, version = probeExeVersion(process.execPath), exe = process.execPath, launcherPid = 0, desktopPid = null, codexHome = join(root, 'home') }) {
+  const launchId = `d0000000000000000000000000000${state.length.toString(16)}`
+  const dir = join(root, `l-${launchId.slice(0, 8)}`)
+  mkdirSync(join(dir, 'home'), { recursive: true })
+  const record = initialLaunchRecord({
+    launchId, launcherPid, platform: 'fake', codexHome, sockPath: join(dir, 'rpc.sock'),
+    service: { exe, version },
+  })
+  record.service.pid = null
+  record.desktop.pid = desktopPid
+  record.state = state
+  writeFileSync(join(dir, RECORD_NAME), serializeRecord(record), 'utf8')
+  writeFileSync(join(root, POINTER_NAME), JSON.stringify({ launchId, dir, pid: launcherPid }), 'utf8')
+  return record
+}
+
+async function runCli(args) {
+  const child = spawn(process.execPath, [DIAGNOSE_CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', (chunk) => { stdout += chunk })
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  const [code] = await once(child, 'exit')
+  return { code, stdout, stderr }
+}
+
+function dirSnapshot(root) {
+  const files = []
+  const walk = (base) => {
+    for (const entry of readdirSync(base, { withFileTypes: true })) {
+      const full = join(base, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else files.push({ path: full, bytes: readFileSync(full).length, text: readFileSync(full, 'utf8') })
+    }
+  }
+  walk(root)
+  return files
+}
+
+function stripVolatile(report) {
+  const copy = JSON.parse(JSON.stringify(report))
+  copy.at = 0
+  if (copy.checks?.connection?.evidence?.latencyMs !== undefined) copy.checks.connection.evidence.latencyMs = 0
+  return copy
+}
+
+/* ---------------------------------------------------------------- vocabulary */
+
+test('nine-state vocabulary: exactly the spec states, each with label and recovery advice', () => {
+  assert.deepEqual([...STATE_CODES].sort(), [
+    'desktop-not-open', 'identity-mismatch', 'missing-dependency', 'native-tools-limited',
+    'normal-entry', 'shared-service-available', 'stale-launch', 'unverified', 'version-drift',
+  ].sort())
+  for (const code of STATE_CODES) {
+    assert.equal(typeof STATE_LABELS[code], 'string', `label for ${code}`)
+    assert.equal(typeof adviceFor(code), 'string', `advice for ${code}`)
+    assert.match(adviceFor(code), /\S/, `advice for ${code} is not empty`)
+  }
+  assert.equal(TESTED_VERSIONS.codexCli, '0.180.0-alpha.5.1', 'the ⑦ pinned CLI band rides with the lib')
+  assert.equal(TESTED_VERSIONS.appToolsCache, '26.1218.51550', 'the ⑦ pinned app-tools band rides with the lib')
+})
+
+test('honesty: unknown answers are unverified and name what is missing; visibility is never claimed', () => {
+  const unknown = unknownResult('nothing was readable here')
+  assert.equal(unknown.status, 'unverified')
+  assert.equal(unknown.known, false)
+  assert.match(unknown.detail, /nothing was readable/)
+
+  const visibility = classifyVisibility()
+  assert.equal(visibility.known, false)
+  assert.equal(visibility.status, 'unverified')
+  assert.match(visibility.advice, /现场确认/)
+
+  // The red line is structural: the only visibility answer this library builds is the fixed
+  // unknown one, whatever a caller tries to feed into the envelope builder.
+  const report = buildReport({
+    stateRoot: 'x', expectation: 'auto', platform: 'fake',
+    checks: { visibility: classifyVisibility() },
+    startedAt: 'now',
+  })
+  assert.equal(report.checks.visibility.status, 'unverified')
+})
+
+/* ------------------------------------------------------------ entry / version */
+
+test('entry classification: expectation splits normal-entry vs desktop-not-open; stale/faulted are old launches', () => {
+  const none = classifyEntry({ pointerCode: 'no-launcher', expectation: 'auto' })
+  assert.equal(none.status, 'normal-entry')
+  assert.match(none.detail, /normal entry keeps planning and DSH/)
+  const expected = classifyEntry({ pointerCode: 'no-launcher', expectation: 'shared' })
+  assert.equal(expected.status, 'desktop-not-open')
+  assert.equal(classifyEntry({ pointerCode: 'corrupt' }).status, 'stale-launch')
+  assert.equal(classifyEntry({ pointerCode: 'present', recordCode: 'stale' }).status, 'stale-launch')
+  assert.equal(classifyEntry({ pointerCode: 'present', recordCode: 'corrupt' }).status, 'stale-launch')
+
+  const open = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'open', launcherAlive: true, desktopPid: 4242 })
+  assert.equal(open.status, 'shared-service-available')
+  assert.match(open.evidence.desktopOnline, /alive/, 'launcher-alive plus a recorded desktop pid is the ⑥ instance judgment')
+  assert.equal(/window|sidebar|visible/i.test(open.evidence.desktopOnline), false, 'the entry judgment never claims a visible window')
+
+  const openUnproven = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'open', launcherAlive: null, desktopPid: null })
+  assert.equal(openUnproven.evidence.desktopOnline, 'unknown')
+
+  const lost = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'desktop-lost', launcherAlive: true })
+  assert.equal(lost.status, 'shared-service-available')
+  assert.match(lost.detail, /pauses/)
+
+  for (const code of ['faulted', 'draining']) {
+    assert.equal(classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: code }).status, 'stale-launch', `${code} is an ended launch`)
+  }
+  assert.equal(classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'starting' }).status, 'desktop-not-open')
+  assert.equal(classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'mystery' }).status, 'unverified')
+})
+
+test('version classification: missing exe is a dependency fault; only a proven mismatch is version-drift', () => {
+  assert.equal(classifyVersion({ recordedVersion: 'v1', currentVersion: null, exeExists: false }).status, 'missing-dependency')
+  assert.equal(classifyVersion({ recordedVersion: null, currentVersion: 'v1', exeExists: true }).status, 'unverified')
+  assert.equal(classifyVersion({ recordedVersion: 'v1', currentVersion: null, exeExists: true }).status, 'unverified')
+  const drift = classifyVersion({ recordedVersion: 'old', currentVersion: 'new', exeExists: true })
+  assert.equal(drift.status, 'version-drift')
+  assert.match(drift.detail, /recorded "old", now "new"/)
+  const inBand = classifyVersion({ recordedVersion: TESTED_VERSIONS.codexCli, currentVersion: TESTED_VERSIONS.codexCli, exeExists: true })
+  assert.equal(inBand.status, 'shared-service-available')
+  assert.equal(inBand.detail.includes('retest trigger'), false)
+  const outOfBand = classifyVersion({ recordedVersion: 'other', currentVersion: 'other', exeExists: true })
+  assert.equal(outOfBand.status, 'shared-service-available', 'a matching version is not a fault even out of band')
+  assert.match(outOfBand.detail, /retest trigger/, 'the ⑦ band change is named as a retest trigger in the detail')
+})
+
+/* --------------------------------------------------------- connection / native */
+
+test('connection classification maps ⑥ refusal codes; dial/handshake/bind failures keep their state', () => {
+  assert.equal(classifyConnection({ skipped: true, reason: 'offline' }).status, 'unverified')
+  assert.equal(classifyConnection({ stage: 'record', code: 'no-launcher', expectation: 'auto' }).status, 'normal-entry')
+  assert.equal(classifyConnection({ stage: 'record', code: 'stale', reason: 'gone' }).status, 'stale-launch')
+  assert.equal(classifyConnection({ stage: 'gate', code: 'faulted', reason: 'dead' }).status, 'stale-launch')
+  assert.equal(classifyConnection({ stage: 'gate', code: 'desktop-lost', reason: 'paused' }).status, 'shared-service-available')
+  assert.equal(classifyConnection({ stage: 'gate', code: 'starting', reason: 'warming up' }).status, 'desktop-not-open')
+  assert.equal(classifyConnection({ stage: 'gate', code: 'exe', reason: 'exe gone' }).status, 'missing-dependency')
+  assert.equal(classifyConnection({ stage: 'gate', code: 'version', reason: 'changed' }).status, 'version-drift')
+  assert.equal(classifyConnection({ stage: 'gate', code: 'identity', reason: 'wrong generation' }).status, 'identity-mismatch')
+  assert.equal(classifyConnection({ stage: 'dial', error: 'handshake timeout' }).status, 'stale-launch')
+  assert.equal(classifyConnection({ stage: 'handshake', answeredHome: '"other"' }).status, 'identity-mismatch')
+  assert.equal(classifyConnection({ stage: 'bind', code: 'version', reason: 'drift' }).status, 'version-drift')
+  assert.equal(classifyConnection({ stage: 'bind', code: 'identity', reason: 'pid mismatch' }).status, 'identity-mismatch')
+  assert.equal(classifyConnection({ stage: 'bind', code: 'exe', reason: 'gone' }).status, 'missing-dependency')
+  const established = classifyConnection({ stage: 'established', servicePid: 4242, latencyMs: 12 })
+  assert.equal(established.status, 'shared-service-available')
+  assert.equal(established.evidence.servicePid, 4242)
+})
+
+test('native tools: ⑦ fail-closed — every unproven layer keeps the verdict limited, never available', () => {
+  const missingInstall = classifyNativeTools({ install: { state: 'unavailable', reason: 'no cache dir' }, connection: { state: 'verified', reason: 'answered', entries: [] } })
+  assert.equal(missingInstall.status, 'native-tools-limited')
+  assert.match(missingInstall.detail, /缺安装件/)
+
+  const absentEntry = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'verified', reason: 'answered', entries: [{ name: 'other', runtimeStatus: 'connected' }] } })
+  assert.equal(absentEntry.status, 'native-tools-limited')
+  assert.match(absentEntry.detail, /不承载桌面原生工具/, 'the ⑦ shared-mode wording is kept verbatim')
+
+  const presentButUnproven = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'verified', reason: 'answered', entries: [{ name: 'codex_app', runtimeStatus: 'connected' }] } })
+  assert.equal(presentButUnproven.status, 'native-tools-limited', 'even a connected entry stays limited without the thread-level proof')
+  assert.equal(presentButUnproven.evidence.layers.invocation.state, 'unknown')
+
+  const unknownConnection = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'unknown', reason: 'needs a thread' } })
+  assert.equal(unknownConnection.status, 'native-tools-limited')
+  assert.match(unknownConnection.detail, /缺桌面绑定/)
+
+  // The layer composition contract of judgeConnectionLayer (⑦ shapes in, three states out).
+  const judged = judgeConnectionLayer({ answer: { data: [{ name: 'codex_app', runtimeStatus: 'connected' }] } })
+  assert.equal(judged.state, 'verified')
+  assert.equal(judged.entries[0].name, 'codex_app')
+  const refused = judgeConnectionLayer({ error: 'requires a thread' })
+  assert.equal(refused.state, 'unknown')
+  const skipped = judgeConnectionLayer({ error: 'skipped: no verified launch record (no-launcher)' })
+  assert.equal(skipped.state, 'unknown')
+  assert.match(skipped.reason, /was not asked/, 'a skipped connection never initiated the status call')
+  assert.match(skipped.reason, /skipped: no verified launch record/, 'the skipped reason is carried verbatim')
+  assert.doesNotMatch(skipped.reason, /dispatch thread/, 'the dispatch-thread speculation stays out of the never-asked case')
+  assert.match(judgeConnectionLayer({ error: 'the session closed mid-call' }).reason, /dispatch thread/, 'only a real call failure keeps the speculation')
+})
+
+test('native tools (m2): a codex_app entry without runtimeStatus=connected names the unmet connection layer', () => {
+  const facts = { install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'verified', reason: 'answered' } }
+  const failed = classifyNativeTools({ ...facts, connection: { ...facts.connection, entries: [{ name: 'codex_app', runtimeStatus: 'failed' }] } })
+  assert.equal(failed.status, 'native-tools-limited', 'still fail-closed')
+  assert.match(failed.detail, /连接层未满足/)
+  assert.match(failed.detail, /"failed"/)
+  assert.match(failed.detail, /criterion #1/, '⑦ criterion #1 is the named rule')
+
+  const unreadable = classifyNativeTools({ ...facts, connection: { ...facts.connection, entries: [{ name: 'codex_app' }] } })
+  assert.match(unreadable.detail, /连接层未满足/, 'a missing runtimeStatus is not silently read as satisfied')
+
+  const connected = classifyNativeTools({ ...facts, connection: { ...facts.connection, entries: [{ name: 'codex_app', runtimeStatus: 'connected' }] } })
+  assert.equal(/连接层未满足/.test(connected.detail), false, 'a connected entry keeps the original, accurate wording')
+})
+
+test('turn scan (C1/⑦ #3): stranded / all-clear / unknown readings, ids and status words only', () => {
+  // 搁浅读数: an inProgress turn is the identifiable ⑦ approver-strand state.
+  const reading = {
+    threadCount: 2, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+    threads: [
+      { id: 'thread-a', statusType: 'active', turnCount: 3, inProgressTurns: 1, statuses: ['completed', 'inProgress'] },
+      { id: 'thread-b', statusType: 'idle', turnCount: 1, inProgressTurns: 0, statuses: ['completed'] },
+    ],
+  }
+  const stranded = classifyTurnScan(reading)
+  assert.equal(stranded.status, 'identity-mismatch', 'the approval-binding break rides the 权限不匹配 state')
+  assert.equal(stranded.known, true)
+  assert.match(stranded.detail, /1 turn\(s\) sit inProgress across 1 thread\(s\)/)
+  assert.match(stranded.detail, /never re-delivered/)
+  assert.match(stranded.advice, /thread\/resume 认领/)
+  assert.match(stranded.advice, /人工停止/)
+  assert.equal(stranded.advice.includes('绝不'), true, 'the advice names the read-only red line')
+  assert.deepEqual(
+    Object.keys(stranded.evidence.threads[0]).sort(),
+    ['id', 'inProgressTurns', 'statusType', 'statuses', 'turnCount'],
+    'the evidence carries ids/status words/counts only — no title, preview, cwd or turn input',
+  )
+
+  // The stranded reading outranks a healthy connection in the overall verdict: a stuck chat
+  // headlines with the strand advice, while the connection stays visible as its own check.
+  const stuck = summarize({
+    entry: checkResult('shared-service-available', { detail: 'x' }),
+    connection: checkResult('shared-service-available', { detail: 'x' }),
+    turns: stranded,
+  })
+  assert.equal(stuck.overall.status, 'identity-mismatch')
+  assert.equal(stuck.overall.advice.includes('thread/resume 认领'), true, 'the overall advice is the strand advice')
+
+  // 无轮次读数: a fully covered page with no running turn clears the strand shape.
+  const clear = classifyTurnScan({ threadCount: 0, activeCount: 0, readActive: 0, truncated: false, openCursor: false, threads: [] })
+  assert.equal(clear.status, 'shared-service-available')
+  assert.equal(clear.known, true)
+  assert.match(clear.detail, /no running turn visible/)
+  const calm = summarize({ connection: checkResult('shared-service-available', { detail: 'x' }), turns: clear })
+  assert.equal(calm.overall.status, 'shared-service-available', 'the all-clear does not move the overall verdict')
+
+  // An incomplete scan never passes as all-clear.
+  const capped = classifyTurnScan({ threadCount: 9, activeCount: 7, readActive: 5, truncated: true, openCursor: false, threads: [] })
+  assert.equal(capped.status, 'unverified')
+  assert.equal(capped.known, false)
+  const paged = classifyTurnScan({ threadCount: 1, activeCount: 0, readActive: 0, truncated: false, openCursor: true, threads: [] })
+  assert.equal(paged.status, 'unverified', 'unread listing pages block the all-clear')
+
+  // 调用失败→unknown: a scan that cannot answer stays unknown, never guessed.
+  const failed = classifyTurnScan({ error: 'the proxy bridge closed' })
+  assert.equal(failed.status, 'unverified')
+  assert.equal(failed.known, false)
+  assert.match(failed.detail, /whether a turn is stranded stays unknown/)
+  const notRun = classifyTurnScan(null)
+  assert.equal(notRun.status, 'unverified')
+  assert.match(notRun.detail, /did not run/)
+})
+
+test('turn scan red line (C1): the diagnostic source never resumes, starts or interrupts a turn', () => {
+  for (const name of DIAGNOSTIC_SOURCES) {
+    const source = readFileSync(join(REPO_ROOT, 'diagnostics', name), 'utf8')
+    for (const forbidden of ['thread/resume', 'turn/start', 'thread/start', 'turn/interrupt', 'thread/queue', 'thread/goal']) {
+      // The strand ADVICE may cite ⑦'s recovery wording ("thread/resume 认领") — what must never
+      // appear is the call site or a grant widening.
+      const callPattern = new RegExp(`call\\(\\s*['"\`]${forbidden.replaceAll('/', '\\/')}`)
+      const grantPattern = new RegExp(`grants:[^\\n]*['"\`]${forbidden.replaceAll('/', '\\/')}`)
+      assert.equal(callPattern.test(source), false, `${name} never calls ${forbidden}`)
+      assert.equal(grantPattern.test(source), false, `${name} never grants ${forbidden}`)
+    }
+  }
+  const cli = readFileSync(join(REPO_ROOT, 'diagnostics', 'diagnose.mjs'), 'utf8')
+  assert.match(cli, /grants: \['mcpServerStatus\/list'\]/, 'the connection surface keeps its single read-only grant')
+})
+
+test('advice honesty (m1): entry-only answers never claim the connection; desktop-lost never claims dispatch', () => {
+  const open = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'open', launcherAlive: true, desktopPid: 4242 })
+  assert.equal(/连接已建立|可以派单/.test(open.advice), false, 'entry-only advice does not claim an established connection')
+  assert.match(open.advice, /连接面另测/)
+
+  const lost = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'desktop-lost', launcherAlive: true })
+  assert.match(lost.advice, /派发暂停/)
+  assert.equal(lost.advice.includes('可以派单'), false, 'the paused state never advises dispatching')
+
+  const gateLost = classifyConnection({ stage: 'gate', code: 'desktop-lost', reason: 'paused' })
+  assert.equal(gateLost.status, 'shared-service-available')
+  assert.match(gateLost.advice, /派发暂停/, 'the connection-side desktop-lost path carries the same honest advice')
+
+  // The default advice stays for the one path where it is literally true: a verified connection.
+  const established = classifyConnection({ stage: 'established', servicePid: 4242, latencyMs: 1 })
+  assert.match(established.advice, /连接已建立/)
+
+  // The version check carries its own scoped advice: a version match is not a connection proof.
+  const inBand = classifyVersion({ recordedVersion: TESTED_VERSIONS.codexCli, currentVersion: TESTED_VERSIONS.codexCli, exeExists: true })
+  assert.equal(inBand.status, 'shared-service-available')
+  assert.equal(/连接已建立/.test(inBand.advice), false, 'version advice does not claim an established connection')
+  assert.match(inBand.advice, /connection 检查单独判定/)
+})
+
+test('summarize: priority puts unprovable identity above drift above old launches; all-unknown stays unverified', () => {
+  const checks = {
+    entry: checkResult('shared-service-available', { detail: 'x' }),
+    version: checkResult('version-drift', { detail: 'x' }),
+    connection: checkResult('identity-mismatch', { detail: 'x' }),
+    visibility: classifyVisibility(),
+    nativeTools: checkResult('native-tools-limited', { detail: 'x' }),
+  }
+  const { overall, unverifiedChecks, allKnown } = summarize(checks)
+  assert.equal(overall.status, 'identity-mismatch')
+  assert.deepEqual(unverifiedChecks, ['visibility'])
+  assert.equal(allKnown, false)
+
+  const allUnknown = summarize({ a: unknownResult('x'), b: unknownResult('y') })
+  assert.equal(allUnknown.overall.status, 'unverified', 'nothing determinable stays honestly unverified')
+  assert.equal(allUnknown.allKnown, false, 'unknown checks are counted as unknown, never as known')
+  assert.deepEqual(allUnknown.unverifiedChecks, ['a', 'b'])
+
+  // ⑦ wording: the tools limitation is the normal shared-mode reading, so it ranks below the
+  // service verdict — visible as its own check, not as the overall fault.
+  const calm = summarize({ entry: checkResult('shared-service-available', { detail: 'x' }), nativeTools: checkResult('native-tools-limited', { detail: 'x' }) })
+  assert.equal(calm.overall.status, 'shared-service-available')
+  // A machine that never opened the shared entry is not "broken native tools": normal-entry
+  // headlines, the limitation stays in its own check.
+  const plain = summarize({ entry: checkResult('normal-entry', { detail: 'x' }), nativeTools: checkResult('native-tools-limited', { detail: 'x' }) })
+  assert.equal(plain.overall.status, 'normal-entry')
+})
+
+/* ------------------------------------------------------------- CLI end to end */
+
+test('CLI: --help exits clean; usage errors exit 2 without diagnosing', async () => {
+  const help = await runCli(['--help'])
+  assert.equal(help.code, 0)
+  assert.match(help.stdout, /--state-root/)
+  const bad = await runCli(['--nope'])
+  assert.equal(bad.code, 2)
+  assert.match(bad.stderr, /unknown argument/)
+})
+
+test('CLI samples: all three platforms materialize, diagnose offline, and clean their temp copy', async () => {
+  const expectedOverall = { win32: 'shared-service-available', darwin: 'shared-service-available', linux: 'stale-launch' }
+  for (const sample of ['win32', 'darwin', 'linux']) {
+    const out = makeRoot(`sample-${sample}`)
+    const jsonPath = join(out, 'report.json')
+    const run = await runCli(['--sample', sample, '--json', jsonPath])
+    assert.equal(run.code, 0, run.stderr)
+    const report = JSON.parse(readFileSync(jsonPath, 'utf8'))
+    assert.equal(report.schema, 1)
+    assert.equal(report.overall.status, expectedOverall[sample], `${sample} sample overall`)
+    assert.equal(report.platform, process.platform, 'the diagnostic answers for the platform it runs on; the sample only changes the record shape')
+    assert.equal(report.checks.connection.status, 'unverified', 'samples are offline by definition')
+    assert.equal(report.checks.version.status, 'unverified', 'sample paths are placeholders')
+    assert.equal(report.checks.turns.status, 'unverified', 'the advisory turn scan never runs offline')
+    assert.equal(report.checks.visibility.status, 'unverified')
+    assert.equal(existsSync(report.stateRoot), false, 'the sample temp dir is removed after the run')
+    rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('CLI machine envelope: hygiene red lines hold on a fabricated root', async () => {
+  const root = makeRoot('hygiene')
+  const jsonPath = join(root, '..', 'hygiene-report.json')
+  try {
+    writeLaunch({ root, state: 'open', launcherPid: process.pid })
+    const run = await runCli(['--state-root', root, '--skip-connect', '--json', jsonPath])
+    assert.equal(run.code, 0, run.stderr)
+    const report = JSON.parse(readFileSync(jsonPath, 'utf8'))
+    const text = JSON.stringify(report)
+    assert.equal(report.checks.entry.status, 'shared-service-available')
+    assert.equal(report.checks.version.status, 'shared-service-available', 'the probed node version matches the record built from the same exe')
+    assert.match(report.checks.version.detail, /retest trigger/, 'a matching but out-of-band version names the ⑦ trigger')
+    assert.equal(report.checks.connection.status, 'unverified', '--skip-connect marks the connection unknown, never guessed')
+    assert.equal(report.checks.turns.status, 'unverified', 'no connection, no turn scan — the strand question stays open')
+    assert.equal(report.checks.visibility.status, 'unverified')
+    assert.equal(report.coverage.realConnection, false, 'no real-connection claim without a real connection')
+    // Privacy red lines: no environment dump, no proxy values, no credential-shaped fields.
+    assert.equal(text.includes('HTTP_PROXY'), false)
+    assert.equal(text.includes('HTTPS_PROXY'), false)
+    assert.equal(/"env"\s*:/.test(text), false, 'no environment object in the envelope')
+    for (const forbidden of ['token', 'authorization', 'cookie', 'api_key', 'apikey']) {
+      assert.equal(text.toLowerCase().includes(forbidden), false, `${forbidden} never appears in the envelope`)
+    }
+  } finally {
+    rmSync(jsonPath, { force: true })
+    rmSync(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+  }
+})
+
+test('CLI: read-only guarantee and host-check independence across two state roots', async () => {
+  const hostA = makeRoot('host-a')
+  const hostB = makeRoot('host-b')
+  const emptyRoot = makeRoot('empty')
+  try {
+    writeLaunch({ root: hostA, state: 'open', launcherPid: process.pid })
+    // Host B keeps a stale pointer: the recorded dir is gone (an old launch).
+    const staleId = 'e0000000000000000000000000000001'
+    writeFileSync(join(hostB, POINTER_NAME), JSON.stringify({ launchId: staleId, dir: join(hostB, 'l-gone'), pid: process.pid }), 'utf8')
+
+    const beforeA = dirSnapshot(hostA)
+    const beforeB = dirSnapshot(hostB)
+
+    const first = await runCli(['--state-root', hostA, '--skip-connect', '--json-stdout'])
+    assert.equal(first.code, 0, first.stderr)
+    const reportA1 = JSON.parse(first.stdout)
+    assert.equal(reportA1.overall.status, 'shared-service-available')
+
+    const runB = await runCli(['--state-root', hostB, '--json-stdout'])
+    assert.equal(runB.code, 0, runB.stderr)
+    const reportB = JSON.parse(runB.stdout)
+    assert.equal(reportB.overall.status, 'stale-launch', 'host B keeps its own verdict (old launch), untouched by host A')
+
+    const again = await runCli(['--state-root', hostA, '--skip-connect', '--json-stdout'])
+    const reportA2 = JSON.parse(again.stdout)
+    assert.deepEqual(stripVolatile(reportA1), stripVolatile(reportA2), 'diagnosing host B changed nothing about host A')
+
+    assert.deepEqual(dirSnapshot(hostA), beforeA, 'the diagnostic wrote nothing into host A')
+    assert.deepEqual(dirSnapshot(hostB), beforeB, 'the diagnostic wrote nothing into host B')
+
+    // An expectation changes framing only, never the verdict class of an existing record.
+    const expected = await runCli(['--state-root', hostB, '--expect', 'shared', '--json-stdout'])
+    assert.equal(JSON.parse(expected.stdout).overall.status, 'stale-launch')
+    const none = await runCli(['--state-root', emptyRoot, '--expect', 'shared', '--json-stdout'])
+    assert.equal(JSON.parse(none.stdout).overall.status, 'desktop-not-open')
+    assert.deepEqual(dirSnapshot(emptyRoot), [], 'an empty root stays empty (read-only)')
+  } finally {
+    for (const root of [hostA, hostB, emptyRoot]) {
+      rmSync(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+    }
+  }
+})
+
+test('native install layer: an explicit missing dir answers unavailable with the cache facts, read-only', () => {
+  const empty = makeRoot('no-app-tools')
+  try {
+    const probe = probeInstallLayer(join(empty, 'nowhere'))
+    assert.equal(probe.verdict.state, 'unavailable')
+    assert.equal(resolveAppToolsDir(join(empty, 'nowhere')).found, false)
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+})

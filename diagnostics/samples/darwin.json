@@ -1,0 +1,34 @@
+{
+  "comment": "darwin platform sample state root for the diagnostic (offline smoke / multi-platform test fixture). Placeholder __SAMPLE_DIR__ is substituted when the sample is materialized; all paths are fake. launcherPid/desktop pid are 0/null on purpose: a sample record must never look like a live process. This sample demonstrates the desktop-lost state (connection dropped, dispatch paused).",
+  "pointer": {
+    "launchId": "b0000000000000000000000000000002",
+    "dir": "__SAMPLE_DIR__/l-swdsamp",
+    "pid": 0
+  },
+  "record": {
+    "schema": 1,
+    "launchId": "b0000000000000000000000000000002",
+    "launcherPid": 0,
+    "platform": "darwin",
+    "state": "desktop-lost",
+    "stateReason": "the desktop connection dropped; new dispatch pauses until the same desktop reconnects",
+    "codexHome": "/Users/sample/.local/state/superworker-desktop/l-swdsamp/home",
+    "endpoints": {
+      "sockPath": "/Users/sample/.local/state/superworker-desktop/l-swdsamp/rpc.sock"
+    },
+    "service": {
+      "exe": "/Applications/Sample Codex.app/Contents/MacOS/codex",
+      "version": "sample 0.0.0 (placeholder)",
+      "pid": null,
+      "startedAt": null
+    },
+    "desktop": {
+      "pid": null,
+      "exe": "/Applications/Sample Codex.app/Contents/MacOS/Codex",
+      "connectedAt": "2026-01-01T00:00:00.000Z",
+      "disconnectedAt": "2026-01-01T00:05:00.000Z"
+    },
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:05:00.000Z"
+  }
+}
