@@ -25,6 +25,8 @@
 - **只读诊断绝不认领或中断轮次**：诊断工具不会启动日常服务、不会创建会话、不会 `thread/resume` 或 `turn/interrupt`。单次 `inProgress` 快照只能说明有进行中的轮次，不是故障或搁浅证据；按保守提示先请用户回原聊天确认，**不要因此建议退出、重装或中断**。
 - **只使用本版已验证能力**：整线推进已开放受限工具门——`cycle grant <cycle>`（`grant` 载荷）签发授权、`advance <cycle> --preview` 只读预览、`advance <cycle>` 推进一波（仅限绑定 `codex-planning-entry` 的授权）、`advance <cycle> --stop` 停止；无授权的整线推进、整线自动起跑与上游引擎自身的 `advance` 仍不可用；勿提前宣称未实测的能力。
 
+桌面授权只在当前启动已监听该工作区与管线时签发，可能立即触发接力。整线外派遇 `manual-handoff` 须停下核对。恢复顺序见[启动器说明](docs/desktop-launcher.md)。
+
 ## 文件与文档索引
 
 | 路径 | 用途 |

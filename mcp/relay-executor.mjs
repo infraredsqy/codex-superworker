@@ -37,12 +37,6 @@ export function createRelayExecutor({ dsh, antigravity, desktop } = {}) {
       if (route === undefined || route === null) {
         throw new CycleAdvanceError('refused', 'unselected-host', `the relay has no route for host "${host}" on this launch — the node cannot be delivered here; nothing was dispatched`)
       }
-      if (host === 'antigravity') {
-        // The antigravity executor needs its prepare step; the request itself carries the
-        // granted model (and the absence of effort — the grade rides in the model id).
-        await route.prepare({ model: request.model, ...(request.effort === undefined ? {} : { effort: request.effort }) })
-        return route.dispatch(request)
-      }
       if (host === 'codex') {
         await route.prepare?.()
         try {
@@ -51,7 +45,12 @@ export function createRelayExecutor({ dsh, antigravity, desktop } = {}) {
           route.release?.()
         }
       }
-      return route.dispatch(request)
+      if (host === 'antigravity') {
+        await route.prepare({ model: request.model, ...(request.effort === undefined ? {} : { effort: request.effort }) })
+      }
+      // A cycle grant keeps scheduling here. The adapter checks the very door it will
+      // write to. A single-node dispatch bypasses this router and retains native handoff.
+      return route.dispatch({ ...request, executeOnly: true })
     },
   }
 }

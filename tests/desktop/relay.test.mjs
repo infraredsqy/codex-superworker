@@ -2,24 +2,23 @@
  * Fast tier for the desktop-lifecycle relay (node ⑥): trigger discipline (coalescing, no
  * polling), lifecycle pause/resume/stop, the latch/standby stop table, the host-routing
  * executor and the real-builder wiring — all in-process with injected fakes. No desktop, no
- * model, no host, no Codex executable; milliseconds per case. One case imports the packaged
- * vendor engine to prove the default loader's target really imports.
- *
- * Isolation: the single real-filesystem case (the ledger record watcher) runs in a temp dir
- * it creates and removes itself; every other case uses in-memory fakes.
+ * model, no host, no Codex executable. Real ledger/watcher cases create their own temporary
+ * workspaces and exercise the bundled engine against a stand-in executor.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { DesktopLauncher } from '../../launcher/desktop-launcher.mjs'
+import { loadEngine } from '../helpers/sample.mjs'
+import { VENDOR_ROOT } from '../helpers/upstream.mjs'
 import {
   DEFAULT_RELAY_DISPATCHER_ID, DesktopLifecycleRelay, attachRelay, buildDesktopRelay,
   createRecordWatcher, relayConfigOf,
 } from '../../launcher/relay.mjs'
 import { createRelayExecutor } from '../../mcp/relay-executor.mjs'
-import { CycleAdvanceError } from '../../mcp/cycle-advance.mjs'
+import { CycleAdvanceError, issueCycleGrant, revokeCycleGrant } from '../../mcp/cycle-advance.mjs'
 
 async function until(predicate, { timeoutMs = 4000, what = 'condition' } = {}) {
   const startedAt = Date.now()
@@ -31,6 +30,7 @@ async function until(predicate, { timeoutMs = 4000, what = 'condition' } = {}) {
 }
 
 const settle = (ms = 40) => new Promise((resolvePace) => setTimeout(resolvePace, ms))
+const MOCK_ROOT = resolve('granted', 'workspace')
 
 function makeFakeLauncher(initial = 'idle') {
   const handlers = new Set()
@@ -92,10 +92,10 @@ function makeScriptedRelay({ plans = [], receipts = [], settleMs = 15, log = () 
   const watcher = makeFakeWatcher()
   const lines = []
   const relay = new DesktopLifecycleRelay({
-    workspaceRoot: 'C:\\granted\\workspace', cycle: 'codex-p5-p6',
+    workspaceRoot: MOCK_ROOT, cycle: 'codex-p5-p6',
     preview: script.preview, advance: script.advance,
     createWatcher: watcher.factory, settleMs,
-    log: (line) => lines.push(line),
+    log: (line) => { lines.push(line); log(line) },
   })
   return { relay, script, watcher, lines }
 }
@@ -104,13 +104,15 @@ test('relay config: off by default, unknown keys and bad values refused', () => 
   assert.equal(relayConfigOf({}), null)
   assert.equal(relayConfigOf({ relay: null }), null)
   assert.equal(relayConfigOf({ relay: false }), null)
-  const ok = relayConfigOf({ relay: { workspaceRoot: 'C:\\granted\\workspace', cycle: 'codex-p5-p6' } })
-  assert.deepEqual(ok, { workspaceRoot: resolve('C:\\granted\\workspace'), cycle: 'codex-p5-p6' })
-  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: 'C:\\w', cycle: 'c', nope: 1 } }), /unknown key/)
+  const ok = relayConfigOf({ relay: { workspaceRoot: MOCK_ROOT, cycle: 'codex-p5-p6' } })
+  assert.deepEqual(ok, { workspaceRoot: MOCK_ROOT, cycle: 'codex-p5-p6' })
+  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: MOCK_ROOT, cycle: 'c', nope: 1 } }), /unknown key/)
   assert.throws(() => relayConfigOf({ relay: { workspaceRoot: 'relative/path', cycle: 'c' } }), /absolute/)
-  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: 'C:\\w', cycle: 'bad cycle!' } }), /safe identifier/)
-  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: 'C:\\w', cycle: 'c', settleMs: 9999 } }), /settleMs/)
-  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: 'C:\\w', cycle: 'c', dispatcherId: 'a b' } }), /safe identifier/)
+  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: MOCK_ROOT, cycle: 'bad cycle!' } }), /safe identifier/)
+  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: MOCK_ROOT, cycle: 'c', settleMs: 9999 } }), /settleMs/)
+  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: MOCK_ROOT, cycle: 'c', dispatcherId: 'a b' } }), /safe identifier/)
+  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: resolve('w'), cycle: 'c', dispatcherId: 'codex-planning-entry' } }), /another dispatcher/)
+  assert.throws(() => relayConfigOf({ relay: { workspaceRoot: resolve('w'), cycle: 'c', vendorRoot: resolve('alternate') } }), /unknown key/)
 })
 
 test('a ready plan advances exactly one authorized wave', async () => {
@@ -118,7 +120,7 @@ test('a ready plan advances exactly one authorized wave', async () => {
   relay.start()
   await until(() => script.advanceCalls.length === 1, { what: 'the wave to dispatch' })
   assert.equal(script.previewCalls.length, 1)
-  assert.deepEqual(script.previewCalls[0], { workspaceRoot: resolve('C:\\granted\\workspace'), cycle: 'codex-p5-p6', dispatcherId: DEFAULT_RELAY_DISPATCHER_ID })
+  assert.deepEqual(script.previewCalls[0], { workspaceRoot: MOCK_ROOT, cycle: 'codex-p5-p6', dispatcherId: DEFAULT_RELAY_DISPATCHER_ID })
   assert.equal(script.advanceCalls[0].dispatcherId, DEFAULT_RELAY_DISPATCHER_ID)
   assert.equal(relay.status.state, 'watching')
   assert.equal(relay.status.dispatches, 1)
@@ -179,6 +181,63 @@ test('desktop exit stops the relay: watcher closed, in-flight outcome recorded a
   watcher.onChange()
   await settle()
   assert.equal(script.previewCalls.length, 1, 'no further attempts after the stop')
+})
+
+for (const transition of ['stop', 'pause', 'pause and resume']) {
+  test(`a pending preview cannot authorize a new wave after ${transition}`, async () => {
+    const pending = Promise.withResolvers()
+    const { relay, script } = makeScriptedRelay({ plans: [pending.promise, IDLE_PLAN] })
+    relay.start()
+    await until(() => script.previewCalls.length === 1)
+    if (transition === 'stop') relay.stop()
+    else relay.pause()
+    if (transition === 'pause and resume') relay.resume()
+    pending.resolve(READY_PLAN())
+    await new Promise(resolveTurn => setImmediate(resolveTurn))
+    assert.equal(script.advanceCalls.length, 0)
+    assert.equal(script.previewCalls.length, transition === 'pause and resume' ? 2 : 1)
+    assert.equal(relay.status.state, transition === 'stop' ? 'stopped' : transition === 'pause' ? 'paused' : 'watching')
+    relay.stop()
+  })
+}
+
+test('a wave pins its grant and its live guard remains closed after a reconnect', async () => {
+  const pending = Promise.withResolvers()
+  const { relay, script } = makeScriptedRelay({
+    plans: [{ ...READY_PLAN(), grantId: 'first' }, { ...READY_PLAN(), grantId: 'second' }],
+    receipts: [pending.promise, DISPATCHED('second')],
+  })
+  relay.start()
+  await until(() => script.advanceCalls.length === 1)
+  const first = script.advanceCalls[0]
+  assert.equal(first.expectedGrantId, 'first')
+  assert.equal(first.isDispatchAllowed(), true)
+  relay.pause()
+  assert.equal(first.isDispatchAllowed(), false)
+  relay.resume()
+  assert.equal(first.isDispatchAllowed(), false)
+  pending.reject(new CycleAdvanceError('refused', 'dispatch-stopped', 'lost connection while waiting for the hold'))
+  await until(() => script.advanceCalls.length === 2)
+  const second = script.advanceCalls[1]
+  assert.equal(second.expectedGrantId, 'second')
+  assert.equal(second.isDispatchAllowed(), true)
+  relay.stop()
+  assert.equal(second.isDispatchAllowed(), false)
+})
+
+test('manual handoff latches before dispatch or after a partial wave', async () => {
+  for (const partial of [false, true]) {
+    const handoff = { code: 'manual-handoff' }
+    const { relay, watcher } = makeScriptedRelay({
+      plans: [partial ? READY_PLAN() : { status: 'blocked', blocked: [handoff] }],
+      receipts: [{ ...DISPATCHED(), refused: [handoff] }],
+    })
+    relay.start()
+    await relay.waitUntilState('stopped')
+    assert.equal(relay.status.stoppedReason.code, 'manual-handoff')
+    assert.equal(relay.status.dispatches, Number(partial))
+    assert.equal(watcher.closed, true)
+  }
 })
 
 test('pending-check latches the relay shut and never retries', async () => {
@@ -255,6 +314,17 @@ test('dispatcher-mismatch stops at the manual handoff point without dispatching'
   assert.equal(script.advanceCalls.length, 0, 'no double dispatch to prove automation')
   assert.equal(relay.status.stoppedReason.code, 'dispatcher-mismatch')
   assert.match(relay.status.stoppedReason.message, /manual handoff/)
+})
+
+test('a revoked previous owner leaves the new desktop waiting for fresh authorization', async () => {
+  const { relay, script } = makeScriptedRelay({
+    plans: [{ status: 'revoked', blocked: [{ code: 'dispatcher-mismatch' }, { code: 'grant-revoked' }] }],
+  })
+  relay.start()
+  await until(() => relay.status.lastAction?.code === 'waiting-for-grant')
+  assert.equal(script.advanceCalls.length, 0)
+  assert.equal(relay.status.watcherActive, true)
+  relay.stop()
 })
 
 test('a two-node chain advances across settlements, then the line completes and latches', async () => {
@@ -366,14 +436,14 @@ test('buildDesktopRelay: off without config, refuses an unconfirmed connection, 
   assert.equal(await buildDesktopRelay({ config: { relay: null }, launcher: makeFakeLauncher('open') }), null)
   await assert.rejects(
     () => buildDesktopRelay({
-      config: { relay: { workspaceRoot: 'C:\\w', cycle: 'c' } },
+      config: { relay: { workspaceRoot: MOCK_ROOT, cycle: 'c' } },
       launcher: { relayConnection: () => null },
     }),
     /cannot bind/,
   )
   await assert.rejects(
     () => buildDesktopRelay({
-      config: { relay: { workspaceRoot: 'C:\\w', cycle: 'c', bogus: true } },
+      config: { relay: { workspaceRoot: MOCK_ROOT, cycle: 'c', bogus: true } },
       launcher: { relayConnection: () => ({ exe: 'e', sockPath: 's', codexHome: 'h', env: {} }) },
     }),
     /unknown key/,
@@ -382,8 +452,8 @@ test('buildDesktopRelay: off without config, refuses an unconfirmed connection, 
   const seen = { previewInputs: [], watcherRoots: [] }
   const watcher = makeFakeWatcher()
   const relay = await buildDesktopRelay({
-    config: { relay: { workspaceRoot: 'C:\\w', cycle: 'c', dispatcherId: 'custom-relay', settleMs: 10 } },
-    launcher: { relayConnection: () => ({ exe: 'codex.exe', sockPath: 'C:\\s\\rpc.sock', codexHome: 'C:\\h', env: { CODEX_HOME: 'C:\\h' } }) },
+    config: { relay: { workspaceRoot: resolve('w'), cycle: 'c', dispatcherId: DEFAULT_RELAY_DISPATCHER_ID, settleMs: 10 } },
+    launcher: { state: 'open', launchId: 'test-launch', relayConnection: () => ({ exe: 'codex.exe', codexHome: resolve('h') }) },
     overrides: {
       preview: async (input) => { seen.previewInputs.push(input); return { canAdvance: false, status: 'idle', blocked: [] } },
       advance: async () => { throw new Error('should not advance on an idle plan') },
@@ -392,28 +462,109 @@ test('buildDesktopRelay: off without config, refuses an unconfirmed connection, 
     log: () => {},
   })
   assert.ok(relay instanceof DesktopLifecycleRelay)
-  assert.equal(relay.dispatcherId, 'custom-relay')
+  assert.equal(relay.dispatcherId, DEFAULT_RELAY_DISPATCHER_ID)
   relay.start()
   await until(() => seen.previewInputs.length === 1, { what: 'the bound preview to run' })
-  assert.deepEqual(seen.previewInputs[0], { workspaceRoot: resolve('C:\\w'), cycle: 'c', dispatcherId: 'custom-relay' })
-  assert.equal(seen.watcherRoots[0], resolve('C:\\w'))
+  assert.deepEqual(seen.previewInputs[0], { workspaceRoot: resolve('w'), cycle: 'c', dispatcherId: DEFAULT_RELAY_DISPATCHER_ID, launchId: 'test-launch' })
+  assert.equal(seen.watcherRoots[0], resolve('w'))
+  relay.stop()
 })
 
-test('the real builder wires the packaged modules: cycle-advance, executors and vendor engine', async () => {
-  const worktreeRoot = resolve(import.meta.dirname, '..', '..')
-  // The vendor engine the default loader points at really imports and exposes the engine face.
-  const engine = await import(pathToFileURL(join(worktreeRoot, 'vendor', 'superworker-core', 'dist', 'index.mjs')).href)
-  assert.equal(typeof engine.open, 'function')
-  assert.equal(typeof engine.readRelayFaults, 'function')
-  // With only the advance overridden, the real preview path builds (packaged cycle-advance +
-  // hosts probe + executor router imports all resolve).
-  const relay = await buildDesktopRelay({
-    config: { relay: { workspaceRoot: 'C:\\w', cycle: 'c' } },
-    launcher: { relayConnection: () => ({ exe: 'e', sockPath: 's', codexHome: 'h', env: {} }) },
-    overrides: { advance: async () => ({ action: 'idle', dispatched: [], refused: [], pendingCheck: [], blocked: [] }) },
-    log: () => {},
+test('the real builder waits for a new grant, follows settlement and rejects the previous launch', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'sw-relay-launch-'))
+  const homeDir = join(root, 'home')
+  mkdirSync(homeDir)
+  const engine = await loadEngine(VENDOR_ROOT)
+  const pluginsDir = join(VENDOR_ROOT, 'plugins')
+  const command = async (...argv) => {
+    const result = await engine.answer(argv, { root, homeDir, pluginsDir, drivingHost: 'codex', language: 'zh' })
+    assert.equal(result.code, 0, result.stderr)
+    return result.stdout
+  }
+  const opens = []
+  const relays = []
+  t.after(() => {
+    for (const relay of relays) relay.stop()
+    rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   })
-  assert.ok(relay instanceof DesktopLifecycleRelay)
+  const binding = { workspaceRoot: root, cycle: 'demo' }
+  const start = async launchId => {
+    const config = { relay: { ...binding, settleMs: 10 } }
+    // Simulate verified service facts, but publish availability through the actual private
+    // launch record. The real grant and ledger watchers are the sole post-start triggers.
+    const launcher = new DesktopLauncher({ stateRoot: root, platform: {}, config })
+    launcher.launchId = launchId
+    launcher.dir = join(root, launchId)
+    mkdirSync(launcher.dir)
+    launcher.record = { launchId }
+    launcher.relayConnection = () => ({ exe: process.execPath, codexHome: homeDir })
+    await launcher.transition('open')
+    const relay = await buildDesktopRelay({
+      launcher, config,
+      overrides: {
+        homeDir, hostsProbe: {},
+        executorFactory: async () => ({
+          async dispatch(request) {
+            opens.push([launchId, request.node])
+            return { host: request.host, sessionId: `fake-${request.node}` }
+          },
+        }),
+      },
+    })
+    relays.push(relay)
+    attachRelay(launcher, relay)
+    const readBinding = () => JSON.parse(readFileSync(launcher.recordPath, 'utf8')).relay
+    assert.deepEqual(readBinding(), binding)
+    return { relay, launcher, readBinding }
+  }
+  await command('init', '--no-own-repo')
+  const first = await start('first')
+  await until(() => first.relay.status.lastAction?.code === 'waiting-for-grant')
+  await command('cycle', 'create', 'demo')
+  const model = 'deepseek/deepseek-chat'
+  const add = async title => {
+    const id = /Node created: ([0-9a-f-]{36})/.exec(await command('dag', 'add', title, '--cycle', 'demo', '--mode', 'auto'))[1]
+    await command('config', 'set', 'host', 'dsh', '--node', id)
+    await command('config', 'set', 'model', model, '--node', id, '--host', 'dsh')
+    return id
+  }
+  const a = await add('A')
+  const b = await add('B')
+  await command('dag', 'depend', b, '--on', a)
+  const owner = { ...binding, dispatcherId: DEFAULT_RELAY_DISPATCHER_ID }
+  const issue = (launchId, ids) => issueCycleGrant({
+    ...owner, launchId, engine, pluginsDir, homeDir, maxConcurrent: 1, supersedeRevoked: true,
+    nodes: Object.fromEntries(ids.map(id => [id, { host: 'dsh', model }])),
+  })
+  const conductor = engine.open(root, { homeDir, pluginsDir, drivingHost: 'codex' }).conductor
+  const complete = async node => {
+    await conductor.handoff({ cycle: 'demo', node, status: 'completed', summary: 'fixture complete' })
+    await conductor.settle({ cycle: 'demo', node })
+  }
+
+  // Ensure all pending ledger writes are consumed before the grant-only notification.
+  await settle()
+  assert.deepEqual(opens, [])
+  await issue('first', [a, b])
+  await until(() => first.relay.status.dispatches === 1, { what: 'the first grant to wake the waiting relay' })
+  await first.launcher.transition('draining')
+  assert.equal(first.readBinding(), null)
+  assert.equal(first.relay.status.watcherActive, false)
+  await complete(a)
+
+  const second = await start('second')
+  await until(() => second.relay.status.lastAction?.code === 'waiting-for-grant')
+  assert.deepEqual(opens, [['first', a]])
+  revokeCycleGrant(owner)
+  await settle()
+  assert.equal(second.relay.status.watcherActive, true, 'old grant revocation must leave room for a new grant')
+  await issue('second', [b])
+  await until(() => second.relay.status.dispatches === 1, { what: 'the replacement grant to wake the new launch' })
+  assert.deepEqual(opens, [['first', a], ['second', b]])
+  await complete(b)
+  await second.relay.waitUntilState('stopped')
+  assert.equal(second.relay.status.stoppedReason.code, 'cycle-complete')
+  assert.equal(second.readBinding(), null)
 })
 
 test('the real record watcher fires on ledger writes and closes cleanly', async () => {
@@ -447,6 +598,13 @@ test('a missing ledger fails the watcher closed instead of watching nothing', as
     watcher = createRecordWatcher(root, () => {}, (error) => errors.push(error))
     assert.equal(errors.length >= 1, true, 'watching a ledger that is not there errors immediately')
     assert.equal(watcher.active, false)
+    const relay = new DesktopLifecycleRelay({
+      workspaceRoot: root, cycle: 'missing', createWatcher: createRecordWatcher,
+      preview: () => assert.fail('must not preview without watcher'), advance: () => assert.fail('must not advance'),
+    }).start()
+    assert.equal(relay.status.state, 'stopped')
+    assert.equal(relay.status.watcherActive, false)
+    assert.equal(relay.status.stoppedReason.code, 'watcher-failed')
   } finally {
     watcher?.close()
     rmSync(root, { recursive: true, force: true })

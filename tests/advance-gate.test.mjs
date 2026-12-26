@@ -51,6 +51,7 @@ const AG_TOKEN = 'ag-advance-gate-fixture-token'
 const DESK_MODEL = 'gpt-6-luna'
 const DESK_EFFORT = 'low'
 const RELAY_DISPATCHER = 'desktop-launcher-relay'
+const LAUNCH_ID = '76b5c91c36ea4e2598f75952c908f02d'
 const SKILL_NAME = 'codex-superworker:sw-conduct'
 const SKILL_PLUGIN = 'codex-superworker@superworker-local'
 const SHORT_DSH_TIMEOUTS = { healthTimeoutMs: 800, modelsTimeoutMs: 800, openTimeoutMs: 900 }
@@ -119,7 +120,7 @@ async function until(getter, { what = 'condition', timeoutMs = 5000 } = {}) {
  * the in-memory fake desktop app-server. `connect()` builds fresh MCP handlers (a fresh handler
  * is also the stand-in for "the entry process restarted").
  */
-async function advanceRig(t, label, specs) {
+async function advanceRig(t, label, specs, capabilities = ['models', 'execute-only-v1']) {
   const dir = mkdtempSync(join(tmpdir(), `sw-advance-gate-${label}-`))
   const root = join(dir, 'repo')
   const home = join(dir, 'home')
@@ -151,7 +152,7 @@ async function advanceRig(t, label, specs) {
   }
   await runEngine(['config', 'set', 'parallel', '2', '--cycle', 'line'], root, home)
 
-  const dshDoor = createDshDoorDouble({ profile: label })
+  const dshDoor = createDshDoorDouble({ profile: label, capabilities })
   const dshPort = await dshDoor.listen()
   await writeDoorFile(dshDoors, doorRecord({ spelling: 'legacy', pid: process.pid, port: dshPort, token: dshDoor.token, profile: label }))
   t.after(async () => { await dshDoor.close() })
@@ -160,7 +161,7 @@ async function advanceRig(t, label, specs) {
   const agServer = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, `Bearer ${AG_TOKEN}`)
     const reply = (body) => res.end(JSON.stringify({ ok: true, protocolVersion: '1', ...body }))
-    if (req.url === '/health') return reply({ pid: process.pid, host: 'antigravity', capabilities: ['models'] })
+    if (req.url === '/health') return reply({ pid: process.pid, host: 'antigravity', capabilities })
     if (req.url === '/models') return reply({ host: 'antigravity', complete: true, models: [{ id: AG_MODEL }] })
     let raw = ''
     for await (const chunk of req) raw += chunk
@@ -208,7 +209,7 @@ async function advanceRig(t, label, specs) {
 
   return {
     dir, root, home, ids, grantNodes,
-    dshDoor, agCreates: () => agPosts.filter((p) => p.path === '/sessions/create'),
+    dshDoor, agPosts, agCreates: () => agPosts.filter((p) => p.path === '/sessions/create'),
     app, connect,
     countDesktop: (method) => app.server.received.filter((msg) => msg.method === method).length,
   }
@@ -342,6 +343,7 @@ test('a whole-line grant drives one wave per call through a dsh→antigravity→
   assert.match(wave1.text, new RegExp(rig.ids.a))
   assert.equal(rig.dshDoor.state.opens.length, 1)
   assert.equal(rig.dshDoor.state.opens[0].model, DSH_MODEL)
+  assert.equal(rig.dshDoor.state.opens[0].executionMode, 'execute-only-v1')
   assert.equal(rig.agCreates().length, 0)
   assert.equal(readFileSync(claimPathOf(rig.root, 'line', rig.ids.a), 'utf8').includes('"status": "opened"'), true)
   assert.equal(existsSync(claimPathOf(rig.root, 'line', rig.ids.b)), false)
@@ -363,6 +365,7 @@ test('a whole-line grant drives one wave per call through a dsh→antigravity→
   assert.match(wave2.text, new RegExp(rig.ids.b))
   assert.equal(rig.agCreates().length, 1)
   assert.equal(rig.agCreates()[0].body.model, AG_MODEL)
+  assert.equal(rig.agCreates()[0].body.executionMode, 'execute-only-v1')
   assert.equal(rig.dshDoor.state.opens.length, 1)
 
   await settleNode(rig.root, rig.home, 'line', rig.ids.b)
@@ -386,6 +389,47 @@ test('a whole-line grant drives one wave per call through a dsh→antigravity→
   assert.equal(audit.includes(AG_TOKEN), false, 'no door token may reach the audit trail')
 })
 
+for (const host of ['dsh', 'antigravity']) {
+  test(`an ordinary ${host} door requires manual handoff before any whole-line POST`, async t => {
+    const rig = await advanceRig(t, host, [
+      { key: 'a', title: 'First', host, model: host === 'dsh' ? DSH_MODEL : AG_MODEL },
+    ], ['models'])
+    const handler = rig.connect()
+    const issue = await callTool(handler, {
+      word: 'cycle', args: ['grant', 'line'], cwd: rig.root,
+      grant: { dispatcherId: PLANNING_ENTRY_DISPATCHER_ID, nodes: rig.grantNodes, maxConcurrent: 1 },
+    })
+    assert.equal(issue.isError, false, issue.text)
+    const wave = await callTool(handler, { word: 'advance', args: ['line', '--json'], cwd: rig.root })
+    assert.equal(wave.isError, false, wave.text)
+    const result = JSON.parse(wave.text)
+    assert.equal(result.refused[0]?.code, 'manual-handoff', wave.text)
+    assert.deepEqual(result.dispatched, [])
+    assert.deepEqual(result.pendingCheck, [])
+    assert.equal(rig.dshDoor.state.openCount, 0)
+    assert.equal(rig.agPosts.length, 0, 'no project registration or chat creation')
+    assert.equal(existsSync(claimPathOf(rig.root, 'line', rig.ids.a)), false)
+  })
+}
+
+test('the tool cannot issue a desktop grant without a matching installed listener or invent a launch', async t => {
+  const rig = await advanceRig(t, 'unbound', [{ key: 'a', title: 'First', host: 'dsh', model: DSH_MODEL }])
+  const before = snapshotTree(rig.root)
+  for (const payload of [
+    { dispatcherId: RELAY_DISPATCHER },
+    { dispatcherId: RELAY_DISPATCHER, launchId: LAUNCH_ID },
+    { dispatcherId: 'other-relay' },
+  ]) {
+    const result = await callTool(rig.connect(), {
+      word: 'cycle', args: ['grant', 'line'], cwd: rig.root,
+      grant: { ...payload, nodes: rig.grantNodes, maxConcurrent: 1 },
+    })
+    assert.equal(result.isError, true, result.text)
+    assert.match(result.text, /not-installed|unknown field|dispatcherId/)
+  }
+  assert.deepEqual(snapshotTree(rig.root), before)
+})
+
 // ---- 3. Stop revokes the named owner's grant; the relay latches; supersede issues a fresh id ----
 test('advance --stop revokes only the named dispatcher grant, the relay latches on revocation, supersede re-issues', async (t) => {
   const rig = await advanceRig(t, 'stop', [
@@ -395,7 +439,7 @@ test('advance --stop revokes only the named dispatcher grant, the relay latches 
   // The relay-bound grant is minted through the module here: this call is the stand-in for the
   // user's explicit "authorize the desktop relay" decision, recorded with the relay's dispatcher.
   const grant = await issueCycleGrant({
-    engine, workspaceRoot: rig.root, cycle: 'line', dispatcherId: RELAY_DISPATCHER,
+    engine, workspaceRoot: rig.root, cycle: 'line', dispatcherId: RELAY_DISPATCHER, launchId: LAUNCH_ID,
     nodes: rig.grantNodes, maxConcurrent: 2,
     vendorRoot: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home, language: 'zh',
   })
@@ -432,7 +476,7 @@ test('advance --stop revokes only the named dispatcher grant, the relay latches 
   const relay = new DesktopLifecycleRelay({
     workspaceRoot: rig.root,
     cycle: 'line',
-    dispatcherId: RELAY_DISPATCHER,
+    dispatcherId: RELAY_DISPATCHER, launchId: LAUNCH_ID,
     preview: (input) => previewCycleAdvance({ ...input, engine, vendorRoot: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home, language: 'zh' }),
     advance: (input) => advanceCycle({ ...input, engine, executor: { async dispatch() { throw new Error('must not dispatch a revoked line') } }, vendorRoot: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home, language: 'zh' }),
     createWatcher: (workspaceRoot, onChange) => { void workspaceRoot; void onChange; return { close() {}, get active() { return true } } },
@@ -443,7 +487,7 @@ test('advance --stop revokes only the named dispatcher grant, the relay latches 
 
   // Re-authorization is a fresh human decision: supersede issues a NEW grant id.
   const replacement = await issueCycleGrant({
-    engine, workspaceRoot: rig.root, cycle: 'line', dispatcherId: RELAY_DISPATCHER,
+    engine, workspaceRoot: rig.root, cycle: 'line', dispatcherId: RELAY_DISPATCHER, launchId: LAUNCH_ID,
     nodes: rig.grantNodes, maxConcurrent: 2, supersedeRevoked: true,
     vendorRoot: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home, language: 'zh',
   })
@@ -534,7 +578,7 @@ test('the desktop-lifecycle relay advances a granted chain unattended and latche
     { key: 'c', title: 'C', host: 'dsh', model: DSH_MODEL, deps: ['b'] },
   ])
   await issueCycleGrant({
-    engine, workspaceRoot: rig.root, cycle: 'line', dispatcherId: RELAY_DISPATCHER,
+    engine, workspaceRoot: rig.root, cycle: 'line', dispatcherId: RELAY_DISPATCHER, launchId: LAUNCH_ID,
     nodes: rig.grantNodes, maxConcurrent: 2,
     vendorRoot: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home, language: 'zh',
   })
@@ -544,7 +588,7 @@ test('the desktop-lifecycle relay advances a granted chain unattended and latche
   const relay = new DesktopLifecycleRelay({
     workspaceRoot: rig.root,
     cycle: 'line',
-    dispatcherId: RELAY_DISPATCHER,
+    dispatcherId: RELAY_DISPATCHER, launchId: LAUNCH_ID,
     preview: (input) => previewCycleAdvance({ ...input, engine, vendorRoot: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home, language: 'zh' }),
     advance: (input) => advanceCycle({
       ...input, engine,

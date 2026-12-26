@@ -214,6 +214,7 @@ export function advanceHelpText(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
     return [
       'usage: advance <cycle> [--preview] [--stop] [--json]',
+      'External waves require execute-only-v1. A manual-handoff refusal opens no session on that door.',
       '',
       'The restricted whole-line advance faces of this entry, built on the cycle-advance module',
       '(docs/cycle-advance-contract.md). They are NOT the upstream engine\'s unlimited advance:',
@@ -242,6 +243,7 @@ export function advanceHelpText(language = 'zh') {
   }
   return [
     'usage: advance <cycle> [--preview] [--stop] [--json]',
+    '整线外派要求目标门牌支持 execute-only-v1。遇到 manual-handoff 时，该门牌未开会话。',
     '',
     '本入口的受限整线推进面，构建在 cycle-advance 模块上（docs/cycle-advance-contract.md）。',
     '它们不是上游引擎那份无限制的 advance：每一波都必须在一份显式整线授权（`cycle grant`）内',
@@ -284,7 +286,9 @@ export function cycleGrantHelpText(language = 'zh') {
       '.superworker/meta/cycle-advance/grants/<cycle>.json with an audit line; stop it with',
       '`advance <cycle> --stop` naming the same dispatcher. This entry only runs waves bound to',
       'codex-planning-entry; a grant naming the desktop relay\'s dispatcher is that relay\'s to run.',
-      'The upstream engine has no `cycle grant` word, so the page above is the whole truth.',
+      'A desktop-launcher-relay grant requires this launch to be listening for the workspace and',
+      'cycle. It may start work immediately. After a full exit, revoke the old grant and authorize',
+      'again on the new launch. External waves require execute-only-v1 or stop for manual handoff.',
     ].join('\n')
   }
   return [
@@ -301,7 +305,7 @@ export function cycleGrantHelpText(language = 'zh') {
     '传 supersedeRevoked: true 才签发新 grantId。授权落在',
     '.superworker/meta/cycle-advance/grants/<cycle>.json 并写审计行；随时用',
     '`advance <cycle> --stop` 点名同一调度方撤销。本入口只运行绑定 codex-planning-entry 的',
-    '授权；绑定桌面接力调度方的授权归那个接力运行。随包上游引擎没有 `cycle grant` 词，本页',
-    '即全部语义。',
+    '授权。desktop-launcher-relay 要求本次共享桌面已监听同一工作区和管线，授权后可能立即派单。',
+    '桌面完全退出后须撤销旧授权，在新启动中重新授权。外派缺少 execute-only-v1 时停在人工交接点。',
   ].join('\n')
 }

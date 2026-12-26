@@ -214,6 +214,10 @@ export function createDesktopExecutor(options = {}) {
     handshakeTimeoutMs = 10000,
     now = () => new Date().toISOString(),
     connect,
+    // The launcher already knows its own private installation. The stdio
+    // entry uses the installer's binding, never a caller-provided path.
+    installation,
+    expectedLaunchId,
   } = options
 
   if (typeof workspaceRoot !== 'string' || workspaceRoot.trim() === '') {
@@ -233,7 +237,7 @@ export function createDesktopExecutor(options = {}) {
     if (pending && !pending.launch) {
       throw refused('launch-changed', 'this pending chat predates verified launcher binding; reconcile it without sending')
     }
-    return requireCurrent(readDesktopBinding()).binding
+    return installation ?? requireCurrent(readDesktopBinding()).binding
   }
   function checkPending(pending) {
     if (!connect) requireCurrent(inspectInstalledLaunch(bindingFor(pending), pending.launch))
@@ -241,12 +245,17 @@ export function createDesktopExecutor(options = {}) {
   async function openClient(pending) {
     if (connect) return { session: await connect() }
     const binding = bindingFor(pending)
-    return requireCurrent(await openVerifiedDesktopClient({
+    const client = requireCurrent(await openVerifiedDesktopClient({
       installation: binding,
       expected: pending?.launch,
       clientName: 'codex-superworker-desktop-delivery',
       timeoutMs: handshakeTimeoutMs,
     }))
+    if (expectedLaunchId !== undefined && client.identity?.launchId !== expectedLaunchId) {
+      client.session.close()
+      throw refused('launch-changed', 'the relay is no longer attached to the launch that authorized this wave')
+    }
+    return client
   }
   async function prepare() {
     if (!connect) prepared = await openClient()
@@ -316,6 +325,7 @@ export function createDesktopExecutor(options = {}) {
         const launchPrompt = typeof request.prompt === 'string' && request.prompt !== '' ? request.prompt : `/sw-conduct ${node} [pipeline]\n`
         // From here on the create may have reached the service: an unknown, not a refusal.
         checkCurrent(client)
+        request.assertDispatchAllowed?.()
         creationWritten = true
         const { threadId } = await createDesktopThread({
           session,
@@ -375,7 +385,7 @@ export function createDesktopExecutor(options = {}) {
         try { session?.close() } catch { /* already gone */ }
       }
     } catch (error) {
-      if (isTerminal(error)) throw error
+      if (isTerminal(error) || (!creationWritten && error?.kind === 'refused')) throw error
       if (creationWritten) {
         throw unknownOut('create-failed', `the desktop chat for node ${JSON.stringify(request.node ?? '')} may or may not have been created before the failure (${error instanceof Error ? error.message : String(error)}) — check the sidebar and the delivery record before any second dispatch; nothing was sent either way`)
       }

@@ -134,6 +134,12 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
   assert.match(cycleLaunch, /codex-planning-entry/)
   assert.match(cycleLaunch, /与单节点 `authorize` 授权严格分开命名与校验/)
   assert.match(cycleLaunch, /desktop-launcher-relay/)
+  for (const lang of ['zh', 'en']) {
+    const guide = readFileSync(join(REPO_ROOT, 'overlays', lang, 'sw-route/docs/cycle-launch.md'), 'utf8')
+    assert.match(guide, /execute-only-v1/)
+    assert.match(guide, /manual-handoff/)
+    assert.match(guide, /supersedeRevoked/)
+  }
   assert.match(cycleLaunch, /`advance <cycle> --stop`/)
   assert.match(readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/startup.md'), 'utf8'), /不执行上游|均不可执行|本阶段只做只读查询/)
   assert.match(readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/close-and-handoff.md'), 'utf8'), /在本阶段不可执行|本阶段只汇报只读结果/)

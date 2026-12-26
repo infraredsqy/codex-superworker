@@ -66,6 +66,7 @@ export function createDshDoorDouble({
   pid = process.pid,
   profile = 'test',
   requireExplicitModel = true,
+  capabilities = ['models'],
   // The default route word: a plain string, null (none), or the catalog entry itself (`{ id, efforts }`) —
   // the entry form lets `/models` serve the efforts the door binds to its default route.
   defaultModel = 'deepseek/deepseek-chat',
@@ -117,7 +118,7 @@ export function createDshDoorDouble({
         host: 'dsh',
         modelFormat: '<provider>/<model>',
         ...(defaultRoute === null ? {} : { defaultModel: defaultRoute.id }),
-        capabilities: ['models'],
+        capabilities,
         requireExplicitModel,
         pid: named,
         profile,

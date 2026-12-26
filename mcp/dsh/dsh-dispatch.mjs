@@ -26,7 +26,10 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { DEFAULT_HEALTH_TIMEOUT_MS, DEFAULT_MODELS_TIMEOUT_MS, DEFAULT_OPEN_TIMEOUT_MS, doorRequest, isConnectPhase } from './loopback-door.mjs'
+import {
+  DEFAULT_HEALTH_TIMEOUT_MS, DEFAULT_MODELS_TIMEOUT_MS, DEFAULT_OPEN_TIMEOUT_MS,
+  assertDoorWriteAllowed, doorRequest, executionModeFields, isConnectPhase,
+} from './loopback-door.mjs'
 import { RECORD_DIR_NAME, chooseDoor, discoverDshDoors, pidIsAlive } from './door-record.mjs'
 
 /** The host word this adapter dispatches at — and at no other. */
@@ -352,6 +355,18 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
     if (!confirmed.ok) return finish(confirmed, { request: { cwd, ...labels, ...(await requestFingerprintOf(prompt)) } })
     const { door, health } = confirmed
     secrets.push(door.token)
+    const stopBeforeOpen = async (error) => {
+      await finish(refused(error.code, sanitizeDetail(error.message, secrets)), {
+        door, request: { cwd, ...labels, model, effort, ...requestFingerprintOf(prompt) },
+      })
+      throw error
+    }
+    let mode
+    try {
+      mode = executionModeFields(input.executeOnly, DISPATCH_HOST_WORD, health.capabilities)
+    } catch (error) {
+      return stopBeforeOpen(error)
+    }
 
     // The explicit model and its bound effort, judged against the door's own catalog.
     const catalog = model === undefined ? { reading: null, fatal: undefined } : await catalogReading(door, secrets)
@@ -360,8 +375,14 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
     if (!gate.ok) return finish(gate, { door, request: { cwd, ...labels, ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }), ...(await requestFingerprintOf(prompt)) } })
 
     // The open: one call, the full task, the model beside its effort — then the verdict stands.
-    const body = JSON.stringify({ cwd, prompt, ...(gate.model === undefined ? {} : { model: gate.model }), ...(effort === undefined ? {} : { effort }) })
+    const body = JSON.stringify({ cwd, prompt, ...mode, ...(gate.model === undefined ? {} : { model: gate.model }), ...(effort === undefined ? {} : { effort }) })
     let answer
+    // A local stop while reading the catalog is a refusal, never a lost wire receipt.
+    try {
+      assertDoorWriteAllowed(input.assertDispatchAllowed)
+    } catch (error) {
+      return stopBeforeOpen(error)
+    }
     try {
       answer = await deps.request({ address: door.host, port: door.port, path: '/open', method: 'POST', token: door.token, body, timeoutMs: openTimeoutMs })
     } catch (error) {
@@ -470,6 +491,8 @@ export function createDshExecutor(deps = defaultDshDeps(), options = {}) {
       }
       const verdict = await adapter.dispatch({
         cwd: workspaceRoot,
+        executeOnly: request.executeOnly,
+        assertDispatchAllowed: request.assertDispatchAllowed,
         prompt: typeof request.prompt === 'string' ? request.prompt : '',
         ...(typeof request.model === 'string' ? { model: request.model } : {}),
         ...(typeof request.effort === 'string' ? { effort: request.effort } : {}),

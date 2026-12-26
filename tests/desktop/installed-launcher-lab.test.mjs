@@ -23,6 +23,8 @@ import { createProxyTransport } from '../../mcp/desktop/transport.mjs'
 import { resolveCodexExe } from '../../launcher/platforms/common.mjs'
 import { makeLabEnv, startMockModel } from './helpers/lab.mjs'
 import { controlCommand, readControlInfo, writeHome } from './helpers/launcher-control.mjs'
+import { createDshDoorDouble, doorRecord, writeDoorFile } from '../dsh/helpers/door-double.mjs'
+import { readDeliveryRecord } from '../../mcp/desktop/executor.mjs'
 
 const repo = resolve(import.meta.dirname, '../..')
 const surrogate = join(import.meta.dirname, 'helpers', 'launcher-electron.mjs')
@@ -77,7 +79,7 @@ async function install(base, mock) {
     drivingHost: 'codex', language: 'zh', homeDir: userHome,
   })
   assert.equal(init.code, 0, init.stderr)
-  return { root, workspace, codexHome, env, exe, info, cli, installedPath }
+  return { root, workspace, codexHome, env, exe, info, cli, installedPath, engine, packageRoot }
 }
 
 async function waitState(stateRoot, expected) {
@@ -110,11 +112,15 @@ async function withDesktop(lab, generation, exercise) {
     assert.ok(launch.desktop.peerPid > 0 && launch.desktop.pid > 0)
     assert.notEqual(launch.desktop.peerPid, launch.desktop.pid)
     assert.ok(!JSON.stringify(launch).includes('127.0.0.1:2'))
-    const transport = await createProxyTransport({ exe, sock: launch.endpoints.sockPath, env })
-    session = await connectDesktopSession({
-      clientName: 'installed-lab', transport, expectedCodexHome: codexHome,
-      grants: ['project/create', 'mcpServerStatus/list', 'mcpServer/tool/call'],
-    })
+    const connect = async () => {
+      const transport = await createProxyTransport({ exe, sock: launch.endpoints.sockPath, env })
+      session = await connectDesktopSession({
+        clientName: 'installed-lab', transport, expectedCodexHome: codexHome,
+        grants: ['project/create', 'mcpServerStatus/list', 'mcpServer/tool/call'],
+      })
+      return session
+    }
+    await connect()
     const project = generation === 0
       ? (await session.call('project/create', {
         name: 'Installed launcher lab', roots: [{ path: workspace }], idempotencyKey: randomUUID(),
@@ -140,7 +146,7 @@ async function withDesktop(lab, generation, exercise) {
     const normalize = value => value.replaceAll('\\', '/').toLowerCase()
     const version = await call('version', [])
     assert.ok(normalize(version).includes(normalize(join(lab.installedPath, 'vendor', 'superworker-core'))))
-    return await exercise({ session, call, peer, stateRoot, launchId: launch.launchId })
+    return await exercise({ session, connect, call, peer, stateRoot, launchId: launch.launchId, log: () => log })
   } catch (error) {
     error.message += '\n' + log
     throw error
@@ -176,6 +182,124 @@ async function prepare({ call, peer }, cycle) {
   assert.equal(await controlCommand(peer.port, 'saw ' + JSON.stringify(visible)), 'saw-yes')
   return { cycle, node, authorize, threadId: created.thread_id, record: created.delivery.record }
 }
+
+// No injected engine, dispatch function, grant identity, watcher or notification.
+// The packed launcher must notice a grant issued after startup and subsequent
+// settlements even after the planning client disconnects. Only the host, model,
+// renderer and their delivery acknowledgments are stand-ins.
+test('installed relay carries an authorized chain after the planning client disconnects',
+  { skip: process.platform !== 'win32' && 'Windows installer and desktop surrogate' }, async () => {
+    const base = mkdtempSync(join(process.env.LOCALAPPDATA, 'sw-'))
+    const mock = startMockModel()
+    const door = createDshDoorDouble({ capabilities: ['models', 'execute-only-v1'] })
+    try {
+      applyPrivateAcl(base)
+      const lab = await install(base, mock)
+      const { root, workspace, engine, packageRoot } = lab
+      const cycle = 'installed-relay'
+      const dispatcherId = 'desktop-launcher-relay'
+      const configFile = join(root, 'config', 'launcher.json')
+      const config = readFileSync(configFile, 'utf8')
+      writeFileSync(configFile, JSON.stringify({
+        ...JSON.parse(config), relay: { workspaceRoot: workspace, cycle, settleMs: 50 },
+      }))
+      const doors = join(base, '.dsh', 'superworker', 'doors')
+      const port = await door.listen()
+      await writeDoorFile(doors, doorRecord({ pid: process.pid, port, token: door.token }))
+      lab.env.SW_DSH_DOORS_DIR = doors
+      const host = engine.open(workspace, {
+        pluginsDir: join(packageRoot, 'plugins'), homeDir: base, drivingHost: 'dsh',
+      })
+      await withDesktop(lab, 0, async ({ session, connect, call, peer, launchId, log }) => {
+        const waitFor = async (fn, label) => {
+          const end = Date.now() + 15000
+          while (!await fn()) {
+            if (Date.now() > end) assert.fail('Timed out waiting for ' + label + '\n' + log())
+            await sleep(40)
+          }
+        }
+        // The ledger existed at startup, but the listener must also support
+        // lines created by this desktop after it started.
+        await call('cycle', ['create', cycle, '--title', 'Installed relay'])
+        const nodes = {}
+        const ids = []
+        for (const selection of [
+          { host: 'dsh', model: 'deepseek/deepseek-chat' },
+          { host: 'dsh', model: 'deepseek/deepseek-chat' },
+          { host: 'codex', model, effort },
+        ]) {
+          const text = await call('dag', ['add', 'Relay ' + ids.length, '--cycle', cycle, '--mode', 'auto'])
+          const id = /Node created: ([0-9a-f-]{36})/.exec(text)?.[1]
+          assert.ok(id, text)
+          if (ids.length) await call('dag', ['depend', id, '--on', ids.at(-1)])
+          await call('config', ['set', 'host', selection.host, '--node', id])
+          await call('config', ['set', 'model', selection.model, '--host', selection.host, '--node', id,
+            ...(selection.effort ? ['--effort', selection.effort] : [])])
+          ids.push(id)
+          nodes[id] = selection
+        }
+        assert.equal(door.state.opens.length, 0)
+        const grant = { dispatcherId, nodes, maxConcurrent: 1 }
+        const wrong = await call('cycle', ['grant', 'unwatched'], { grant }, { refused: true })
+        assert.match(wrong, /relay-unavailable/)
+        const issued = JSON.parse(await call('cycle', ['grant', cycle, '--json'], { grant }))
+        assert.equal(issued.dispatcher_id, dispatcherId)
+        session.close()
+        for (const [index, node] of ids.slice(0, 2).entries()) {
+          await waitFor(async () => door.state.opens.length === index + 1 &&
+            (await host.conductor.startedHolding({ cycle })).includes(node), 'host receipt ' + index)
+          const opened = door.state.opens[index]
+          assert.equal(opened.executionMode, 'execute-only-v1')
+          assert.ok(opened.prompt.includes(node))
+          await host.conductor.handoff({ cycle, node, status: 'completed', summary: 'isolated host done' })
+          await host.conductor.settle({ cycle, node })
+        }
+        await waitFor(() => readDeliveryRecord(workspace, ids[2])?.broadcastObserved, 'desktop delivery')
+        const delivery = readDeliveryRecord(workspace, ids[2])
+        assert.equal(delivery.launch.launchId, launchId)
+        assert.equal(delivery.status, 'created-pending-visible')
+        assert.equal(await controlCommand(peer.port, 'saw ' + JSON.stringify({
+          threadId: delivery.threadId, name: delivery.threadName,
+        })), 'saw-yes')
+        await waitFor(() => log().includes('awaiting-visible'), 'human confirmation gate')
+        assert.equal(mock.requests.length, 0, 'the relay cannot accept a human confirmation')
+        assert.equal(door.state.opens.length, 2)
+        // Only the surrogate above confirmed visibility. Rejoin as a new client
+        // and exercise the same explicit single-node send as a user would.
+        const returning = await connect()
+        const node = ids[2]
+        const authorize = { node }
+        const visible = ['dispatch', [cycle, '--visible', '--json'], { authorize }]
+        mock.setScript({ mode: 'hold' })
+        const sent = JSON.parse(await call(...visible))
+        assert.equal(sent.action, 'sent')
+        assert.equal(sent.thread_id, delivery.threadId)
+        await mock.whenRequests(1)
+        assert.equal(JSON.parse(await call(...visible)).action, 'already_sent')
+        const idle = returning.waitEvent('thread/status/changed', {
+          predicate: p => p.threadId === delivery.threadId && p.status?.type === 'idle',
+        })
+        mock.releaseAll()
+        await idle
+        const token = /delivery token: ([0-9a-f]{48})/.exec(JSON.stringify(mock.requests[0].input))?.[1]
+        assert.ok(token)
+        const extra = { delivery: { token } }
+        const source = { from: delivery.threadId }
+        await call('handoff', [cycle, node, 'completed', '-s', 'Delivered', '-o',
+          '{"deliverable":"OK","acceptance":"one relay turn","touched":"none"}'], extra, source)
+        await call('settle', [node, '--json'], extra, source)
+        for (const id of ids) assert.match(await call('cycle', ['show', cycle, id]), /completed/)
+        assert.equal(mock.requests.length, 1)
+        assert.equal(door.state.opens.length, 2)
+      })
+      writeFileSync(configFile, config)
+      assert.equal(lab.cli('uninstall').registration.state, 'removed')
+    } finally {
+      await door.close()
+      await mock.close()
+      rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+    }
+  })
 
 test('installed plugin dispatches once through the launcher and rejects a previous launch confirmation',
   { skip: process.platform !== 'win32' && 'Windows installer and desktop surrogate' }, async () => {

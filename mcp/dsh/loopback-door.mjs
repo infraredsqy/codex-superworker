@@ -17,6 +17,34 @@ export const DEFAULT_OPEN_TIMEOUT_MS = 10_000
 export const RESPONSE_BYTE_CAP = 1_000_000
 
 /**
+ * A host opting into execute-only-v1 must run and settle this node without triggering
+ * native advance. Existing hosts can ignore unknown POST fields, so require the selected
+ * door's explicit capability before sending even a registration request.
+ */
+export function executionModeFields(executeOnly, host, capabilities) {
+  if (!executeOnly) return {}
+  const executionMode = 'execute-only-v1'
+  if (!Array.isArray(capabilities) || !capabilities.includes(executionMode)) {
+    throw Object.assign(new Error(
+      `${host}-dispatch-refused manual-handoff: this door does not advertise ${executionMode}; hand off manually before allowing native relay`,
+    ), { kind: 'refused', code: 'manual-handoff' })
+  }
+  return { executionMode }
+}
+
+/** Check synchronously at the last write boundary, outside transport error handling. */
+export function assertDoorWriteAllowed(check) {
+  try {
+    check?.()
+  } catch (error) {
+    if (error?.kind === 'refused') throw error
+    throw Object.assign(new Error('cycle-advance-refused dispatch-stopped: unable to verify dispatch permission'), {
+      kind: 'refused', code: 'dispatch-stopped',
+    })
+  }
+}
+
+/**
  * One door request. Resolves `{ status, text }` when the answer is read whole; rejects a fault
  * object `{ code, phase, message }` where `phase` is `'connect'` (the request never reached the
  * door) or `'sent'` (it did — whether the door acted on it is not knowable from here).

@@ -14,7 +14,9 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import {
   CYCLE_ADVANCE_SCHEMA_VERSION,
+  CycleAdvanceError,
   advanceCycle,
+  computeGrantDigest,
   cycleAdvancePathsOf,
   issueCycleGrant,
   previewCycleAdvance,
@@ -35,6 +37,34 @@ const DESK_MODEL = 'gpt-6-luna'
 const DESK_EFFORT = 'low'
 
 // ---- Forked worker mode for real multi-process race & crash tests ----
+if (process.argv[2] === '--grant-worker') {
+  const [, , , root, node, dispatcherId] = process.argv
+  const engine = await loadEngine(VENDOR_ROOT)
+  // Hold both processes in live graph validation after they read the same predecessor.
+  const gatedEngine = {
+    ...engine,
+    async readRelayFaults(workspace) {
+      const go = once(process, 'message')
+      process.send('validating')
+      await go
+      return engine.readRelayFaults(workspace)
+    },
+  }
+  let result
+  try {
+    const grant = await issueCycleGrant({
+      ...grantOptions(gatedEngine, root, join(root, '.home')),
+      cycle: 'demo-cycle', dispatcherId, supersedeRevoked: true,
+      nodes: { [node]: { host: 'dsh', model: DSH_MODEL } }, maxConcurrent: 1,
+    })
+    result = { grantId: grant.grantId, dispatcherId }
+  } catch (error) {
+    result = { code: error.code }
+  }
+  await new Promise(resolve => process.send(result, resolve))
+  process.exit(0)
+}
+
 if (process.argv[2] === '--worker') {
   const [, , , root, cycle, mode, logFile] = process.argv
   const engine = await loadEngine(VENDOR_ROOT)
@@ -323,6 +353,168 @@ test('grant tampering, wrong dispatcher, revocation, expiry and drill switch blo
   })
   assert.equal(replaced.supersedesGrantId, grant.grantId)
   assert.notEqual(replaced.grantId, grant.grantId)
+})
+
+async function grantFixture(t, count = 1) {
+  const { root, homeDir } = makeWorkspace(t)
+  const engine = await loadEngine(VENDOR_ROOT)
+  const ids = await initCycle(engine, root, homeDir, {
+    parallel: count,
+    specs: Array.from({ length: count }, (_, i) => ({ key: i, title: `Task ${i}`, host: 'dsh', model: DSH_MODEL })),
+  })
+  const base = { ...grantOptions(engine, root, homeDir), cycle: 'demo-cycle', dispatcherId: DISPATCHER }
+  const nodes = Object.fromEntries(Object.values(ids).map(id => [id, { host: 'dsh', model: DSH_MODEL }]))
+  return { root, ids, base, issue: { ...base, nodes, maxConcurrent: count } }
+}
+
+test('concurrent issuers and replacements in separate processes each publish exactly one grant', async t => {
+  const { root, ids, base } = await grantFixture(t)
+  const race = async () => {
+    const children = ['owner-A', 'owner-B'].map(owner =>
+      fork(import.meta.filename, ['--grant-worker', root, ids[0], owner], {
+        windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      }))
+    const exits = children.map(child => once(child, 'exit'))
+    try {
+      const message = () => Promise.all(children.map(child =>
+        once(child, 'message', { signal: AbortSignal.timeout(15000) }).then(([value]) => value)))
+      assert.deepEqual(await message(), ['validating', 'validating'])
+      const results = message()
+      for (const child of children) child.send('go')
+      const replies = await results
+      const winners = replies.filter(r => r.grantId)
+      assert.equal(winners.length, 1, JSON.stringify(replies))
+      assert.ok(replies.some(r => ['cycle-busy', 'grant-changed'].includes(r.code)), JSON.stringify(replies))
+      const stored = readCycleGrant(root, base.cycle).grant
+      assert.equal(stored.grantId, winners[0].grantId)
+      assert.equal(stored.dispatcherId, winners[0].dispatcherId)
+      return stored
+    } finally {
+      for (const child of children) {
+        if (child.connected) child.disconnect()
+      }
+      await Promise.all(exits)
+    }
+  }
+  const first = await race()
+  revokeCycleGrant({ ...base, dispatcherId: first.dispatcherId, expectedGrantId: first.grantId })
+  const second = await race()
+  assert.equal(second.supersedesGrantId, first.grantId)
+  assert.deepEqual(readCycleAuditTrail(root).map(e => e.event), ['grant-issued', 'grant-revoked', 'grant-issued'])
+
+  // A stop or advance already targeted at the prior generation cannot affect its replacement.
+  const stale = { ...base, dispatcherId: second.dispatcherId, expectedGrantId: first.grantId }
+  assert.throws(() => revokeCycleGrant(stale), /grant-changed/)
+  assert.equal(readCycleGrant(root, base.cycle).grant.status, 'active')
+  const wave = await advanceCycle({ ...stale, executor: { dispatch() { assert.fail('stale wave') } } })
+  assert.ok(wave.blocked.some(b => b.code === 'grant-changed'))
+  assert.deepEqual(readCycleClaims(root, base.cycle), [])
+})
+
+test('a desktop grant binds one live launch, including on restart with a legacy grant', async t => {
+  const { root, base, issue } = await grantFixture(t)
+  const dispatcherId = 'desktop-launcher-relay'
+  const input = { ...issue, dispatcherId, launchId: 'launch-A' }
+  await assert.rejects(issueCycleGrant({ ...input, launchId: ' ' }), /launch-mismatch/)
+  await assert.rejects(issueCycleGrant({ ...input, isDispatchAllowed: () => false }), /dispatch-stopped/)
+  assert.equal(readCycleGrant(root, base.cycle).code, 'grant-missing')
+  const grant = await issueCycleGrant({ ...input, isDispatchAllowed: () => true })
+  const current = { ...base, dispatcherId, launchId: input.launchId }
+  assert.equal((await previewCycleAdvance(current)).canAdvance, true)
+  const assertStopped = async launchId => {
+    const target = { ...current, launchId }
+    const preview = await previewCycleAdvance(target)
+    assert.equal(preview.canAdvance, false)
+    assert.ok(preview.blocked.some(b => b.code === 'launch-mismatch'))
+    const wave = await advanceCycle({ ...target, executor: { dispatch() { assert.fail('wrong launch') } } })
+    assert.ok(wave.blocked.some(b => b.code === 'launch-mismatch'))
+    assert.deepEqual(readCycleClaims(root, base.cycle), [])
+  }
+  await assertStopped(undefined)
+  await assertStopped('launch-B')
+  const grantPath = cycleAdvancePathsOf(root).grantPathOf(base.cycle)
+  writeFileSync(grantPath, JSON.stringify({ ...grant, launchId: 'launch-B' }))
+  assert.equal(readCycleGrant(root, base.cycle).code, 'grant-tampered')
+  const legacy = { ...grant }
+  delete legacy.launchId
+  legacy.digest = computeGrantDigest(legacy)
+  writeFileSync(grantPath, JSON.stringify(legacy))
+  await assertStopped(undefined)
+  await assertStopped('launch-A')
+  assert.equal(revokeCycleGrant(current).status, 'revoked')
+  const reopened = await previewCycleAdvance({ ...current, launchId: 'launch-B' })
+  assert.ok(reopened.blocked.some(b => b.code === 'launch-mismatch'))
+  assert.ok(reopened.blocked.some(b => b.code === 'grant-revoked'))
+})
+
+test('after asynchronous preparation a stopped launch or revoked grant cannot send', async t => {
+  const { root, base, issue } = await grantFixture(t)
+  const grant = await issueCycleGrant(issue)
+  let allowed = true
+  let calls = 0
+  const stopped = await advanceCycle({
+    ...base, isDispatchAllowed: () => allowed,
+    async onBeforeDispatch() { await Promise.resolve(); allowed = false },
+    executor: { async dispatch() { calls++ } },
+  })
+  assert.equal(calls, 0)
+  assert.equal(stopped.refused[0].code, 'dispatch-stopped')
+  assert.deepEqual(readCycleClaims(root, base.cycle), [])
+
+  const revoked = await advanceCycle({
+    ...base,
+    executor: {
+      async dispatch(request) {
+        await Promise.resolve()
+        revokeCycleGrant({ ...base, expectedGrantId: grant.grantId })
+        request.assertDispatchAllowed()
+        calls++
+      },
+    },
+  })
+  assert.equal(calls, 0)
+  assert.equal(revoked.refused[0].code, 'grant-revoked')
+  assert.deepEqual(readCycleClaims(root, base.cycle), [])
+})
+
+test('a disconnect after the first open releases the unsent remainder of the same wave', async t => {
+  const { root, base, issue } = await grantFixture(t, 3)
+  const binding = { dispatcherId: 'desktop-launcher-relay', launchId: 'launch-A' }
+  await issueCycleGrant({ ...issue, ...binding })
+  let connected = true
+  let opens = 0
+  const wave = await advanceCycle({
+    ...base, ...binding, isDispatchAllowed: () => connected,
+    executor: {
+      async dispatch(request) {
+        opens++
+        connected = false
+        return { host: request.host, sessionId: 'accepted' }
+      },
+    },
+  })
+  assert.equal(opens, 1)
+  assert.deepEqual(wave.refused.map(r => r.code), ['dispatch-stopped', 'halted-after-dispatch-stopped'])
+  assert.deepEqual(readCycleClaims(root, base.cycle).map(c => c.sessionId), ['accepted'])
+})
+
+test('manual handoff halts the rest of a wave and keeps earlier accepted sessions', async t => {
+  const { root, base, issue } = await grantFixture(t, 3)
+  await issueCycleGrant(issue)
+  let attempts = 0
+  const wave = await advanceCycle({
+    ...base,
+    executor: {
+      async dispatch(request) {
+        if (++attempts === 2) throw new CycleAdvanceError('refused', 'manual-handoff', 'host needs a manual handoff')
+        return { host: request.host, sessionId: 'first' }
+      },
+    },
+  })
+  assert.equal(attempts, 2)
+  assert.equal(wave.dispatched.length, 1)
+  assert.deepEqual(wave.refused.map(r => r.code), ['manual-handoff', 'halted-after-manual-handoff'])
+  assert.deepEqual(readCycleClaims(root, base.cycle).map(c => c.node), [wave.dispatched[0].nodeId])
 })
 
 // ---- 4. Unauthorized node, graph drift, model drift, pause, checkpoint & shelved stop ----

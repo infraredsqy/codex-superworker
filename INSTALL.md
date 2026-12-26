@@ -13,6 +13,7 @@
 3. **配额与费用归属**：
    - `preview`、`--dry-run`、样例冒烟与只读诊断**不发起模型请求、不消耗配额**。
    - 授权单节点派发会消耗**节点所选宿主**的配额（`dsh` / `antigravity` / `codex`）。其中 `codex` 路线第一步只建聊天、**零模型请求**；你确认侧栏可见并同意加 `--visible` 后才发出唯一一轮。整线推进（先 `cycle grant <cycle>` 签发整线授权、再 `advance <cycle>` 每次调用推进一波）同样按授权点名的宿主逐节点消耗配额，`advance <cycle> --preview` 与 `dispatch <cycle> --dry-run` 只读预览、零配额。
+   - 若用户选择[桌面接力](docs/desktop-launcher.md)，先打开监听该工作区和管线的共享入口，再给 `desktop-launcher-relay` 授权。签发后可能立即派单，退出后须重新授权。整线外派遇 `manual-handoff` 表示外部宿主未声明 `execute-only-v1`，须停下核对，禁止自动改投。
    - 接单回执不是完成结算；回执不明时保持待核对，**绝不自动重发**，避免重复消耗配额。
 
 ### 区分两类人工决定：可见确认 vs 执行审批

@@ -127,16 +127,24 @@ export class DesktopLauncher {
   }
 
   /**
-   * Connection facts for an in-process consumer of this launch (the desktop-lifecycle relay):
-   * this launch's own verified service endpoint. Null until the service identity is confirmed.
-   * Memory-only — the same facts the launch record carries, never written anywhere new.
+   * The relay uses the same verified client and pending-chat identity as the installed MCP.
+   * The desktop might disconnect after this snapshot, so the live gate still runs per call.
    */
   relayConnection() {
     if (this._service === null || this._serviceEnv === null || this.record === null) return null
     if (this.record.service?.pid === null || this.record.service?.pid === undefined) return null
     const sockPath = this.record.endpoints?.sockPath
     if (typeof sockPath !== 'string' || sockPath === '') return null
-    return { exe: this.record.service.exe, sockPath, codexHome: this.record.codexHome, env: this._serviceEnv }
+    return { exe: this.record.service.exe, codexHome: this.record.codexHome }
+  }
+
+  /** Advertise the one listening workspace and cycle in the private record used by MCP. */
+  setRelayBinding(binding) {
+    if (!this.record || (binding === null && !this.record.relay)) return
+    if (binding !== null && this.state !== 'open') throw new Error('the desktop is no longer open')
+    const next = { ...this.record, relay: binding }
+    atomicWrite(this.recordPath, serializeRecord(next))
+    this.record = next
   }
 
   /** Bounded wait for a launcher state; rejects with the state reason on faulted. */
@@ -256,6 +264,17 @@ export class DesktopLauncher {
           desktop: { ...this.record.desktop, pid: this._desktopPid, peerPid: this._peerPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
         },
       })
+      // Opt in only after verifying this launch. A relay binding failure disables automatic
+      // scheduling without taking the desktop or manual dispatch down with it.
+      if (this.config.relay) {
+        const log = (line) => this.emit({ type: 'relay', payload: { line } })
+        try {
+          const relay = await buildDesktopRelay({ config: this.config, launcher: this, log })
+          if (relay !== null) attachRelay(this, relay)
+        } catch (error) {
+          log(`disabled: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       return this
     } catch (error) {
       this.emit({ type: 'start-failed', payload: { reason: error.message, code: error.code ?? null } })
@@ -564,6 +583,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     if (event.type === 'state') console.log(`[launcher] state ${event.payload.state}${event.payload.reason === null ? '' : `: ${event.payload.reason}`}`)
     if (event.type === 'desktop-peer') console.log(`[launcher] desktop peer pid ${event.payload.pid}`)
     if (event.type === 'start-failed') console.error(`[launcher] start failed: ${event.payload.reason}`)
+    if (event.type === 'relay') console.log(`[relay] ${event.payload.line}`)
   })
   const signalShutdown = () => { void launcher.shutdown({ reason: 'interrupted' }) }
   process.once('SIGINT', signalShutdown)
@@ -579,16 +599,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     console.error('[launcher] the launch faulted — new dispatch stops. Reopen the desktop to start again.')
     return 1
   }
-  // The desktop-lifecycle relay is opt-in: with no `relay` block the launch behaves exactly as
-  // before (manual dispatch untouched). A relay that cannot bind must not fail the launch.
-  if (config.relay) {
-    try {
-      const relay = await buildDesktopRelay({ config, launcher, log: (line) => console.log(`[relay] ${line}`) })
-      if (relay !== null) attachRelay(launcher, relay)
-    } catch (error) {
-      console.error(`[relay] disabled: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
+  if (launcher.state === 'closed') return 0
   await new Promise((resolveExit) => {
     launcher.onEvent((event) => {
       if (event.type === 'state' && event.payload.state === 'faulted') {

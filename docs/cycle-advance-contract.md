@@ -53,7 +53,7 @@
 ```
 
 ### 强制约束
-1. **单调度方归属**：每份授权绑定唯一 `dispatcherId`。非归属调度方、外部执行宿主或篡改 `grants/<cycle>.json` 的任何尝试都会被 `dispatcher-mismatch` / `grant-tampered` 拒绝；只有归属调度方可以撤销（`revokeCycleGrant`）。
+1. **调度归属**。工具只签发给手动入口 `codex-planning-entry` 或桌面接力 `desktop-launcher-relay`。桌面授权额外将当前 `launchId` 纳入摘要，身份来自安装绑定与启动器私有记录，工具载荷不得提供。缺失启动绑定的旧记录可撤销，不能推进。
 2. **禁止通配符与绕过人工门字段**：`*` 节点键、空 `nodes`、`allowHumanBypass !== false`，以及任何包含 `visible`、`skipVisibleConfirmation`、`autoApprove`、`approveAll`、`bypassHuman`、`allowExtraNodes`、`allowModelDrift`、`wildcard`、`deliveryToken` 或匹配令牌/密码/代理模式的字段均被拒绝。
 3. **签发即校验**：`issueCycleGrant` 要求所有未完成线节点都被显式覆盖、不得夹带线外或不存在节点，并对照引擎实时解析的 `{ host, model, effort }` 完全一致；已存在 `active` 授权时拒绝覆盖，撤销后的授权须显式传 `supersedeRevoked: true` 才会签发新 `grantId` 并记录 `supersedesGrantId`。
 4. **撤销不可静默恢复**：`revokeCycleGrant` 只更新 `status: 'revoked'`、`revokedAt`、`revokedReason`，不改变不可变字段 `digest`；撤销后一切推进一律返回 `grant-revoked`。
@@ -65,7 +65,7 @@
 | `validateCycleGrantInput(input)` | 纯函数 | 校验授权签发入参，违规抛 `CycleAdvanceError('refused', code, ...)` |
 | `computeGrantDigest(grant)` | 纯函数 | 计算不可变绑定字段的 SHA-256 摘要 |
 | `issueCycleGrant(input)` | 写授权文件与审计 | 校验实时图快照与选型，原子写入 `grants/<cycle>.json` |
-| `revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, reason?, now? })` | 写授权撤销与审计 | 仅归属调度方可撤销；同调度方重复撤销幂等 |
+| `revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, expectedGrantId?, reason?, now? })` | 写授权撤销与审计 | 仅归属调度方可撤销；同调度方重复撤销幂等 |
 | `readCycleGrant(workspaceRoot, cycle)` | 只读 | 读取并校验 schema 与 `digest`，返回 `{ ok, grant }` 或 `{ ok: false, code, error }` |
 | `readCycleClaims(workspaceRoot, cycle)` | 只读 | 读取 `claims/<cycle>/*.json`；损坏或不可读文件按 `pending-check`（`claim-corrupt`）失败关闭 |
 | `readCycleAuditTrail(workspaceRoot, { cycle?, limit? })` | 只读 | 读取 JSONL 审计行 |
@@ -81,6 +81,8 @@
 | 演练开关 `DSH_CONDUCT_SPAWN_DRY_RUN` 开启 | `drill-switch-on` | 阻断，不认领、不派发 |
 | 授权缺失 / 损坏 / 被篡改 | `grant-missing` / `grant-unreadable` / `grant-tampered` | 阻断 |
 | 工作区、线或调度方不匹配 | `workspace-mismatch` / `cycle-mismatch` / `dispatcher-mismatch` | 阻断 |
+| 旧桌面启动、预览后授权被替换或连接不再有效 | `launch-mismatch` / `grant-changed` / `dispatch-stopped` | 停止新派单 |
+| 外部宿主不能承诺独占调度 | `manual-handoff` | 所选门牌零写入，停止本波后续派单 |
 | 授权已撤销或已过期 | `grant-revoked` / `grant-expired` | 阻断（派发前复检同样生效） |
 | 线处于暂停态 | `cycle-paused` | 阻断新认领与新派发 |
 | 线内出现未授权未完成节点（含插件插点） | `unauthorized-node` | 阻断 |
@@ -106,6 +108,10 @@
 ## 6. 原子性、故障语义与真实崩溃边界
 
 ### 可保证的语义
+签发、撤销与替换在同一条线的锁内比对原授权标识、状态和摘要再落盘。已通过预览的请求只作用于它所见的授权。每个执行器在有副作用的请求前重新核对授权与连接，已发出的请求仍需按回执核对。
+
+DSH 和 Antigravity 的整线请求要求同一门牌在 `/health` 的 `capabilities` 中声明 `execute-only-v1`。开单请求携带 `executionMode: "execute-only-v1"`，宿主承诺只执行和结算该节点，不再自行推进。普通单节点入口仍使用原生协议。已验证的执行端为隔离替身，现有两款外部插件尚未实现此能力。
+
 1. **并发防重与并发上限**：`locks/<cycle>.lock` 串行化检查、独占写 `claims/<cycle>/<node>.json`（`flag: 'wx', flush: true`）与 `cycles.hold`。有效并发上限为 `min(grant.scope.maxConcurrent, cyclePolicies.parallel)`。重叠进程竞争同一记录库时，每个节点最多获得一个有效 `in-flight` 认领与一次派发。
 2. **明确拒绝安全释放**：若派发在请求出门前被拒（`!invokedUnderlying`），或执行器返回明确拒绝（`*-dispatch-refused` / `cycle-advance-refused` / `outcome: 'not-dispatched'` / `kind: 'refused'`）且未收到任何 `sessionId`，模块安全删除 `claims/<cycle>/<node>.json` 并写入 `dispatch-refused` 审计行；若 `cycles.hold` 自身失败，也会安全删除刚创建的 `in-flight` 认领。
 3. **发送后疑义与本地落盘失败留证不补发**：

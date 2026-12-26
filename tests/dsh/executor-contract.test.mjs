@@ -9,16 +9,18 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createDshDispatch, createDshExecutor, defaultDshDeps } from '../../mcp/dsh/dsh-dispatch.mjs'
+import { createRelayExecutor } from '../../mcp/relay-executor.mjs'
+import { CycleAdvanceError } from '../../mcp/cycle-advance.mjs'
 import { createDshDoorDouble, doorRecord, writeDoorFile } from './helpers/door-double.mjs'
 
 const MODULE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'mcp', 'dsh')
 
-async function rig(t, { audit = true } = {}) {
+async function rig(t, { audit = true, capabilities } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'sw-dsh-executor-'))
   const workspace = join(root, 'ws')
   mkdirSync(join(workspace, '.superworker'), { recursive: true })
   const legacy = join(root, 'legacy')
-  const door = createDshDoorDouble({})
+  const door = createDshDoorDouble({ capabilities })
   const port = await door.listen()
   await writeDoorFile(legacy, doorRecord({ spelling: 'legacy', pid: process.pid, port, token: door.token }))
   const auditFile = join(root, 'audit.jsonl')
@@ -63,6 +65,39 @@ test('a successful dispatch answers the engine contract receipt: the one session
   assert.equal(door.state.mintedCount, 1)
   assert.equal(door.state.opens[0].cwd, workspace, 'the executor serves its pinned workspace root')
   assert.equal(door.state.opens[0].prompt, 'the full pipeline task')
+  assert.equal('executionMode' in door.state.opens[0], false)
+})
+
+test('DSH refuses a cycle wave at a legacy door before POST but keeps native single-node dispatch', async (t) => {
+  const { door, executor } = await rig(t)
+  const router = createRelayExecutor({ dsh: executor })
+  const request = { host: 'dsh', model: 'deepseek/deepseek-chat', prompt: 'test node' }
+  await assert.rejects(router.dispatch(request), { kind: 'refused', code: 'manual-handoff' })
+  assert.equal(door.state.openCount, 0)
+  assert.equal(executor.adapter.auditTrail()[0].code, 'manual-handoff')
+  await executor.dispatch(request)
+  assert.equal(door.state.openCount, 1)
+  assert.equal('executionMode' in door.state.opens[0], false)
+})
+
+test('DSH checks the grant after catalog lookup and sends execute-only only on a live grant', async (t) => {
+  const { door, executor } = await rig(t, { capabilities: ['models', 'execute-only-v1'] })
+  const router = createRelayExecutor({ dsh: executor })
+  const request = { host: 'dsh', model: 'deepseek/deepseek-chat', prompt: 'test node' }
+  const stopped = new CycleAdvanceError('refused', 'grant-revoked', 'stop')
+  await assert.rejects(router.dispatch({
+    ...request,
+    assertDispatchAllowed() {
+      assert.equal(door.state.modelsCount, 1)
+      throw stopped
+    },
+  }), error => error === stopped)
+  assert.equal(door.state.openCount, 0)
+  assert.equal(executor.adapter.auditTrail()[0].outcome, 'not-dispatched')
+  assert.equal(executor.adapter.auditTrail()[0].code, 'grant-revoked')
+  await router.dispatch(request)
+  assert.equal(door.state.openCount, 1)
+  assert.equal(door.state.opens[0].executionMode, 'execute-only-v1')
 })
 
 test('a refused dispatch throws dsh-dispatch-refused with the door word — the engine reads a throw as nothing opened, and nothing was', async (t) => {

@@ -15,7 +15,7 @@
  *   optional dispatch budget, expiry, and `allowHumanBypass: false`.
  * - Read-only preview (`previewCycleAdvance`) performs zero filesystem writes, creates no
  *   directories, acquires no locks, and opens no sessions.
- * - Atomic cross-process coordination holds an exclusive per-cycle lock only across gate checks,
+ * - The per-cycle lock serializes grant publication, replacement and revocation with gate checks,
  *   `cycles.hold` pinning, and exclusive durable `in-flight` intent writes (`flag: 'wx'`, flushed).
  *   Network/executor calls run after releasing the cycle lock while the per-node durable claim
  *   prevents duplicate dispatch across overlapping processes and restarts.
@@ -40,18 +40,19 @@ import { sameFilePath } from './desktop/session.mjs'
 export const CYCLE_ADVANCE_SCHEMA_VERSION = 1
 export const CYCLE_ADVANCE_DIR = Object.freeze(['.superworker', 'meta', 'cycle-advance'])
 export const SUPPORTED_HOSTS = Object.freeze(['dsh', 'antigravity', 'codex'])
+const DESKTOP_RELAY = 'desktop-launcher-relay'
 
 const ALLOWED_GRANT_INPUT_KEYS = new Set([
   'engine', 'workspaceRoot', 'cycle', 'dispatcherId', 'nodes',
   'maxConcurrent', 'maxDispatches', 'whenShelved', 'expiresAt',
   'now', 'vendorRoot', 'pluginsDir', 'homeDir', 'hostsProbe',
-  'language', 'supersedeRevoked',
+  'language', 'supersedeRevoked', 'launchId', 'isDispatchAllowed',
 ])
 const ALLOWED_NODE_SELECTION_KEYS = new Set(['host', 'model', 'effort'])
 const ALLOWED_GRANT_KEYS = new Set([
   'schemaVersion', 'grantId', 'workspaceRoot', 'cycle', 'dispatcherId',
   'status', 'issuedAt', 'expiresAt', 'revokedAt', 'revokedReason',
-  'supersedesGrantId', 'scope', 'digest',
+  'supersedesGrantId', 'scope', 'digest', 'launchId',
 ])
 const ALLOWED_SCOPE_KEYS = new Set([
   'nodes', 'graphSnapshot', 'maxConcurrent', 'maxDispatches',
@@ -165,6 +166,20 @@ function assertDispatcherId(dispatcherId) {
   return trimmed
 }
 
+// Legacy desktop grants remain readable for explicit revocation. A missing launch binding
+// must never authorize execution, even if the caller also omitted its launch identity.
+function launchMatches(grant, launchId) {
+  return grant.dispatcherId !== DESKTOP_RELAY
+    || (typeof grant.launchId === 'string' && grant.launchId.trim() !== '' && grant.launchId === launchId)
+}
+
+function assertDispatchPermission(input) {
+  if (input.isDispatchAllowed === undefined) return
+  let allowed = false
+  try { allowed = input.isDispatchAllowed() === true } catch { /* a failed live check cannot authorize dispatch */ }
+  if (!allowed) throw refusedError('dispatch-stopped', 'this launch no longer permits new dispatches')
+}
+
 function assertNoForbiddenKeys(obj, label) {
   for (const key of Object.keys(obj)) {
     if (FORBIDDEN_BYPASS_KEYS.has(key) || SECRET_FIELD_PATTERN.test(key)) {
@@ -261,6 +276,7 @@ export function computeGrantDigest(grant) {
     workspaceRoot: grant.workspaceRoot,
     cycle: grant.cycle,
     dispatcherId: grant.dispatcherId,
+    ...(grant.launchId === undefined ? {} : { launchId: grant.launchId }),
     issuedAt: grant.issuedAt,
     expiresAt: grant.expiresAt,
     supersedesGrantId: grant.supersedesGrantId ?? null,
@@ -334,6 +350,9 @@ export function validateCycleGrantInput(input) {
   }
   const cycle = safeSegment(input.cycle, 'cycle')
   const dispatcherId = assertDispatcherId(input.dispatcherId)
+  if (dispatcherId === DESKTOP_RELAY && (typeof input.launchId !== 'string' || !input.launchId.trim())) {
+    throw refusedError('launch-mismatch', 'the desktop relay requires a verified current launch')
+  }
   if (!isPlainObject(input.nodes)) {
     throw refusedError('bad-grant', 'nodes must be a plain object mapping explicit node IDs to { host, model, effort? }')
   }
@@ -361,6 +380,7 @@ export function validateCycleGrantInput(input) {
   return {
     cycle,
     dispatcherId,
+    ...(dispatcherId === DESKTOP_RELAY ? { launchId: input.launchId } : {}),
     nodes,
     maxConcurrent,
     maxDispatches,
@@ -619,6 +639,30 @@ function releaseCycleLock(lockPath) {
   try { rmdirSync(lockPath) } catch { /* leave intact if removed externally */ }
 }
 
+// Grant validation can wait on the engine. Publish only if the exact predecessor we saw
+// before validation still owns the slot. Keep this critical section synchronous and short.
+function publishGrant(paths, grant, previous, event) {
+  const lockPath = paths.lockPathOf(grant.cycle)
+  const lock = acquireCycleLock(lockPath)
+  if (!lock.ok) throw refusedError(lock.code, 'could not lock the cycle; the grant was not changed')
+  try {
+    const current = readCycleGrant(grant.workspaceRoot, grant.cycle)
+    if (!current.ok && current.code !== 'grant-missing') throw refusedError(current.code, current.error)
+    if (current.grant?.grantId !== previous?.grantId || current.grant?.status !== previous?.status
+        || current.grant?.digest !== previous?.digest) {
+      if (grant.status === 'revoked' && current.grant?.status === 'revoked' && current.grant.digest === grant.digest) {
+        return current.grant
+      }
+      throw refusedError('grant-changed', 'the cycle grant changed while the request was being validated; check the current grant')
+    }
+    writeJsonAtomic(paths.grantPathOf(grant.cycle), grant)
+    appendAudit(paths.auditFile, event)
+    return grant
+  } finally {
+    releaseCycleLock(lockPath)
+  }
+}
+
 /**
  * Issue a durable cycle grant bound to this workspace, cycle, owning dispatcher, explicit nodes &
  * host/model(/effort) selections, live graph snapshot, concurrency ceiling, and optional budget.
@@ -630,7 +674,7 @@ export async function issueCycleGrant(input) {
   const paths = cycleAdvancePathsOf(workspaceRoot)
   const grantPath = paths.grantPathOf(validated.cycle)
 
-  let supersedesGrantId = null
+  let previous = null
   if (existsSync(grantPath)) {
     const existing = readCycleGrant(workspaceRoot, validated.cycle)
     if (!existing.ok) {
@@ -642,7 +686,7 @@ export async function issueCycleGrant(input) {
     if (input.supersedeRevoked !== true) {
       throw refusedError('grant-revoked-exists', `cycle "${validated.cycle}" carries revoked grant ${existing.grant.grantId}; pass supersedeRevoked: true to explicitly issue a replacement`)
     }
-    supersedesGrantId = existing.grant.grantId
+    previous = existing.grant
   }
 
   const snapshot = await readEngineSnapshot(input.engine, workspaceRoot, validated.cycle, input)
@@ -700,12 +744,13 @@ export async function issueCycleGrant(input) {
     workspaceRoot,
     cycle: validated.cycle,
     dispatcherId: validated.dispatcherId,
+    ...(validated.launchId === undefined ? {} : { launchId: validated.launchId }),
     status: 'active',
     issuedAt: validated.issuedAt,
     expiresAt: validated.expiresAt,
     revokedAt: null,
     revokedReason: null,
-    supersedesGrantId,
+    supersedesGrantId: previous?.grantId ?? null,
     scope: {
       nodes: validated.nodes,
       graphSnapshot: {
@@ -720,8 +765,11 @@ export async function issueCycleGrant(input) {
     },
   }
   grant.digest = computeGrantDigest(grant)
-  writeJsonAtomic(grantPath, grant)
-  appendAudit(paths.auditFile, {
+  assertDispatchPermission(input)
+  if (grant.expiresAt !== null && Date.parse(grant.expiresAt) <= (input.now == null ? Date.now() : Date.parse(input.now))) {
+    throw refusedError('grant-expired', 'the authorization expired during grant validation')
+  }
+  return publishGrant(paths, grant, previous, {
     event: 'grant-issued',
     at: validated.issuedAt,
     grantId: grant.grantId,
@@ -733,11 +781,10 @@ export async function issueCycleGrant(input) {
     whenShelved: grant.scope.whenShelved,
     expiresAt: grant.expiresAt,
   })
-  return grant
 }
 
 /** Revoke an active cycle grant. Only the owning dispatcher may revoke; idempotent if already revoked. */
-export function revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, reason, now }) {
+export function revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, reason, now, expectedGrantId }) {
   const root = assertWorkspaceDir(workspaceRoot)
   const owner = assertDispatcherId(dispatcherId)
   const cycleId = safeSegment(cycle, 'cycle')
@@ -751,6 +798,9 @@ export function revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, reason, n
   if (grant.dispatcherId !== owner) {
     throw refusedError('dispatcher-mismatch', `grant belongs to dispatcher "${grant.dispatcherId}", not "${owner}"`)
   }
+  if (expectedGrantId !== undefined && grant.grantId !== expectedGrantId) {
+    throw refusedError('grant-changed', 'the named grant has been replaced; check the current grant before stopping')
+  }
   if (grant.status === 'revoked') return grant
   const revokedAt = normalizeIsoTimestamp(now, 'now') ?? new Date().toISOString()
   const next = {
@@ -759,8 +809,7 @@ export function revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, reason, n
     revokedAt,
     revokedReason: reason === undefined ? null : sanitizeDetail(reason),
   }
-  writeJsonAtomic(paths.grantPathOf(cycleId), next)
-  appendAudit(paths.auditFile, {
+  return publishGrant(paths, next, grant, {
     event: 'grant-revoked',
     at: revokedAt,
     grantId: next.grantId,
@@ -768,7 +817,6 @@ export function revokeCycleGrant({ workspaceRoot, cycle, dispatcherId, reason, n
     dispatcherId: owner,
     reason: next.revokedReason,
   })
-  return next
 }
 
 function rankCandidates(nodes) {
@@ -781,7 +829,7 @@ function rankCandidates(nodes) {
   })
 }
 
-async function evaluateCycleState({ engine, workspaceRoot, cycle, dispatcherId, now, env, vendorRoot, pluginsDir, homeDir, hostsProbe, language }) {
+async function evaluateCycleState({ engine, workspaceRoot, cycle, dispatcherId, launchId, expectedGrantId, now, env, vendorRoot, pluginsDir, homeDir, hostsProbe, language }) {
   const blocked = []
   const warnings = []
   const root = assertWorkspaceDir(workspaceRoot)
@@ -804,6 +852,12 @@ async function evaluateCycleState({ engine, workspaceRoot, cycle, dispatcherId, 
     }
     if (grant.dispatcherId !== owner) {
       blocked.push({ code: 'dispatcher-mismatch', message: `grant belongs to dispatcher "${grant.dispatcherId}", not "${owner}"` })
+    }
+    if (!launchMatches(grant, launchId)) {
+      blocked.push({ code: 'launch-mismatch', message: 'the grant is not bound to this desktop launch; a new authorization is required' })
+    }
+    if (expectedGrantId !== undefined && grant.grantId !== expectedGrantId) {
+      blocked.push({ code: 'grant-changed', message: 'the previewed grant has been replaced; check the current grant before advancing' })
     }
     if (grant.status === 'revoked') {
       blocked.push({ code: 'grant-revoked', message: `grant ${grant.grantId} was revoked at ${grant.revokedAt}` })
@@ -1200,7 +1254,7 @@ export async function advanceCycle(input) {
     }
   }
 
-  let reserved = []
+  const reserved = []
   const pinned = []
   let state
   try {
@@ -1230,6 +1284,7 @@ export async function advanceCycle(input) {
 
     // Pin unheld nodes and write exclusive durable `in-flight` claims INSIDE the cycle lock.
     for (const candidate of state.plannedNodes) {
+      assertDispatchPermission(input)
       const claimPath = paths.claimPathOf(cycleId, candidate.nodeId)
       try {
         mkdirSync(dirname(claimPath), { recursive: true })
@@ -1272,6 +1327,13 @@ export async function advanceCycle(input) {
       }
       reserved.push({ candidate, claim, claimPath })
     }
+  } catch (error) {
+    // Nothing in this wave has left yet. Do not strand earlier reservations if the
+    // desktop disconnects (or another reservation fails) while awaiting a hold.
+    for (const { claimPath } of reserved) {
+      try { unlinkSync(claimPath) } catch { /* retain evidence if cleanup failed */ }
+    }
+    throw error
   } finally {
     releaseCycleLock(lockPath)
   }
@@ -1281,17 +1343,40 @@ export async function advanceCycle(input) {
   const refused = []
   const pendingCheck = []
   const warnings = [...state.warnings]
-  let haltedOnUnknown = false
+  let haltReason = null
+
+  // This synchronous guard travels with the request. Host adapters run it again after
+  // their asynchronous preparation, immediately before opening a session.
+  const assertDispatchAllowed = () => {
+    assertDispatchPermission(input)
+    const fresh = readCycleGrant(root, cycleId)
+    if (!fresh.ok) throw refusedError(fresh.code, fresh.error)
+    const grant = fresh.grant
+    if (grant.digest !== state.grant.digest || grant.dispatcherId !== owner || !sameFilePath(grant.workspaceRoot, root)) {
+      throw refusedError('grant-changed', 'cycle grant changed before dispatch; nothing was sent')
+    }
+    if (!launchMatches(grant, input.launchId)) {
+      throw refusedError('launch-mismatch', 'the grant does not belong to the current desktop launch')
+    }
+    if (grant.status === 'revoked') {
+      throw refusedError('grant-revoked', `grant ${grant.grantId} was revoked before dispatch; nothing was sent`)
+    }
+    const checkIso = normalizeIsoTimestamp(input.now, 'now') ?? new Date().toISOString()
+    if (grant.expiresAt !== null && Date.parse(grant.expiresAt) <= Date.parse(checkIso)) {
+      throw refusedError('grant-expired', `grant ${grant.grantId} expired before dispatch; nothing was sent`)
+    }
+    if (envSpawnDrillSwitch(input.env)) throw refusedError('drill-switch-on', 'drill switch is on; real dispatch is refused')
+  }
 
   for (const item of reserved) {
-    if (haltedOnUnknown) {
-      // Safe release of unstarted reservations in this wave after an earlier unknown outcome.
+    if (haltReason !== null) {
+      // Safe release of unstarted reservations after an earlier stop in this wave.
       try { unlinkSync(item.claimPath) } catch { /* already gone */ }
       refused.push({
         nodeId: item.candidate.nodeId,
         host: item.candidate.host,
-        code: 'halted-after-pending-check',
-        message: 'not dispatched because an earlier node in this wave entered pending-check',
+        code: `halted-after-${haltReason}`,
+        message: `not dispatched because an earlier node in this wave entered ${haltReason}`,
         released: true,
       })
       continue
@@ -1307,20 +1392,7 @@ export async function advanceCycle(input) {
     const guardedExecutor = {
       async dispatch(request = {}) {
         // Re-verify grant & route inside the engine dispatch call right before leaving this process.
-        const freshGrant = readCycleGrant(root, cycleId)
-        if (!freshGrant.ok) throw refusedError(freshGrant.code, freshGrant.error)
-        if (freshGrant.grant.grantId !== state.grant.grantId
-            || freshGrant.grant.dispatcherId !== owner
-            || !sameFilePath(freshGrant.grant.workspaceRoot, root)) {
-          throw refusedError('grant-changed', 'cycle grant changed before dispatch; nothing was sent')
-        }
-        if (freshGrant.grant.status === 'revoked') {
-          throw refusedError('grant-revoked', `grant ${freshGrant.grant.grantId} was revoked before dispatch; nothing was sent`)
-        }
-        const checkIso = normalizeIsoTimestamp(input.now, 'now') ?? new Date().toISOString()
-        if (freshGrant.grant.expiresAt !== null && Date.parse(freshGrant.grant.expiresAt) <= Date.parse(checkIso)) {
-          throw refusedError('grant-expired', `grant ${freshGrant.grant.grantId} expired before dispatch; nothing was sent`)
-        }
+        assertDispatchAllowed()
         if (request.dryRun === true) {
           throw refusedError('drill-switch-on', 'engine flagged dryRun during authorized cycle advance; refusing')
         }
@@ -1352,9 +1424,11 @@ export async function advanceCycle(input) {
           await input.onBeforeDispatch({ cycle: cycleId, node: candidate.nodeId, host: expected.host, model: expected.model, effort: expected.effort, claimPath })
         }
 
+        assertDispatchAllowed()
         invokedUnderlying = true
         const result = await input.executor.dispatch({
           ...request,
+          assertDispatchAllowed,
           ...(expected.host === DESKTOP_HOST_WORD ? { step: 'create-only', allowSend: false } : {}),
         })
         openedReceipt = result ?? {}
@@ -1433,7 +1507,7 @@ export async function advanceCycle(input) {
         writeJsonAtomic(claimPath, updatedClaim)
       } catch (error) {
         receiptWriteFailed = true
-        haltedOnUnknown = true
+        haltReason = 'pending-check'
         const detail = sanitizeDetail(`receipt persistence failed after session opened: ${error?.message ?? error}`)
         let relayFaultRecorded = false
         try {
@@ -1508,6 +1582,7 @@ export async function advanceCycle(input) {
       if (provablyNotSent) {
         try { unlinkSync(claimPath) } catch { /* already gone */ }
         const code = error?.code ?? (detail.split(/\s+/)[1]?.replace(/:$/, '') || 'dispatch-refused')
+        if (code === 'manual-handoff' || code === 'dispatch-stopped') haltReason = code
         refused.push({
           nodeId: candidate.nodeId,
           host: expected.host,
@@ -1531,7 +1606,7 @@ export async function advanceCycle(input) {
       }
 
       // Unknown / post-send / receipt-lost / started-marker-write-failed: retain durable evidence!
-      haltedOnUnknown = true
+      haltReason = 'pending-check'
       const code = humanGateViolation ? 'human-gate-violation' : classifyUnknownCode(expected.host, error)
       const sessionId = typeof openedReceipt?.sessionId === 'string' ? openedReceipt.sessionId : null
       const pendingClaim = {
