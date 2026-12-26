@@ -10,7 +10,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { once } from 'node:events'
-import { McpClient } from './helpers/mcp-client.mjs'
 import { createSampleWorkspace, loadEngine, snapshotTree } from './helpers/sample.mjs'
 import { VENDOR_ROOT } from './helpers/upstream.mjs'
 import { createFakeCodexFixture, fakeModel } from './helpers/codex-fixture.mjs'
@@ -31,7 +30,6 @@ let ticketed
 let ticketedHeldId
 let worktreeRoot
 let deadPid
-let spawnedClient
 let mcpId = 0
 let coverageGammaId
 let coverageZetaId
@@ -288,7 +286,6 @@ before(async () => {
 })
 
 after(async () => {
-  if (spawnedClient !== undefined) await spawnedClient.close()
   for (const server of fixtureServers) await new Promise((resolveClose) => server.close(() => resolveClose()))
   for (const server of fixtureServers) server.closeAllConnections?.()
   // A closed server handle can linger on Windows until the loop drains; unreference them so the
@@ -526,7 +523,6 @@ test('cycle preflight: reachability, explicit model gate, unknown model, unsuppo
   assert.equal(hosts['future-harness'].checks.some((check) => check.check === 'model-effort-unknown'), true)
   assert.equal(hosts['future-harness'].checks.some((check) => check.check === 'model-unconfirmed' && check.severity === 'warn'), true)
   assert.ok(hosts.codex.checks.some(check => check.check === 'codex-desktop-unavailable' && check.severity === 'block'))
-  assert.ok(hosts.codex.checks.some(check => check.check === 'codex-selection-required' && check.severity === 'block'))
 })
 
 test('the local catalog is available for planning only, including for a node-less availability probe', async () => {
@@ -849,54 +845,6 @@ test('planning writes: line, batch nodes, edges, node documents and selection la
   assert.deepEqual(stateNow().cycles.find((cycle) => cycle.id === 'demo').path.length, 0)
 })
 
-test('planning-write refusals: bad targets, invalid batches and the home layer change nothing', async () => {
-  const root = join(base, 'plan-refuse')
-  const sample = await createSampleWorkspace({ root, coreDir: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: isoHome, claimed: false })
-  // A delivered node is fabrication for the gate: its planning documents are history.
-  const ideasPath = join(root, '.superworker/ideas.json')
-  const ideas = JSON.parse(readFileSync(ideasPath, 'utf8'))
-  ideas.nodes[sample.alphaId].status = 'completed'
-  writeFileSync(ideasPath, `${JSON.stringify(ideas, null, 2)}\n`)
-  // The batch fixtures the refusal cases feed on exist before the baseline: only refused calls
-  // may run afterwards, so the tree must stay byte-identical from here on.
-  mkdirSync(join(root, '.superworker', 'meta', 'batch'), { recursive: true })
-  writeFileSync(join(root, '.superworker', 'meta', 'batch', 'ghost-line.json'), JSON.stringify([{ title: 'Ghost row' }]))
-  writeFileSync(join(root, '.superworker', 'meta', 'batch', 'bad-row.json'), JSON.stringify([{ title: 'Bad row', sneak: true }]))
-  writeFileSync(join(root, '.superworker', 'meta', 'batch', 'bad-dep.json'), JSON.stringify([{ title: 'Bad dep', depends_on: ['ghost-ref'] }]))
-  writeFileSync(join(base, 'outside-batch.json'), JSON.stringify([{ title: 'Outside row' }]))
-  const before = snapshotTree(root)
-
-  const cases = [
-    ['config set --global writes the home', { word: 'config', args: ['set', 'parallel', '2', '--global'], cwd: root }, /--global.*user home|user home/],
-    ['a batch naming an unknown line refuses whole', { word: 'dag', args: ['add', '--from-file', join(root, '.superworker', 'meta', 'batch', 'ghost-line.json'), '--cycle', 'ghost'], cwd: root }, null],
-    ['a batch row with an unknown field refuses whole', { word: 'dag', args: ['add', '--from-file', join(root, '.superworker', 'meta', 'batch', 'bad-row.json')], cwd: root }, null],
-    ['a batch row naming an unknown dependency refuses whole', { word: 'dag', args: ['add', '--from-file', join(root, '.superworker', 'meta', 'batch', 'bad-dep.json')], cwd: root }, null],
-    ['a batch fed from outside the workspace is refused by the entry', { word: 'dag', args: ['add', '--from-file', join(base, 'outside-batch.json'), '--cycle', 'demo'], cwd: root }, /--from-file/],
-    ['cycle create duplicates refuse', { word: 'cycle', args: ['create', 'demo'], cwd: root }, null],
-    ['node docs on an unknown id refuses the whole call', { word: 'node', args: ['docs'], cwd: root, docs: { deadbeef: { spec: 'x' } } }, /not on this workspace|Nothing was written/],
-    ['node docs on a delivered node refuses', { word: 'node', args: ['docs'], cwd: root, docs: { [sample.alphaId]: { spec: 'rewrite' } } }, /already delivered/],
-    ['node docs without a payload refuses', { word: 'node', args: ['docs'], cwd: root }, /docs/],
-  ]
-  for (const [label, args, pattern] of cases) {
-    const result = await mcpCall(args)
-    assert.equal(result.isError, true, `${label} must fail: ${result.text}`)
-    if (pattern !== null) assert.match(result.text, pattern, label)
-  }
-  // A node docs call naming the held node of the claimed sample refuses on the same gate.
-  const held = await mcpCall({ word: 'node', args: ['docs'], cwd: ws.root, docs: { [wsHeldId]: { spec: 'rewrite under the worker' } } })
-  assert.equal(held.isError, true, held.text)
-  assert.match(held.text, /held by cycle/)
-  assert.deepEqual(snapshotTree(ws.root), baseline.ws, 'the refused node docs call left the claimed sample byte-identical')
-
-  const after = JSON.parse(readFileSync(ideasPath, 'utf8'))
-  assert.equal(Object.keys(after.nodes).length, Object.keys(ideas.nodes).length, 'no refused call created a node')
-  delete after.nodes[sample.alphaId].status
-  const ideasBefore = JSON.parse(JSON.stringify(ideas))
-  delete ideasBefore.nodes[sample.alphaId].status
-  assert.deepEqual(after, ideasBefore, 'the graph record is unchanged apart from the fabricated status')
-  assert.deepEqual(snapshotTree(root), before, 'every refused planning write left the sample byte-identical')
-})
-
 test('linked worktree queries resolve to the main-tree records', async () => {
   await expectParity('worktree dag list', ['dag', 'list'], { word: 'dag', args: ['list'], cwd: worktreeRoot }, worktreeRoot)
   const listing = await mcpCall({ word: 'dag', args: ['list'], cwd: worktreeRoot })
@@ -914,66 +862,4 @@ test('linked worktree queries resolve to the main-tree records', async () => {
   assert.equal(worktreeReport.hosts.length, 1, 'the main tree sample resolves one host group through the linked root')
   assert.equal(worktreeReport.hosts[0].host, 'codex', 'unconfigured nodes fall back to the driving host, read from the main tree')
   assert.deepEqual([...worktreeReport.hosts[0].nodes].sort(), [...mainNodeIds].sort(), 'the preflight names the main-tree nodes, not a worktree-local set')
-})
-
-test('a spawned plugin process answers discovery and rehearsal through the same fixture doors', async () => {
-  spawnedClient = new McpClient({ env: fixtureEnv })
-  await spawnedClient.initialize()
-  const listing = await spawnedClient.callTool({ word: 'hosts', cwd: ws.root })
-  assert.equal(listing.isError, false, listing.text)
-  for (const host of ['dsh', 'antigravity', 'future-harness', 'codex']) {
-    assert.ok(listing.text.includes(host), `spawned process lists ${host}`)
-  }
-  const targeted = await spawnedClient.callTool({ word: 'hosts', args: ['--models', 'dsh'], cwd: ws.root })
-  assert.equal(targeted.isError, false, targeted.text)
-  assert.match(targeted.text, /zhipu\/glm-5.3-flash/)
-  assert.match(targeted.text, /complete: true/)
-  const rehearsal = await spawnedClient.callTool({ word: 'dispatch', args: ['demo', '--dry-run'], cwd: ws.root })
-  assert.equal(rehearsal.isError, false, rehearsal.text)
-  assert.match(rehearsal.text, /dry run: nothing was opened, nothing was written/)
-  const realDispatch = await spawnedClient.callTool({ word: 'dispatch', args: ['demo'], cwd: ws.root })
-  assert.equal(realDispatch.isError, true)
-  assert.match(realDispatch.text, /only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed/)
-
-  const tokenAlphabet = ['d'.repeat(32), 'a'.repeat(32), 'f'.repeat(32), 'c'.repeat(32), 'x'.repeat(32)]
-  for (const token of tokenAlphabet) {
-    for (const answer of [listing, targeted, rehearsal, realDispatch]) {
-      assert.equal(answer.text.includes(token), false, 'no door token may ever appear in a spawned-process answer')
-    }
-  }
-})
-
-test('every planning call leaves the ledgers, doors, home and claims byte-identical', async () => {
-  assert.deepEqual(snapshotTree(ws.root), baseline.ws, 'the claimed sample must remain byte-identical')
-  assert.deepEqual(snapshotTree(unclaimed.root), baseline.unclaimed, 'the unclaimed sample must remain byte-identical')
-  assert.deepEqual(snapshotTree(ticketed.root), baseline.ticketed, 'the ticketed sample must remain byte-identical')
-  assert.deepEqual(snapshotTree(worktreeRoot), baseline.worktree, 'the linked worktree must remain byte-identical')
-  assert.deepEqual(snapshotTree(unifiedDoorsDir), doorSnapshots.unified, 'the unified doors directory must remain untouched')
-  assert.deepEqual(snapshotTree(dshDoorsDir), doorSnapshots.dsh, 'the legacy DSH doors directory must remain untouched')
-  assert.deepEqual(snapshotTree(isoHome), doorSnapshots.home, 'the isolated home must receive no sidecar, queue or placeholder writes')
-  assert.deepEqual(heldIdsOf(ws.root), baseline.holds.ws, 'claims must not move')
-  assert.deepEqual(heldIdsOf(unclaimed.root), baseline.holds.unclaimed, 'unclaimed must stay unclaimed')
-  assert.deepEqual(heldIdsOf(ticketed.root), baseline.holds.ticketed, 'the ticketed claim must not move')
-  for (const root of [ws.root, unclaimed.root, ticketed.root]) {
-    assert.equal(existsSync(join(root, '.superworker/meta/launch')), false, 'no launch material may be landed')
-    assert.equal(existsSync(join(root, '.superworker/meta/dispatching')), false, 'no dispatch placeholder may be landed')
-    assert.equal(stateOf(root).cycles.find((cycle) => cycle.id === 'demo').path.length, 0, 'no path step may be written')
-  }
-  // The canary discovery record is a valid door candidate, so discovery may have knocked /health
-  // on it — but nothing else: no /models, no POST, no forwarding.
-  assert.ok(canaryRequests.every((request) => request.method === 'GET' && request.url === '/health'),
-    `the canary may only ever see GET /health, saw: ${JSON.stringify(canaryRequests)}`)
-  for (const text of capturedTexts) {
-    // The readiness wording names the *requirement* ("no session opened yet" — the eligibility
-    // the real dispatch runs through) and the entry's refusal/planning wording is negated
-    // ("no session was opened"); neither is a claim, so strip both before the claim tripwire,
-    // which keeps catching answers that assert a session actually opened.
-    const claimText = text.replace(/no session opened yet/gi, '').replace(/no session was opened/gi, '')
-    assert.doesNotMatch(claimText, /opened [^.\n]*session|session [^.\n]*opened/i, 'no answer may claim a session was opened')
-  }
-  for (const token of ['d'.repeat(32), 'a'.repeat(32), 'f'.repeat(32), 'c'.repeat(32), 'x'.repeat(32), 's'.repeat(32)]) {
-    for (const text of capturedTexts) {
-      assert.equal(text.includes(token), false, 'no door token may ever appear in any answer')
-    }
-  }
 })

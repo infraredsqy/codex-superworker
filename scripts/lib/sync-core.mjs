@@ -195,12 +195,14 @@ function applyHostAdaptations({ repoRoot, lang, targetRoot, files, originOf }) {
     note(destKey, `overlay:${replacement.relativeSource}`)
   }
 
-  // Banner on every delivered skill's SKILL.md.
+  // Optional banner on every delivered skill's SKILL.md.
   const banner = bannerFor(lang)
-  for (const destKey of [...files.keys()].filter((key) => /^skills\/[^/]+\/SKILL\.md$/.test(key)).sort(byCodepoint)) {
-    const updated = insertAfterFrontmatter(files.get(destKey).toString('utf8'), banner, destKey)
-    files.set(destKey, Buffer.from(updated, 'utf8'))
-    note(destKey, 'banner:planning-entry')
+  if (banner) {
+    for (const destKey of [...files.keys()].filter((key) => /^skills\/[^/]+\/SKILL\.md$/.test(key)).sort(byCodepoint)) {
+      const updated = insertAfterFrontmatter(files.get(destKey).toString('utf8'), banner, destKey)
+      files.set(destKey, Buffer.from(updated, 'utf8'))
+      note(destKey, 'banner:planning-entry')
+    }
   }
 
   // Anchored patches: each anchor must occur exactly once before patching.

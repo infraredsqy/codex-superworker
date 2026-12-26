@@ -256,6 +256,7 @@ export class DesktopLauncher {
           const door = await startCodexDoor({
             installation: { stateRoot: this.stateRoot, codexHome, exe },
             launchId: this.launchId, doorsDir: this._doorsDir,
+            ...(typeof this.config.door?.requireExplicitModel === 'boolean' ? { requireExplicitModel: this.config.door.requireExplicitModel } : {}),
             epoch: () => this.state === 'open' ? this.record?.desktop?.connectionId : null,
           })
           if (this._closed || this._faulted) door.close()

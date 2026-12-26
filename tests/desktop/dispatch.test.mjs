@@ -1,11 +1,7 @@
 /**
  * Fast tier: the desktop dispatch protocol against the in-process fake app-server. Locks the
- * gate decisions without spawning anything: workspace/repo/worktree association, project
- * resolution (unique / ambiguous / stale / cross-repo), explicit model+effort (no substitution),
- * explicit installed skill, the single-send dispatch gate (shared connection, visible
- * confirmation, unchanged target, exactly one turn/start, never resend on a lost receipt), the
- * exit guard (exactly one interrupt for exactly the dispatched turn, other projects untouched,
- * reconnect path, disarm on terminal), and read-only reconciliation.
+ * production exports: workspace/repo/worktree association, project resolution, explicit
+ * model+effort (no substitution), explicit installed skill, turn input, and thread creation.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,8 +10,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import {
   verifyWorktreeAssociation, resolveProject, resolveModel, resolveSkill, buildTurnInput,
-  createDesktopThread, confirmIdle, dispatchOnce, armDispatchGuard, reconcileTurn, readServiceIdentity,
-  DISPATCH_REFUSED, RECEIPT_UNKNOWN,
+  createDesktopThread, readServiceIdentity,
 } from '../../mcp/desktop/dispatch.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
 import { createFakeAppServer, fakeProject, fakeModel, fakeSkill } from './helpers/fake-app-server.mjs'
@@ -165,7 +160,10 @@ test('model resolution: listed+effort ok; not-listed, hidden, unsupported effort
   await assert.rejects(() => resolveModel({ session, model: 'nope-9', effort: 'low' }), (error) => error.code === 'model-not-listed')
   const unlisted = await resolveModel({ session, model: 'nope-9', effort: 'low', allowUnlisted: true })
   assert.equal(unlisted.listed, false)
-  await assert.rejects(() => resolveModel({ session, model: 'hidden-6', effort: 'low' }), (error) => error.code === 'model-mismatch' && /hidden/.test(error.message))
+  const hidden = await resolveModel({ session, model: 'hidden-6', effort: 'low' })
+  assert.equal(hidden.model, 'hidden-6')
+  const noEffort = await resolveModel({ session, model: 'gpt-6-luna' })
+  assert.equal(noEffort.effort, undefined)
   await assert.rejects(() => resolveModel({ session, model: 'low-only', effort: 'xhigh' }), (error) => error.code === 'model-mismatch' && /does not list effort/.test(error.message))
   await session.close()
 })
@@ -212,8 +210,6 @@ test('thread creation uses the strict parameters and pins model+effort via setti
     cwd: ws,
     model: 'gpt-6-luna',
     modelProvider: 'mock',
-    approvalPolicy: 'never',
-    sandbox: 'read-only',
     ephemeral: false,
     allowProviderModelFallback: false,
     config: { model_reasoning_effort: 'low' },
@@ -225,359 +221,16 @@ test('thread creation uses the strict parameters and pins model+effort via setti
   await session.close()
 })
 
-test('workspace delivery fails closed when the host returns a different permission or reviewer', async () => {
-  const policy = { type: 'workspaceWrite', networkAccess: false, writableRoots: [] }
-  for (const mismatch of [
-    { sandbox: { type: 'dangerFullAccess' } }, { sandbox: { type: 'readOnly' } },
-    { sandbox: { ...policy, networkAccess: true } }, { sandbox: { ...policy, writableRoots: [tmpdir()] } },
-    { activePermissionProfile: null }, { approvalPolicy: 'never' }, { approvalsReviewer: 'auto_review' },
-  ]) {
-    const session = { async call(method) {
-      assert.equal(method, 'thread/start')
-      return { thread: { id: 'sample', projectId: 'p' }, model: 'm', activePermissionProfile: { id: ':workspace' },
-        approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: policy, ...mismatch }
+test('create inherits the actual host policy and does not choose an approval mode', async () => {
+  for (const sandbox of ['readOnly', 'workspaceWrite', 'dangerFullAccess']) {
+    const session = { async call(method, params) {
+      for (const key of ['permissions', 'approvalPolicy', 'approvalsReviewer', 'sandbox', 'sandboxPolicy']) {
+        assert.ok(!(key in params), method + ' sent ' + key)
+      }
+      return { thread: { id: 'sample', projectId: 'p' }, model: 'm', sandbox: { type: sandbox } }
     } }
-    await assert.rejects(createDesktopThread({
-      session, projectId: 'p', workspaceRoot: join(tmpdir(), 'checkout'), model: 'm', effort: 'low',
-      name: 'Check the returned permission', workspaceDelivery: true,
-    }), { code: 'permission-mismatch' })
+    const created = await createDesktopThread({ session, projectId: 'p', workspaceRoot: join(tmpdir(), 'checkout'),
+      model: 'm', effort: 'low', name: 'Inherit host permissions' })
+    assert.equal(created.threadId, 'sample')
   }
-})
-
-test('confirmIdle: zero turns passes; a turn, queued item, goal, model drift or name drift fails the gate', async () => {
-  const ws = join(tmpdir(), `swd-idle-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const expect = { projectId: 'proj-main', cwd: ws, model: 'gpt-6-luna', effort: 'low', name: 'T' }
-  assert.equal((await confirmIdle(session, threadId, expect)).ok, true)
-  await session.call('turn/start', { threadId, input: [{ type: 'text', text: 'x', text_elements: [] }] })
-  server.finishRunningTurn(threadId, { status: 'completed' })
-  const afterTurn = await confirmIdle(session, threadId, expect)
-  assert.equal(afterTurn.ok, false)
-  assert.match(afterTurn.reason, /already carries 1 turn/)
-  const state = server.threadState(threadId)
-  state.turns.length = 0
-  state.status = { type: 'idle' }
-  state.queue.push({ id: 'q1' })
-  const queued = await confirmIdle(session, threadId, expect)
-  assert.equal(queued.ok, false)
-  assert.match(queued.reason, /queued item/)
-  state.queue.length = 0
-  state.model = 'other-6'
-  const drifted = await confirmIdle(session, threadId, expect)
-  assert.equal(drifted.ok, false)
-  assert.match(drifted.reason, /model/)
-  state.model = 'gpt-6-luna'
-  state.name = 'renamed'
-  const renamed = await confirmIdle(session, threadId, expect)
-  assert.equal(renamed.ok, false)
-  assert.match(renamed.reason, /name/)
-  await session.close()
-})
-
-test('dispatchOnce refuses a standalone server before sending anything, and demands a visible-confirmation gate', async () => {
-  const ws = join(tmpdir(), `swd-gate-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const standalone = await connectDesktopSession({
-    transport: server.createTransport({ kind: 'stdio', shared: false }),
-    clientName: 'standalone-test',
-    expectedCodexHome: CODEX_HOME,
-  })
-  const { threadId } = await createDesktopThread({ session: standalone, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const refused1 = await dispatchOnce({ session: standalone, threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' } })
-  assert.equal(refused1.status, DISPATCH_REFUSED)
-  assert.equal(refused1.reason, 'no-shared-connection')
-  assert.match(refused1.detail.notice, /standalone/)
-  assert.equal(server.server.requestCounts.get('turn/start'), undefined, 'nothing was sent on a standalone server')
-  await standalone.close()
-
-  const shared = await connected(server)
-  await createDesktopThread({ session: shared, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T2' })
-  const refused2 = await dispatchOnce({ session: shared, threadId: 'thread-2', input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' } })
-  assert.equal(refused2.status, DISPATCH_REFUSED)
-  assert.equal(refused2.reason, 'visible-confirmation-required')
-  const refused3 = await dispatchOnce({ session: shared, threadId: 'thread-2', input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' }, confirmVisible: async () => false })
-  assert.equal(refused3.status, DISPATCH_REFUSED)
-  assert.equal(refused3.reason, 'visible-confirmation-missing')
-  assert.equal(server.server.requestCounts.get('turn/start'), undefined, 'the gates hold: still nothing sent')
-  await shared.close()
-})
-
-test('dispatchOnce: the gate rechecks the target and refuses on drift; a happy dispatch sends exactly one turn/start', async () => {
-  const ws = join(tmpdir(), `swd-once-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const expect = { model: 'gpt-6-luna', effort: 'low' }
-  // Target drift after "visibility": the gate rechecks and refuses.
-  server.threadState(threadId).model = 'other-6'
-  const refused = await dispatchOnce({ session, threadId, input: buildTurnInput({ text: 'x' }), expect, confirmVisible: async () => true })
-  assert.equal(refused.status, DISPATCH_REFUSED)
-  assert.equal(refused.reason, 'target-changed')
-  assert.equal(server.server.requestCounts.get('turn/start'), undefined)
-  // Restore, then dispatch: exactly one send, one completion.
-  server.threadState(threadId).model = 'gpt-6-luna'
-  const pending = dispatchOnce({ session, threadId, input: buildTurnInput({ text: 'hello [marker]' }), expect, confirmVisible: async () => true, turnTimeoutMs: 2000 })
-  await tick()
-  await tick()
-  server.finishRunningTurn(threadId, { status: 'completed', text: 'OK' })
-  const result = await pending
-  assert.equal(result.status, 'completed')
-  assert.equal(result.turnId, 'turn-1')
-  assert.equal(server.server.requestCounts.get('turn/start'), 1)
-  const sent = server.server.received.find((message) => message.method === 'turn/start')
-  assert.equal(JSON.stringify(sent.params.input).includes('[marker]'), true)
-  await session.close()
-})
-
-test('a lost completion receipt is never retried: receipt-unknown, no second send, guard stays armed', async () => {
-  const ws = join(tmpdir(), `swd-receipt-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  // One guard for the whole story: armed before dispatch, bound to the turn id, still armed
-  // across the lost receipt, then firing exactly once when the connection is lost.
-  const reconnects = []
-  const guard = armDispatchGuard({
-    session,
-    threadId,
-    reconnect: async () => {
-      const reconnected = await connected(server)
-      reconnects.push(reconnected)
-      return reconnected
-    },
-  })
-  const result = await dispatchOnce({
-    session, threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' },
-    confirmVisible: async () => true, guard, turnTimeoutMs: 150,
-  })
-  assert.equal(result.status, RECEIPT_UNKNOWN)
-  assert.equal(result.turnId, 'turn-1')
-  assert.equal(server.server.requestCounts.get('turn/start'), 1, 'exactly one send')
-  await tick()
-  await tick()
-  assert.equal(server.server.requestCounts.get('turn/start'), 1, 'still exactly one send after the lost receipt')
-  assert.equal(guard.fired, false, 'the guard stays armed across a lost receipt')
-  assert.equal(result.detail.guardArmed, true)
-  const recon = await reconcileTurn({ session, threadId, turnId: 'turn-1' })
-  assert.equal(recon.found, true)
-  assert.equal(recon.turnStatus, 'inProgress')
-  assert.equal(recon.queuedCount, 0)
-  // The guard fires once on the connection loss, opening exactly one fresh same-service
-  // connection for its single interrupt attempt.
-  session.close()
-  await tick()
-  await tick()
-  assert.equal(server.threadState(threadId).turns[0].status, 'interrupted', 'the close trigger interrupted the turn')
-  assert.equal(server.server.requestCounts.get('turn/interrupt'), 1)
-  assert.equal(guard.fired, true)
-  assert.equal(guard.attempts.length, 1)
-  assert.equal(guard.attempts[0].via, 'reconnect')
-  assert.equal(reconnects.length, 1)
-  for (const reconnected of reconnects) reconnected.close()
-})
-
-test('the exit guard interrupts exactly the dispatched turn through one reconnect, leaving the other project untouched', async () => {
-  const ws = join(tmpdir(), `swd-guard-${Math.random().toString(16).slice(2, 8)}`)
-  const wsB = join(ws, '..', 'proj-b-ws')
-  mkdirSync(trackWs(ws), { recursive: true })
-  mkdirSync(trackWs(wsB), { recursive: true })
-  const server = makeServer({ workspace: ws, workspaceB: wsB })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const controlThread = await createDesktopThread({ session, projectId: 'proj-b', workspaceRoot: wsB, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'Control' })
-  const reconnects = []
-  const guard = armDispatchGuard({
-    session,
-    threadId,
-    reconnect: async () => {
-      const reconnected = await connected(server)
-      reconnects.push(reconnected)
-      return reconnected
-    },
-  })
-  const pending = dispatchOnce({
-    session, threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' },
-    confirmVisible: async () => true, guard, turnTimeoutMs: 2000,
-  })
-  await tick()
-  session.close()
-  const result = await pending
-  assert.equal(result.status, RECEIPT_UNKNOWN)
-  await tick()
-  await tick()
-  assert.equal(guard.fired, true)
-  assert.equal(guard.attempts.length, 1)
-  assert.equal(guard.attempts[0].via, 'reconnect')
-  assert.equal(reconnects.length, 1, 'exactly one reconnect was opened')
-  for (const reconnected of reconnects) reconnected.close()
-  assert.equal(server.threadState(threadId).turns[0].status, 'interrupted', 'the dispatched turn was interrupted')
-  const interrupts = server.server.received.filter((message) => message.method === 'turn/interrupt')
-  assert.equal(interrupts.length, 1)
-  assert.equal(interrupts[0].params.threadId, threadId)
-  assert.equal(interrupts[0].params.turnId, 'turn-1')
-  const control = server.threadState(controlThread.threadId)
-  assert.equal(control.turns.length, 0, 'the other project\'s thread stayed untouched')
-  assert.equal(server.server.requestCounts.get('turn/start'), 1, 'no resend')
-})
-
-test('the guard\'s watched-peer trigger interrupts via the live session; after a terminal receipt nothing fires', async () => {
-  const ws = join(tmpdir(), `swd-peer-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const exitHolder = {}
-  const guard = armDispatchGuard({ session, threadId })
-  guard.addTrigger('desktop-lost', new Promise((resolveExit) => { exitHolder.resolve = resolveExit }))
-  const pending = dispatchOnce({
-    session, threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' },
-    confirmVisible: async () => true, guard, turnTimeoutMs: 15000,
-  })
-  await tick()
-  await tick()
-  exitHolder.resolve()
-  const result = await pending
-  // The watched peer (the desktop stand-in) vanished: the guard interrupts via the still-live
-  // session, and because the receipt then arrives, the dispatch resolves as `interrupted` —
-  // one send, one stop, and the dispatcher knows the terminal state.
-  assert.equal(result.status, 'interrupted')
-  assert.equal(result.turnId, 'turn-1')
-  await tick()
-  assert.equal(server.threadState(threadId).turns[0].status, 'interrupted')
-  assert.equal(guard.attempts[0].via, 'primary-session')
-  assert.equal(guard.attempts[0].reason, 'desktop-lost')
-  // After the interrupt the guard is spent: another trigger fires nothing.
-  const interruptsBefore = server.server.requestCounts.get('turn/interrupt')
-  exitHolder.resolve()
-  await tick()
-  assert.equal(server.server.requestCounts.get('turn/interrupt'), interruptsBefore)
-
-  // Disarmed guard: a terminal receipt means triggers are inert.
-  const session2 = await connected(server)
-  const second = await createDesktopThread({ session: session2, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T2' })
-  const guard2 = armDispatchGuard({ session: session2, threadId: second.threadId })
-  const pending2 = dispatchOnce({
-    session: session2, threadId: second.threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' },
-    confirmVisible: async () => true, guard: guard2,
-  })
-  await tick()
-  server.finishRunningTurn(second.threadId, { status: 'completed', text: 'OK' })
-  const done = await pending2
-  assert.equal(done.status, 'completed')
-  assert.equal(guard2.fired, false)
-  const closesBefore = server.server.requestCounts.get('turn/interrupt')
-  session2.close()
-  await tick()
-  await tick()
-  assert.equal(server.server.requestCounts.get('turn/interrupt'), closesBefore, 'a disarmed guard never fires')
-})
-
-test('reconcileTurn reports found and missing turns read-only', async () => {
-  const ws = join(tmpdir(), `swd-recon-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const missing = await reconcileTurn({ session, threadId, turnId: 'turn-1' })
-  assert.equal(missing.found, false)
-  assert.equal(missing.turnStatus, 'unknown')
-  assert.equal(missing.turnCount, 0)
-  const pending = dispatchOnce({ session, threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' }, confirmVisible: async () => true })
-  await tick()
-  server.finishRunningTurn(threadId, { status: 'completed', text: 'OK' })
-  await pending
-  const found = await reconcileTurn({ session, threadId, turnId: 'turn-1' })
-  assert.equal(found.found, true)
-  assert.equal(found.turnStatus, 'completed')
-  assert.equal(found.threadStatus, 'idle')
-  const sends = server.server.requestCounts.get('turn/start')
-  await reconcileTurn({ session, threadId, turnId: 'turn-1' })
-  assert.equal(server.server.requestCounts.get('turn/start'), sends, 'reconciliation never sends')
-  await session.close()
-})
-
-test('the guard audit tells the truth inside the turn/start receipt window: sent, id unconfirmed', async () => {
-  const ws = join(tmpdir(), `swd-pending-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  // The dispatch path marks the guard the instant turn/start is on the wire; a trigger landing
-  // before the id is confirmed is recorded as exactly that — never as "nothing dispatched".
-  const holder = {}
-  const guard = armDispatchGuard({ session, threadId })
-  guard.markPending()
-  guard.addTrigger('test-trigger', new Promise((resolveTrigger) => { holder.resolve = resolveTrigger }))
-  holder.resolve()
-  await tick()
-  assert.equal(guard.fired, true)
-  assert.equal(guard.attempts.length, 1)
-  assert.equal(guard.attempts[0].via, 'none')
-  assert.match(guard.attempts[0].error, /turn\/start sent, id unconfirmed/)
-  assert.match(guard.attempts[0].error, /reconcile by threadId/)
-  assert.equal(server.server.requestCounts.get('turn/interrupt'), undefined, 'no confirmed id, no blind interrupt')
-  session.close()
-})
-
-test('a failed turn/start submission returns receipt-unknown instead of throwing: nothing resent, guard audit honest', async () => {
-  const ws = join(tmpdir(), `swd-sendfail-${Math.random().toString(16).slice(2, 8)}`)
-  mkdirSync(trackWs(ws), { recursive: true })
-
-  // The connection drops exactly at turn/start: confirmIdle's four reads still answer, the
-  // submission itself never does — the request may or may not have been processed, so the
-  // lost-receipt contract (not an exception) is the only honest terminal state.
-  const server = makeServer({ workspace: ws })
-  const session = await connected(server)
-  const { threadId } = await createDesktopThread({ session, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T' })
-  const guard = armDispatchGuard({ session, threadId })
-  // Request slots already spent: initialize is free, creation spent 3 (start/name/settings);
-  // confirmIdle spends 4 more (read/turns/queue/goal) — so slot 7 is turn/start itself, and
-  // exactly there the fake drops the connection instead of answering.
-  server.server.dropConnectionAfter = 7
-  const dropped = await dispatchOnce({
-    session, threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' },
-    confirmVisible: async () => true, guard, turnTimeoutMs: 2000,
-  })
-  assert.equal(dropped.status, RECEIPT_UNKNOWN, 'the send failure comes back as a terminal state, not a thrown exception')
-  assert.equal(dropped.turnId, undefined)
-  assert.match(dropped.detail.notice, /nothing resent/)
-  assert.match(dropped.detail.notice, /reconcile by threadId/)
-  assert.equal(server.server.requestCounts.get('turn/start'), 1, 'exactly one turn/start line went out')
-  await tick()
-  await tick()
-  assert.equal(server.server.requestCounts.get('turn/start'), 1, 'no resend after the failed submission')
-  // The transport death fired the guard inside the receipt window; the audit says exactly that.
-  assert.equal(guard.fired, true)
-  assert.equal(guard.attempts.length, 1)
-  assert.equal(guard.attempts[0].via, 'none')
-  assert.match(guard.attempts[0].error, /turn\/start sent, id unconfirmed/)
-
-  // Same failure without a dead transport (submission ignored, never answered): the guard the
-  // caller armed stays armed and unfired — dispatchOnce itself disarms nothing here.
-  const server2 = makeServer({ workspace: ws })
-  const session2 = await connected(server2)
-  const second = await createDesktopThread({ session: session2, projectId: 'proj-main', workspaceRoot: ws, model: 'gpt-6-luna', effort: 'low', modelProvider: 'mock', name: 'T2' })
-  const guard2 = armDispatchGuard({ session: session2, threadId: second.threadId })
-  server2.server.ignoreMethods.add('turn/start')
-  const timedOut = await dispatchOnce({
-    session: session2, threadId: second.threadId, input: buildTurnInput({ text: 'x' }), expect: { model: 'gpt-6-luna', effort: 'low' },
-    confirmVisible: async () => true, guard: guard2, turnTimeoutMs: 150,
-  })
-  assert.equal(timedOut.status, RECEIPT_UNKNOWN)
-  assert.match(timedOut.detail.notice, /nothing resent/)
-  assert.equal(timedOut.detail.guardArmed, true)
-  assert.equal(guard2.fired, false, 'the guard stays armed across a failed submission')
-  assert.equal(guard2.armed, true)
-  assert.equal(server2.server.requestCounts.get('turn/start'), 1, 'exactly one send, no resend')
-  await tick()
-  await tick()
-  assert.equal(server2.server.requestCounts.get('turn/start'), 1)
-  session.close()
-  session2.close()
 })

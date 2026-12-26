@@ -13,7 +13,7 @@
  * - identity checks bind to the same launch: `initialize` pins the record's codexHome and
  *   `server/diagnostics` must answer the recorded service pid; the recorded service
  *   executable and version must still be what the record says (service generation, path or
- *   version drift refuses dispatch). Old confirmations never carry over: the caller compares
+ *   version drift refuses dispatch). Each connection has its own identity: the caller compares
  *   the launch `epoch` captured when a chat was created against the epoch at send time.
  *
  * The record lives inside the user-private per-launch dir; connection parameters are read
@@ -100,7 +100,7 @@ export function readLaunchRecord({ stateRoot, pointer }) {
   return { ok: true, record, dir, recordPath, epoch: record.desktop?.connectionId ?? record.launchId, endpoints }
 }
 
-/** A reconnect of the same desktop invalidates the previous visible confirmation too. */
+/** A reconnect of the same desktop invalidates the previous connection identity. */
 export function readLaunchEpoch({ stateRoot }) {
   const current = describeLaunch({ stateRoot })
   if (!current.ok) return current
@@ -184,12 +184,12 @@ export function readDesktopBinding(path = new URL('../mcp/desktop-binding.json',
 
 const changed = () => ({
   ok: false, code: 'launch-changed',
-  reason: 'the desktop launch or connection changed; the old visibility confirmation is invalid. Reconcile the existing chat before proceeding',
+  reason: 'the desktop launch or connection changed. Reconcile the existing chat before proceeding',
 })
 
 function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false
-  try { process.kill(pid, 0); return true } catch { return false }
+  try { process.kill(pid, 0); return true } catch (error) { return error?.code === 'EPERM' }
 }
 
 // Check every path and process before spawning the recorded executable. A

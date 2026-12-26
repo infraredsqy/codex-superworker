@@ -108,9 +108,6 @@ function loopbackGet(address, port, path, token, timeoutMs) {
       response.on('end', () => resolveRequest({ status: response.statusCode ?? 0, text }))
       response.on('error', rejectRequest)
     })
-    request.on('timeout', () => {
-      request.destroy(new Error(`loopback ${path} timed out after ${timeoutMs}ms`))
-    })
     request.setTimeout(timeoutMs, () => {
       request.destroy(new Error(`loopback ${path} timed out after ${timeoutMs}ms`))
     })
@@ -150,7 +147,7 @@ function doorCandidateOf(record, requireKind, fallbackHost) {
     address,
     namedHost: namedHost ?? fallbackHost,
     codexV1: record.kind === 'superworker-door' && record.protocolVersion === '1' &&
-      record.host === 'codex' && record.address === '127.0.0.1' && token.trim().length >= 16 &&
+      record.host === 'codex' && token.trim().length >= 16 &&
       Number.isFinite(Date.parse(record.startedAt)),
     // Reading catalogs is deliberately more permissive than writing to a sidecar.
     antigravityV1: record.protocolVersion === '1' && token.length >= 16 && (
@@ -298,7 +295,7 @@ async function probeDoorCandidate(candidate, timeoutMs) {
     // body's): the only routing semantics a probe may key on a name.
     declaredDoorHost: candidate.namedHost,
     codexV1: candidate.codexV1 && body.host === 'codex' && body.protocolVersion === '1' &&
-      body.requireExplicitModel === true && capabilities.includes('models'),
+      capabilities.includes('models'),
     antigravityV1: candidate.antigravityV1 && body.host === AG_STYLE_DOOR_HOST && body.protocolVersion === '1',
     probeSource: 'door',
   }
@@ -692,11 +689,11 @@ export function createHostsProbe({
     }
     if (!isRecordObject(parsed)) return degraded('GET /models returned a non-object body')
     if (parsed.ok !== true) return degraded('GET /models refused the query')
-    if (host.codexV1 && (parsed.host !== 'codex' || parsed.protocolVersion !== '1' || parsed.requireExplicitModel !== true)) {
+    if (host.codexV1 && (parsed.host !== 'codex' || parsed.protocolVersion !== '1')) {
       return degraded('GET /models did not identify the shared Codex desktop')
     }
     const models = Array.isArray(parsed.models) ? parsed.models.map((entry) => {
-      if (!isRecordObject(entry) || (host.codexV1 && entry.hidden === true)) return null
+      if (!isRecordObject(entry)) return null
       const id = nonEmptyString(entry.id)
       if (id === null) return null
       const group = nonEmptyString(entry.group)
@@ -713,38 +710,52 @@ export function createHostsProbe({
     }
   }
 
-  async function codexPreflight(models, selections, unselected, hasTargets) {
+  async function codexPreflight(models, selections, hasTargets) {
     const checks = []
-    const block = (check, summary, remediation) => checks.push({ check, severity: 'block', summary, remediation })
-    const choose = 'Save a visible Codex model and its reasoning effort on the node or cycle.'
-    for (const id of unselected) {
-      block('model-unselected', `host "codex" requires an explicit model, and node "${id}" resolves none: no layer of the settings chain states a model for this host`, choose)
-    }
-    if (hasTargets && ((!models.length && !unselected.length) || models.some(id => !selections.some(s => s.model === id)) ||
-        selections.some(s => !nonEmptyString(s.effort)))) {
-      block('codex-selection-required', 'Codex dispatch requires both an explicit model and effort.', choose)
-    }
     const doors = (await discover()).filter(entry => entry.codexV1)
     if (doors.length !== 1) {
-      block('codex-desktop-unavailable', 'Codex dispatch requires exactly one live shared desktop. A local catalog alone cannot open a chat.',
-        'Open Codex through the SuperWorker shared launcher and check its connection.')
+      checks.push({
+        check: 'codex-desktop-unavailable',
+        severity: 'block',
+        summary: 'Codex dispatch requires exactly one live shared desktop. A local catalog alone cannot open a chat.',
+        remediation: 'Open Codex through the SuperWorker shared launcher and check its connection.',
+      })
       return checks
+    }
+    if (!doors[0].capability.capabilities.includes('auto-start')) {
+      checks.push({
+        check: 'codex-auto-start-required',
+        severity: 'block',
+        summary: 'This shared Codex desktop only supports creating empty chats.',
+        remediation: 'Update the Codex launcher and plugin together.',
+      })
+      return checks
+    }
+    if (!hasTargets || (models.length === 0 && selections.length === 0)) {
+      return [{ check: 'host-reachable', severity: 'ok', summary: 'The shared Codex desktop is available.' }]
     }
     const catalog = await fetchModels(doors[0])
-    if (!catalog.supported || !catalog.complete || !catalog.models.length) {
-      block('codex-catalog-unavailable', 'The shared Codex desktop did not return a complete model catalog.', 'Check the shared desktop connection.')
-      return checks
+    if (!catalog.supported || !catalog.complete) {
+      return [{ check: 'model-catalog-unavailable', severity: 'warn', summary: 'The shared Codex desktop did not return a complete model catalog.' }]
     }
-    if (!hasTargets) return [{ check: 'host-reachable', severity: 'ok', summary: 'The shared Codex desktop is available.' }]
     for (const { model, effort } of selections) {
-      if (!nonEmptyString(effort)) continue
       const entries = catalog.models.filter(entry => entry.id === model)
-      if (entries.length !== 1 || !entries[0].efforts?.includes(effort)) {
-        block('codex-selection-unavailable', `The shared Codex desktop cannot confirm "${model}" with effort "${effort}".`, choose)
+      if (entries.length !== 1) {
+        checks.push({
+          check: 'model-unknown',
+          severity: 'warn',
+          summary: `host "codex" does not list "${model}" in its complete catalog`,
+        })
+      } else if (nonEmptyString(effort) !== null && Array.isArray(entries[0].efforts) && !entries[0].efforts.includes(effort)) {
+        checks.push({
+          check: 'model-effort-unknown',
+          severity: 'warn',
+          summary: `host "codex" serves "${model}" without the configured effort ${JSON.stringify(effort)}`,
+        })
       }
     }
-    if (!checks.length) checks.push({ check: 'codex-pending-visible', severity: 'warn',
-      summary: 'The shared Codex desktop and selection are available. Confirm the new chat is visible before sending.' })
+    if (!checks.length) checks.push({ check: 'codex-ready', severity: 'ok',
+      summary: 'The shared Codex desktop and selection are available.' })
     return checks
   }
 
@@ -772,7 +783,7 @@ export function createHostsProbe({
     if (host === 'codex') {
       const hasTargets = Array.isArray(input.nodeIds) ? input.nodeIds.length > 0 : Boolean(models.length || selections.length || unselected?.length)
       try {
-        return await codexPreflight(models, selections, unselected ?? [], hasTargets)
+        return await codexPreflight(models, selections, hasTargets)
       } catch {
         return [{ check: 'probe-error', severity: 'block', summary: 'Could not verify the shared Codex desktop and its model catalog.' }]
       }

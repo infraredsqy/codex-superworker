@@ -75,7 +75,7 @@ node install/install.mjs upgrade --from "<新版发布件>" --root "<安装根>"
 
 终态与恢复指引：
 
-- `completed` / `shared-connected`：升级（或 `reopen-only` 复核）、注册与可选重开+只读诊断（`diagnostics/diagnose.mjs --state-root <root>/state --expect shared --json <diagOut>`）完成；聊天可见仍须用户现场确认。
+- `completed` / `shared-connected` 表示升级（或 `reopen-only` 复核）、注册及所选重开步骤已完成。重开时会运行只读连接诊断。桌面侧栏呈现属于独立的实机验收。
 - `already-running`：退出清理期间或切换/重开前检测到人已重开或 CLI 在场；**保留现有窗口、绝不强杀、不再升级或二次打开**，`currentEntry` 明确区分 `normal-entry` / `shared-entry` / `cli-active`。
 - `check-desktop`：已**只打开一次**自建共享入口，但诊断 `checks.connection.status` 非 `shared-service-available`；查看 `--diag-out`，勿盲目重复打开。
 - `expired`：原桌面进程在 `--wait-timeout-ms` 内未退出；未做任何改动。

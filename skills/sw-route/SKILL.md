@@ -4,8 +4,6 @@ description: 手动维护依赖图：退一步对齐需求，拆分为节点、�
 disable-model-invocation: true
 ---
 
-> **Codex 规划入口边界（本插件生产入口，优先于下文）**　管线读写只用 `superworker` 工具，传绝对工作区 `cwd`。先查 `plan`、`hosts`、`hosts --models <host>`。允许工作区内 `cycle create`、`dag add`、`dag depend`、`node docs`、`config set`、`hold`。其余写入以工具帮助为准。不得自行初始化、绕过工具、代替用户审批或扩大提交、推送、委派权限。用户同意管线后以 `authorize: {cycle}` 调用一次 `advance <cycle>`。单节点 `dispatch <cycle>` 仅用 `authorize: {node}`。新 Codex 聊天须用户看见并同意后才可 `--visible`。只有带交付令牌的执行聊天能对本节点 `handoff` 和 `settle`。管线节点结算时由宿主接力，禁止另发 `advance`。结果不明先核对，不轮询、不重发。
-
 # sw-route
 
 > 触发方：用户（`/sw-route`）
@@ -34,7 +32,7 @@ disable-model-invocation: true
 ### 第一步：读上下文
 
 1. 读项目 `docs/` 与相关规格文档。
-2. **工作区检查**　没有 `.superworker/` 时停止并请用户确认工作区和初始化安排。
+2. **冷启动初始化**：若当前工作区无 `.superworker/` 台账，先执行 `init`（工作区根目录有歧义时先向用户确认）。
 3. **核对配置与任务匹配度**：
    - 运行 `config describe --verbose`（查未激活旋钮加 `--all`，查单项用 `config get <键…>`）一次读齐生效旋钮、合法取值与 `guides:` 路径。
    - **每次建图或开新线 / 节点时，双向核对生效配置与本批任务性质是否匹配**（如非代码任务沿用 `code = on`，或非代码工作区开脚本/代码任务沿用 `code = off`），发现错配留待第三步显式确认，禁止静默沿用。
@@ -95,8 +93,6 @@ disable-model-invocation: true
 
 ### 第四步：落地
 
-> 通过 `dag add --cycle` 建点并归线，用 `dag depend` 连边，`node docs` 写规格。只做已批准的变更。
-
 管线命令统一经 `superworker` 工具调用（传 `word`、`args`，查手册传 `help: true`）；互不依赖的调用可同消息批量发出，参数以 `dag --help` 为准。
 
 - **执行「现在就做」**：按 [`../shared/subagents.md`](../shared/subagents.md) 检查并发上限后派 subagent 执行（**subagent 只改文件，不提交**）。常见类型：文档追平现状（`code = on && doc_sync = on` 时按 `guides:` 中 `code.md` 同目录 `doc-sync.md` 执行）、零行为小改、一次性探针、盘点复现、仓库卫生、`config set`、记录债、选型对比回填 spec。
@@ -105,11 +101,11 @@ disable-model-invocation: true
 
 ### 第五步：收尾
 
-先确认用户是否同意运行整条管线，见 [启动说明](docs/cycle-launch.md)。
-- **同意起跑**　核对依赖、宿主、模型、力度和并发，查看 `advance <cycle> --preview`，明确授权后调用一次 `advance <cycle>`。下一棒由执行宿主接力。
-- **仅规划**　回报拓扑和待确认项，停在预览。
+先看是否立刻起跑（默认起跑，除非用户说明「先别跑」）：
+- **立刻起跑（默认）**：**读 [`docs/cycle-launch.md`](docs/cycle-launch.md)**，严格按「落线 → 提交 → `plan` / `preflight` 校验 → 起跑 / 交钥匙」执行。
+- **暂不起跑**：跳过落线与起跑，完成下方提交并回报拓扑与提交 SHA。
 
-**提交范围**　仅处理用户已授权的产物。`.superworker/` 属本机台账，不纳入项目仓库。
+**提交**：仅提交「现在就做」的项目产物（`docs:` / `style:` / `chore:`）。`.superworker/` 属本机台账（`init` 已写入 `info/exclude`），绝不 `git add` 进项目仓库；记录历史使用 `.superworker/.git`。
 
 ## 查询模式
 

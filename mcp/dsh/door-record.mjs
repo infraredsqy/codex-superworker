@@ -24,8 +24,9 @@ export const DSH_DOOR_KIND = 'superworker-dsh-door'
 export const UNIFIED_DOOR_KIND = 'superworker-door'
 /** The host word a unified door record must name to count as a DSH door. */
 export const DSH_HOST_WORD = 'dsh'
-/** The only loopback address a door record may name (legacy `host` / unified `address`). */
+/** The loopback addresses a door record may name (legacy `host` / unified `address`). */
 export const DOOR_LOOPBACK = '127.0.0.1'
+const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', 'localhost'])
 /** The door protocol versions this adapter speaks. */
 export const SUPPORTED_DOOR_PROTOCOL_VERSIONS = new Set(['1'])
 /** The floor under a door token: the writer mints 32 random bytes, so anything shorter is not a door token. */
@@ -83,14 +84,14 @@ export function validateDoorRecord(value, path) {
     profile = value.profile
   } else {
     if (value.host !== DSH_HOST_WORD) return fail(`host is not ${DSH_HOST_WORD}`)
-    if (value.address !== DOOR_LOOPBACK) return fail('address is not the loopback 127.0.0.1')
+    if (!LOOPBACK_ADDRESSES.has(value.address)) return fail('address is not a loopback address')
     if (value.profile !== undefined && (typeof value.profile !== 'string' || value.profile.length === 0)) {
       return fail('profile is not a non-empty string')
     }
     profile = typeof value.profile === 'string' && value.profile.length > 0 ? value.profile : 'web'
   }
   if (!Number.isInteger(value.port) || value.port < 1 || value.port > 65_535) return fail('port is out of range')
-  if (isLegacy && value.host !== DOOR_LOOPBACK) return fail('host is not the loopback 127.0.0.1')
+  if (isLegacy && !LOOPBACK_ADDRESSES.has(value.host)) return fail('host is not a loopback address')
   if (typeof value.token !== 'string' || value.token.length < DOOR_TOKEN_MIN_LENGTH) {
     return fail(`token is shorter than ${DOOR_TOKEN_MIN_LENGTH} characters`)
   }
@@ -106,7 +107,7 @@ export function validateDoorRecord(value, path) {
       pid: value.pid,
       profile,
       port: value.port,
-      host: DOOR_LOOPBACK,
+      host: isLegacy ? value.host : value.address,
       token: value.token,
       startedAt: value.startedAt,
     },

@@ -12,7 +12,7 @@
 
 - `entry` 入口可用：⑥实例判定——指针、记录、状态门、启动器进程存活、记录的桌面 PID。「桌面在线」只到「启动器活着且记录了已校验的桌面 PID」，不宣称窗口可见。
 - `connection` 连接已建立：经 CLI 自带 per-client proxy 桥加入**已在运行**的共享服务，initialize 钉死 codexHome、`server/diagnostics` 比对记录 PID、版本绑定。
-- `visibility` 聊天可见：固定未知，建议字段写明由用户现场确认。
+- `visibility` 固定为未知。侧栏呈现需在桌面实机验收时观察。
 - `nativeTools` 原生工具可用：⑦三层判据（安装件在位、当前连接注册面出现已连接的 `codex_app`、线程上可列出并实际调用），三者缺一即「受限」，fail-closed；诊断不建线程，第三层结构性无法证明，理由如实写明。
 
 连接绑定通过后另有**一次只读轮次快照**（`turns`，建议性检查项）：`thread/list` 一页加对非 idle 线程的 `thread/read`。单次快照见到 `inProgress` **只说明存在进行中的轮次**，不得触发 `identity-mismatch`、搁浅结论、建议接管或中断——`identity-mismatch` 仅保留给真实的连接身份冲突（应答的 `codexHome` 或服务 PID 与记录不符）。无关联证据时 `turns` 落 `unverified`（`known: false`，`classification.kind='insufficient-evidence'`），明确列出缺少的三类信号（进展变化、审批状态、审批人在线状态）并输出保守提示（请先回原聊天确认进展或待处理审批，确认前请勿中断），正常连接下的 `overall` 保持 `shared-service-available`。只有可核验的关联证据才分别显示**正常执行**（`running`）、**等待你的审批**（`awaiting-approval`，需 `requestId`/`threadId`/`turnId` 关联到当前活跃轮次）或**可能已停滞**（`suspected-stall`，需跨时段有序区间 `fromAt < toAt` 的无进展证据**且**确认审批人不可达；保持 `unverified` 而非 `identity-mismatch`）。不增设超时猜测、后台采样或伪造审批状态；零活动且覆盖完整落 `shared-service-available`（`idle`），覆盖不全落 `unverified`（`incomplete-coverage`），扫描失败落 `unverified`（`scan-error`）。红线：诊断**绝不**创建、`thread/resume`、接管、审批或 `turn/interrupt`——resume 会把悬起审批请求投给诊断客户端，而会话库对服务端请求自动回 -32601，等于替用户取消审批。

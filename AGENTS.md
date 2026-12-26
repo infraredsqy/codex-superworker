@@ -17,13 +17,10 @@
 - **不修改原入口**：原桌面快捷方式 / `.app` / `.desktop` 只读校验，安装器只创建本安装自建的一个共享入口。
 - **不静默提权**：全部用户级安装，无需管理员权限；不要写全局环境变量或改写用户 `config.toml` 的其他内容。
 - **不强杀日常桌面**：运行中启动器会拒绝升级或卸载；必须由用户完全退出桌面后再继续。
-- **不代替用户确认或审批、不自动重发**：
-  - 聊天侧栏是否出现（**可见确认**，`--visible`）必须由用户本人看到后同意；
-  - 任务执行期间的工作区审批弹窗（**执行审批**，`on-request` / `user`）必须由用户本人决定接受或拒绝；
-  - 授权派发接单回执不代表任务完成，回执不明时保持待核对，绝不自动重发或轮询；
-  - 遇到 `--purge-drift`、原入口变化、真实身份冲突（`identity-mismatch`）、`version-drift`、切换中断（`switch-journal.json`）、未知状态、未实测平台或非 Windows 上请求 `--after-exit`，必须停下请用户介入。
+- **由宿主处理执行审批**。派发给 Codex 的节点会在共享桌面创建聊天并发送首轮。工作期间若出现执行审批弹窗，由用户本人决定。回执不明时记录正常 `relay-fault`，不自动重发或轮询。
+- 遇到 `--purge-drift`、原入口变化、真实身份冲突（`identity-mismatch`）、`version-drift`、切换中断（`switch-journal.json`）、未知状态、未实测平台或非 Windows 上请求 `--after-exit`，必须停下请用户介入。
 - **只读诊断绝不认领或中断轮次**：诊断工具不会启动日常服务、不会创建会话、不会 `thread/resume` 或 `turn/interrupt`。单次 `inProgress` 快照只能说明有进行中的轮次，不是故障或搁浅证据；按保守提示先请用户回原聊天确认，**不要因此建议退出、重装或中断**。
-- **按批准范围运行**　使用 `advance <cycle> --preview` 只读预览。用户明确同意后，`advance <cycle>` 附 `authorize: {cycle}` 交 Core 推进一波。每一棒由执行宿主结算并接力。暂停、恢复、待核对处理见[接力约定](docs/cycle-advance-contract.md)。
+- **三宿主对等**：`superworker` 工具直接透传 `superworker-core` 的全部词（无命令白名单、无 `authorize`/`delivery` 私有参数、无 `settle` 隐式接力）。管线推进与接力语义与 DSH、Antigravity 一致，见[接力约定](docs/cycle-advance-contract.md)。
 
 ## 文件与文档索引
 
@@ -39,7 +36,7 @@
 | [docs/desktop-launcher.md](docs/desktop-launcher.md) | 共享启动器工程说明与生命周期语义 |
 | [docs/diagnostics.md](docs/diagnostics.md) | 环境诊断工程说明、保守提示口径与只读红线 |
 | [diagnostics/README.md](diagnostics/README.md) | 诊断命令参数、九态明细与复跑命令 |
-| [docs/desktop-session.md](docs/desktop-session.md) | 桌面共享会话与两步交付说明 |
+| [docs/desktop-session.md](docs/desktop-session.md) | 桌面共享会话与自动首轮交付说明 |
 | [docs/dsh-dispatch.md](docs/dsh-dispatch.md) | DSH 本机派单适配器说明 |
 | [docs/antigravity-dispatch.md](docs/antigravity-dispatch.md) | Antigravity 本机派单通道说明 |
 | [docs/host-differences.md](docs/host-differences.md) | 技能与上游 DSH 版本的宿主差异说明 |

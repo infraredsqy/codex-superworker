@@ -30,8 +30,8 @@ test('every delivered skill matches the upstream same-language skill set and all
     assert.ok(existsSync(join(upstream, origin)), `${method} origin exists upstream`)
     const text = readFileSync(join(REPO_ROOT, entry.path), 'utf8')
     assert.ok(text.startsWith('---\nname: '), `${method} keeps frontmatter at the file start`)
-    assert.match(text, /Codex 规划入口边界（本插件生产入口，优先于下文）/, `${method} carries the planning-entry banner`)
-    assert.ok(entry.adaptations.includes('banner:planning-entry'))
+    assert.doesNotMatch(text, /Codex 规划入口边界/, `${method} ships pure upstream without defensive banner`)
+    assert.equal(entry.adaptations, undefined)
   }
   assert.deepEqual(skillEntries.map((entry) => entry.path.slice('skills/'.length, -'/SKILL.md'.length)).sort(), [
     'sw-conduct', 'sw-instruct', 'sw-issue-discuss', 'sw-issue-repair', 'sw-issue-scan',
@@ -64,45 +64,16 @@ test('every delivered skill matches the upstream same-language skill set and all
   assert.equal(manifest.upstream.version, pkg.version)
 })
 
-test('the generated route and conduct guides describe peer relay and separate decision scopes', () => {
+test('the generated route and conduct guides match upstream verbatim', () => {
   const route = readFileSync(join(REPO_ROOT, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/SKILL.md'), 'utf8')
-  assert.match(route, /用户是否同意运行整条管线/)
-  assert.match(route, /advance <cycle> --preview/)
-  assert.match(route, /授权后调用一次/)
-  assert.match(route, /没有 `\.superworker\/` 时停止/)
-  assert.match(route, /node docs/)
-  assert.match(conduct, /结算后由工具调用一次 Core/)
-  assert.match(conduct, /禁止重复调用 `advance`/)
-  assert.match(conduct, /不自动推送/)
-  assert.match(conduct, /没有交付令牌时只汇报/)
-  assert.match(conduct, /你自己完成实施、核验/)
-  assert.doesNotMatch(conduct, /先执行一次 `init`/)
+  assert.doesNotMatch(route, /Codex 规划入口边界/)
+  assert.doesNotMatch(conduct, /禁止重复调用 `advance`/)
+  assert.doesNotMatch(conduct, /没有交付令牌/)
+  assert.match(conduct, /advance --cycle/)
   const state = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/conduct-state.md'), 'utf8')
-  assert.match(state, /成功结算后由工具调用一次 Core/)
-  assert.doesNotMatch(state, /git push.*→.*advance|cycle retry .*--drop/)
-  const git = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/git-and-worktree.md'), 'utf8')
-  assert.match(git, /先协调暂停该线/)
-  assert.doesNotMatch(git, /执行 `advance --cycle/)
-  assert.equal(manifest.overlays.replacements.length, 6)
-  for (const lang of ['zh','en']) {
-    for (const { target } of manifest.overlays.replacements) {
-      const rel = target.replace(/^skills\//, '')
-      const guide = readFileSync(join(REPO_ROOT, 'overlays', lang, rel), 'utf8')
-      assert.doesNotMatch(guide, /execute-only-v1|cycle grant|desktop-launcher-relay|--stop|phase 1|第一阶段/)
-      assert.doesNotMatch(guide, /```pwsh/)
-      if (lang === manifest.language) {
-        assert.equal(guide, readFileSync(join(REPO_ROOT, 'skills', rel), 'utf8'))
-        const entry = manifest.files.find(item => item.path === 'skills/' + rel)
-        assert.ok(entry.adaptations.some(id => id.startsWith('overlay:')))
-      }
-      if (rel.endsWith('cycle-launch.md')) {
-        for (const word of ['advance <cycle> --preview','cycle pause','cycle resume','--visible','authorize','node','cycle']) {
-          assert.ok(guide.includes(word), lang + ' launch guide needs ' + word)
-        }
-      }
-    }
-  }
+  assert.match(state, /cycle retry/)
+  assert.equal(manifest.overlays.replacements.length, 0)
 })
 
 test('complete activation guides ship verbatim with the vendored plugins and their declared paths exist', () => {

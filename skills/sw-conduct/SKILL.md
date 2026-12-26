@@ -4,8 +4,6 @@ description: 指挥一个 DAG 节点从准备跑到收尾：通过 config descri
 disable-model-invocation: true
 ---
 
-> **Codex 规划入口边界（本插件生产入口，优先于下文）**　管线读写只用 `superworker` 工具，传绝对工作区 `cwd`。先查 `plan`、`hosts`、`hosts --models <host>`。允许工作区内 `cycle create`、`dag add`、`dag depend`、`node docs`、`config set`、`hold`。其余写入以工具帮助为准。不得自行初始化、绕过工具、代替用户审批或扩大提交、推送、委派权限。用户同意管线后以 `authorize: {cycle}` 调用一次 `advance <cycle>`。单节点 `dispatch <cycle>` 仅用 `authorize: {node}`。新 Codex 聊天须用户看见并同意后才可 `--visible`。只有带交付令牌的执行聊天能对本节点 `handoff` 和 `settle`。管线节点结算时由宿主接力，禁止另发 `advance`。结果不明先核对，不轮询、不重发。
-
 # sw-conduct
 
 > 触发方：用户（`/sw-conduct <节点 id 或关键词>`）或管线派发（调用行带 `[pipeline]`）
@@ -19,7 +17,7 @@ disable-model-invocation: true
 1. **不造节点、不动图**：需要拆节点或改图时停手，回到 `sw-route`。
 2. **不改 `intention.md`，不篡改 `spec.md` 范围**：`intention.md` 严格只读（仅用户可改）；`spec.md` 作为契约不改目标与范围，仅当现状数字/清单过期时刷新现值（老节点无 `intention.md` 时，`spec.md` 视同 `intention.md` 严格只读）。若发现需求本身站不住，停手交用户。
 3. **不亲自读/改工作区产物**：了解细节时派 subagent 并写清路径和问题。**`light` 节点例外**（见「重量」）。
-4. **只派一层 subagent**　遵守委派权限。执行本节点，结算后由宿主接力。不得手动再派下一棒。
+4. **只派一层 subagent**：你派出的 subagent 严禁继续往下派。管线接力通过宿主开启新会话完成——计划返回 `dispatch` 时你交票即止，由宿主开启下一棒。
 
 ### 模式（`mode`）
 
@@ -65,7 +63,7 @@ disable-model-invocation: true
 
 ## 准备
 
-核对当前工作区和台账。若 `.superworker/` 缺失或初始化不完整，请报告并停止。
+先确认当前工作区在项目根（`.superworker/` 的父目录）；若 `.superworker/` 尚未初始化（缺 `.gitignore` 与 `.gitattributes`），先执行一次 `init`。
 
 ### 0. 同步
 
@@ -142,22 +140,20 @@ disable-model-invocation: true
 
 按顺序执行以下 9 步（仅第 1、2 步并行）：
 
-> Codex 交付消息指定节点与工作区。先完成核验及所需清理，再交票。第 6 步可能立即启动依赖节点。无法完成必要前置工作时说明阻塞，勿报告成功。
-
 | 步骤 | 动作 |
 |---|---|
 | 1. 收尾前指南动作 | 若已加载的指南声明了收尾前动作，按指南执行；否则跳过 |
 | 2. 写 `run.md` | 在主树写 `.superworker/nodes/<uuid>/run.md`（四节：做了什么、自主决策清单、已知未解决项、已核事实 + 改动清单与报告路径；若有第 1 步产物一并补入）。「已核事实」仅记录本轮运行事实（工作树路径、出口分支、验证读数、项目约定、已加载指南路径），不抄录 `config` 配置值 |
-| 3. 提交 / 合回 | 仅在用户许可和项目规则内操作，必要变更在交票前完成 |
+| 3. 提交 / 合回 | 按激活指南完成合回与提交；若无隔离分支要求且处于 git 仓库，直接提交（非 git 工作区跳过） |
 | 4. 最终核验 | 按激活指南与 `spec.md` 完成判定逐条核验交付物、命令读数与格式标准 |
 | 5. 自查 | 核对指令清单无遗漏；交付物、报告集、`.superworker/nodes/<uuid>/temp/` 各归其位（`temp/` 永不进版本库） |
-| 6. 关节点 | 执行聊天按[收尾指南](docs/close-and-handoff.md)带 `delivery` 先 `handoff`，再 `settle`。管线节点成功结算后由工具调用一次 Core |
-| 7. 提交记录 | 只按明确授权处理本节点记录，不纳入并发节点的修改 |
-| 8. Push | 不自动推送，涉及发布或远端写入须另有授权 |
-| 9. 推进 | 读取结算回执和下一步，禁止重复调用 `advance`。不明回执交人工核对 |
+| 6. 关节点 | 仅 `[pipeline]` 派发执行：`handoff --form` → `handoff` → `settle`（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)）；若激活指南要求 `settle` 后清理，务必在 `advance` 前完成 |
+| 7. 提交记录 | 若存在 `.superworker/.git`，提交关节点产生的图、cycle 与交接单（否则记录留在本机） |
+| 8. Push | 若当前处于 git 仓库且存在远端，推送所有应推提交（遇冲突先还原现场再上报）；**全部推成功后才进入第 9 步** |
+| 9. 推进 | 执行 `advance --cycle <cycle> --json` 并按返回的 `action` 收手或提示（详规见 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)） |
 
 - **进入第 6 步前，读 [`docs/close-and-handoff.md`](docs/close-and-handoff.md)**，获取 `handoff -o` 读数口径、`checkpoint` / 维护节点 / `failed` & `stopped` 及 `advance` 动作处理。
-- **手动触发**　没有交付令牌时只汇报本次任务结果，跳过第 6、9 步。
+- **手动触发（无 `[pipeline]`）**：跳过第 6、9 步，完成提交推送并向用户汇报产物位置即可。
 - **面向用户的停点沟通**：仅在需要人类介入或等待用户拍板时（`manual` 模式对话、`checkpoint` 停点、`auto` 遇到卡死或需求冲突上报）读取并遵守 [`../shared/talking.md`](../shared/talking.md)。`auto` 模式下派发 subagent 等唤醒、以及正常跑完收尾，无需读取 `talking.md`。
 
 ## 参照与反模式

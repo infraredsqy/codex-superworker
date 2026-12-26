@@ -1,28 +1,12 @@
 /**
- * The planning-side node-document helper: the one write the single MCP tool performs itself,
- * because the shared engine has no word for it. Upstream, the routing skill writes each node's
- * `intention.md` / `spec.md` straight after `dag add --from-file` returns the fresh ids; a Codex
- * host has only the one audited tool, so the same step runs through it as
- * `{ word: "node", args: ["docs"], cwd, docs: { <nodeId>: { intention?, spec? } } }`.
- *
- * The write is a planning-surface write with the same guarantees as the engine words behind it:
- * it only ever touches `.superworker/nodes/<id>/` under the project root the caller's `cwd`
- * resolves to, it only accepts nodes that exist on the graph and have not started (not held by
- * any line, walked in no line's path, not completed — the same seam `dag split` refuses past), a
- * payload naming one unknown or started node refuses the whole call before a byte moves, and
- * nothing here opens a session, claims a node or dispatches anything.
+ * The planning-side node-document helper: `node docs` writes node `intention.md` / `spec.md`
+ * files under `.superworker/nodes/<id>/` for callers that only expose the single `superworker` tool.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-/** The two node documents a docs entry may carry; any other key is a typo the call refuses for. */
 const DOC_FIELDS = Object.freeze(['intention', 'spec'])
 
-/**
- * Validate one raw `docs` tool argument. Returns `{ ok: false, error }` for anything but a plain
- * object mapping node ids to plain objects whose only optional keys are `intention` / `spec`
- * holding non-empty strings; on success returns the entries in payload order.
- */
 export function validateDocsPayload(docs) {
   if (docs === null || typeof docs !== 'object' || Array.isArray(docs)) {
     return { ok: false, error: 'docs must be a JSON object mapping node ids to { intention?, spec? }' }
@@ -62,7 +46,6 @@ export function validateDocsPayload(docs) {
   return { ok: true, entries }
 }
 
-/** Read a JSON file, folding an unreadable or non-object record into one refusal for the call. */
 function readJsonObject(path, label) {
   let parsed
   try {
@@ -76,42 +59,14 @@ function readJsonObject(path, label) {
   return { ok: true, value: parsed }
 }
 
-/** The ids one line holds right now, reading both on-disk holding shapes ({id} items and bare ids). */
-function holdingIdsOf(record) {
-  const holding = record.holding
-  if (!Array.isArray(holding)) return []
-  return holding.flatMap((item) => {
-    if (typeof item === 'string') return [item]
-    if (item !== null && typeof item === 'object' && typeof item.id === 'string') return [item.id]
-    return []
-  })
-}
-
-/** The node ids one line's path already walked (a step is `{ node: <id> }`). */
-function walkedIdsOf(record) {
-  const path = record.path
-  if (!Array.isArray(path)) return []
-  return path.flatMap((step) => (step !== null && typeof step === 'object' && typeof step.node === 'string' ? [step.node] : []))
-}
-
-/**
- * Resolve one raw id against the graph: the exact key wins, otherwise a unique prefix resolves
- * the way the engine's own id reading does; zero or several matches refuse.
- */
 function resolveNodeId(rawId, nodes) {
   if (Object.hasOwn(nodes, rawId)) return { ok: true, id: rawId }
   const matches = Object.keys(nodes).filter((key) => key.startsWith(rawId))
   if (matches.length === 1) return { ok: true, id: matches[0] }
-  if (matches.length === 0) return { ok: false, error: `node "${rawId}" is not on this workspace's graph; run dag list to see the ids, and pass the full id dag add returned` }
+  if (matches.length === 0) return { ok: false, error: `node "${rawId}" is not on this workspace's graph; run dag list to see the ids` }
   return { ok: false, error: `node "${rawId}" is ambiguous: it prefixes ${matches.slice(0, 4).join(', ')}${matches.length > 4 ? `, and ${matches.length - 4} more` : ''}` }
 }
 
-/**
- * Run one `node docs` call against an already-resolved project root. Every entry is validated and
- * gated before the first byte lands; the answer text reports each document with its absolute path
- * and byte count. Returns `{ ok: true, text }` or `{ ok: false, error }` (the caller turns an
- * error into a tool error that states nothing was written).
- */
 export function runNodeDocs({ projectRoot, docs }) {
   const validated = validateDocsPayload(docs)
   if (!validated.ok) return validated
@@ -122,36 +77,14 @@ export function runNodeDocs({ projectRoot, docs }) {
   if (nodes === null || typeof nodes !== 'object' || Array.isArray(nodes)) {
     return { ok: false, error: `the graph record at ${join(recordDir, 'ideas.json')} carries no nodes table` }
   }
-  const state = readJsonObject(join(recordDir, 'state.json'), 'line (state.json)')
-  if (!state.ok) return state
-  const cycles = Array.isArray(state.value.cycles) ? state.value.cycles : []
 
-  // Gate every entry first: node present, not completed, held by no line, walked in no path —
-  // the same "not started yet" seam the engine's own graph surgeries refuse past. One bad entry
-  // refuses the whole call, so a batch of documents lands whole or not at all.
   const resolved = []
   for (const entry of validated.entries) {
     const target = resolveNodeId(entry.id, nodes)
     if (!target.ok) return target
-    const record = nodes[target.id]
-    const status = typeof record?.status === 'string' && record.status !== '' ? record.status : 'todo'
-    if (status === 'completed') {
-      return { ok: false, error: `node ${target.id} is already delivered (status=completed); its planning documents are history and this entry refuses to rewrite them` }
-    }
-    for (const cycle of cycles) {
-      if (!(cycle !== null && typeof cycle === 'object')) continue
-      const cycleId = typeof cycle.id === 'string' ? cycle.id : '(unknown line)'
-      if (holdingIdsOf(cycle).includes(target.id)) {
-        return { ok: false, error: `node ${target.id} is held by cycle "${cycleId}" right now: the work is in hand, so its planning documents refuse to change under the worker` }
-      }
-      if (walkedIdsOf(cycle).includes(target.id)) {
-        return { ok: false, error: `node ${target.id} has already been walked in cycle "${cycleId}"'s path; its planning documents refuse to change after the fact` }
-      }
-    }
     resolved.push({ ...entry, id: target.id })
   }
 
-  // Nothing refused: write the documents, one UTF-8 file per provided field.
   const lines = []
   let documents = 0
   for (const entry of resolved) {
@@ -174,45 +107,25 @@ export function runNodeDocs({ projectRoot, docs }) {
   const text = [
     `node docs: wrote ${documents} document(s) for ${resolved.length} node(s)`,
     ...lines,
-    'planning documents only: nothing was claimed, no session was opened, nothing was dispatched',
   ].join('\n')
   return { ok: true, text }
 }
 
-/** The plugin-authored usage page for `node` / `node docs` (the engine has no word here). */
 export function nodeHelpText(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
     return [
       'usage: node docs  (with the tool\'s `docs` field)',
       '',
-      'Write the planning documents of graph nodes: `docs` maps node id -> { "intention"?, "spec"? },',
-      'each a non-empty markdown body written to `.superworker/nodes/<id>/intention.md` / `spec.md`.',
-      'Every named node must exist on the graph and not have started yet (todo or shelved, held by no',
-      'line, walked in no line\'s path, not completed); one bad id or one bad field refuses the whole',
-      'call before a byte moves. The write stays inside the workspace passed in `cwd`; `--project` may',
-      'only repeat that workspace. Run it right after `dag add --from-file` returns the fresh ids.',
-      'This word is the Codex plugin\'s own planning helper: the bundled upstream engine has no `node`',
-      'word, so the page above is the whole truth — there is no upstream reference below.',
-      'Planning documents only: nothing is claimed, no session is opened, nothing is dispatched.',
+      'Write node markdown documents: `docs` maps node id -> { "intention"?, "spec"? },',
+      'written to `.superworker/nodes/<id>/intention.md` / `spec.md`.',
+      'Every named node must exist on the graph.',
     ].join('\n')
   }
   return [
     'usage: node docs（配合工具的 `docs` 字段使用）',
     '',
-    '写入图节点的规划文档：`docs` 以节点 id 为键，值为 { "intention"?, "spec"? }，两个字段都是',
-    '非空 Markdown 正文，分别落到 `.superworker/nodes/<id>/intention.md` 与 `spec.md`。',
-    '每个点名的节点必须已在图上且尚未开跑（todo 或 shelved，未被任何线认领、未走过任何线的',
-    'path、未交付）；一个坏 id 或一个坏字段会在落盘前拒绝整次调用。写入只作用于 `cwd` 指定的',
-    '工作区；`--project` 只能重复该工作区。通常紧跟 `dag add --from-file` 返回的新 id 一起调用。',
-    '本词是 Codex 插件自己的规划辅助词：随包上游引擎没有 `node` 词，本页即全部语义，下方没有',
-    '上游参考可附。只写规划文档：不认领、不开会话、不派发。',
-  ].join('\n')
-}
-
-export function advanceHelpText(language = 'zh') {
-  const usage = 'usage: advance <cycle> [--preview] [--json]  |  advance --cycle <cycle> [--preview] [--json]'
-  return [usage, language.startsWith('en')
-    ? 'Preview reads the Core plan only. With explicit user consent pass authorize { "cycle": "<cycle>" } to run Core advance once. The executing host settles its own node and passes work on. Desktop creation waits for visible confirmation. Use cycle pause or cycle resume with the same cycle authorization shape. A pause leaves active work alone.'
-    : '使用 --preview 只读查看共享计划。用户同意运行管线后，传 authorize { "cycle": "<cycle>" } 调用一次 Core advance。各宿主在自己的节点结算后接力。桌面聊天仍需本人确认可见。暂停或恢复用 cycle pause 或 cycle resume，并在本次请求中点名授权该线。暂停不会取消在途任务。'
+    '写入图节点的文档：`docs` 以节点 id 为键，值为 { "intention"?, "spec"? }，',
+    '分别落到 `.superworker/nodes/<id>/intention.md` 与 `spec.md`。',
+    '每个点名的节点必须已在图上。',
   ].join('\n')
 }

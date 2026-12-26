@@ -106,16 +106,10 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
     assert.ok(entry !== undefined, `activation guide present: ${rel}`)
     assert.equal(entry.sha256, sha256(readFileSync(join(coreDir, rel))))
   }
-  // Scripted adaptations are recorded against the files they touched.
-  assert.deepEqual(byPath.get('skills/sw-route/SKILL.md').adaptations, [
-    'banner:planning-entry',
-    'zh-route-step5', 'zh-route-init', 'zh-route-landing', 'zh-route-commit',
-  ])
-  assert.deepEqual(byPath.get('skills/sw-conduct/SKILL.md').adaptations, [
-    'banner:planning-entry', 'zh-conduct-relay', 'zh-conduct-close', 'zh-conduct-commit',
-    'zh-conduct-ticket', 'zh-conduct-record', 'zh-conduct-push', 'zh-conduct-result', 'zh-conduct-manual', 'zh-conduct-entry',
-  ])
-  assert.equal(manifest.overlays.replacements.length, 6)
+  // Upstream skills sync verbatim with no scripted adaptations or overlays.
+  assert.equal(byPath.get('skills/sw-route/SKILL.md').adaptations, undefined)
+  assert.equal(byPath.get('skills/sw-conduct/SKILL.md').adaptations, undefined)
+  assert.equal(manifest.overlays.replacements.length, 0)
   assert.equal(manifest.overlays.script.path, 'scripts/host-adaptation.mjs')
 
   const cleanVerify = runNode('scripts/verify.mjs', ['--root', target, '--json'])
@@ -272,7 +266,7 @@ test('sync and pack refuse misaimed roots and unrelated content, preserving the 
   assert.equal(victimBytes().equals(readFileSync(join(REPO_ROOT, ...victimRel.split('/')))), true, 'the checkout under test stayed byte-identical through every refusal')
 })
 
-test('sync supports the English overlay set as well as Chinese', (t) => {
+test('sync supports English as well as Chinese pure upstream skills', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'sw-sync-en-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const target = join(base, 'en plugin')
@@ -281,57 +275,13 @@ test('sync supports the English overlay set as well as Chinese', (t) => {
   const manifest = JSON.parse(readFileSync(join(target, 'sync-manifest.json'), 'utf8'))
   assert.equal(manifest.language, 'en')
   assert.equal(manifest.skills.length, 9)
+  assert.equal(manifest.overlays.replacements.length, 0)
   assert.ok(manifest.skills.every((skill) => skill.lang === 'en'))
   const route = readFileSync(join(target, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(target, 'skills/sw-conduct/SKILL.md'), 'utf8')
-  assert.match(route, /Codex planning-entry boundary/)
-  assert.match(route, /advance <cycle> --preview/)
-  assert.match(route, /authorize: \{cycle\}/)
-  assert.match(route, /two-step desktop delivery/i)
-  assert.match(conduct, /The tool relays a pipeline node once after successful settlement/)
-  assert.match(conduct, /Never advance again/)
-  assert.doesNotMatch(route + conduct, /execute-only-v1|cycle grant|phase-1 boundary/)
-  assert.doesNotMatch(readFileSync(join(target, 'skills/sw-route/docs/cycle-launch.md'), 'utf8'), /```pwsh\n\s*advance --json/)
+  assert.doesNotMatch(route + conduct, /Codex planning-entry boundary|delivery token|Never advance again/)
+  assert.match(conduct, /advance --cycle/)
   assert.equal(runNode('scripts/verify.mjs', ['--root', target]).status, 0)
-})
-
-test('anchor guards refuse a missing or duplicated upstream anchor with the patch id and write nothing', (t) => {
-  const base = mkdtempSync(join(tmpdir(), 'sw-anchor-guard-'))
-  t.after(() => rmSync(base, { recursive: true, force: true }))
-  // A throw-away copy of the upstream core inputs, so the real upstream stays read-only.
-  const fixture = join(base, 'fixture-upstream')
-  const fixtureCore = join(fixture, 'packages', 'superworker-core')
-  mkdirSync(join(fixtureCore, 'dist'), { recursive: true })
-  writeFileSync(join(fixtureCore, 'dist', 'index.mjs'), '// guard fixture engine; never loaded\n')
-  cpSync(join(coreDir, 'package.json'), join(fixtureCore, 'package.json'))
-  cpSync(join(coreDir, 'plugins'), join(fixtureCore, 'plugins'), { recursive: true })
-
-  const routePath = join(fixtureCore, 'plugins', 'pipeline', 'skills', 'zh', 'sw-route', 'SKILL.md')
-  const original = readFileSync(routePath, 'utf8')
-  const anchorBlock = [
-    '先看是否立刻起跑（默认起跑，除非用户说明「先别跑」）：',
-    '- **立刻起跑（默认）**：**读 [`docs/cycle-launch.md`](docs/cycle-launch.md)**，严格按「落线 → 提交 → `plan` / `preflight` 校验 → 起跑 / 交钥匙」执行。',
-    '- **暂不起跑**：跳过落线与起跑，完成下方提交并回报拓扑与提交 SHA。',
-  ].join('\n')
-  assert.equal(original.split(anchorBlock).length - 1, 1, 'fixture starts from exactly one real upstream anchor')
-
-  // Missing anchor: upstream reworded the first line of the anchored block.
-  writeFileSync(routePath, original.replace('先看是否立刻起跑（默认起跑，除非用户说明「先别跑」）：', '先看是否立刻起跑（上游已改写的锚点）：'))
-  const missingTarget = join(base, 'missing target')
-  const missing = runNode('scripts/sync.mjs', ['--upstream', fixture, '--lang', 'zh', '--root', missingTarget, '--json'])
-  assert.notEqual(missing.status, 0)
-  assert.match(missing.stderr, /zh-route-step5/)
-  assert.match(missing.stderr, /anchor not found/)
-  assert.equal(existsSync(missingTarget), false, 'missing anchor must not create the target root')
-
-  // Duplicated anchor: the upstream block occurs twice, so the patch is ambiguous.
-  writeFileSync(routePath, original.replace(anchorBlock, `${anchorBlock}\n${anchorBlock}`))
-  const duplicateTarget = join(base, 'duplicate target')
-  const duplicate = runNode('scripts/sync.mjs', ['--upstream', fixture, '--lang', 'zh', '--root', duplicateTarget, '--json'])
-  assert.notEqual(duplicate.status, 0)
-  assert.match(duplicate.stderr, /zh-route-step5/)
-  assert.match(duplicate.stderr, /anchor occurs more than once/)
-  assert.equal(existsSync(duplicateTarget), false, 'duplicated anchor must not create the target root')
 })
 
 test('pack refuses a missing managed file or a tampered manifest without creating the output directory', (t) => {
@@ -377,7 +327,6 @@ test('repository pins LF for managed text files and git ignores none of the deli
     'README.md', 'package.json', 'plugin.json', 'mcp.json', 'sync-manifest.json',
     '.gitattributes', '.gitignore',
     'scripts/sync.mjs', 'scripts/verify.mjs', 'scripts/pack.mjs', 'scripts/host-adaptation.mjs', 'scripts/lib/sync-core.mjs',
-    'overlays/zh/sw-route/docs/cycle-launch.md', 'overlays/en/sw-route/docs/cycle-launch.md',
     'tests/sync.test.mjs', 'tests/helpers/upstream.mjs', 'docs/host-differences.md',
   ]
   const input = `${deliverables.join('\n')}\n`

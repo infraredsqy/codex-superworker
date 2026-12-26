@@ -1,15 +1,19 @@
 # Codex 的宿主适配
 
-三方共享工作区台账与 Core 规则。Codex 通过单个 `superworker` 工具处理规划、管线控制、交付和本节点结算。不同宿主保持各自的模型目录、交互方式和进程生命周期。跨宿主只交付当前任务，不要求执行端回报给固定的规划聊天。
+三方（DSH、Antigravity、Codex）完全对等，共享同一份工作区 `.superworker/` 台账与 `superworker-core` 引擎。Codex 通过单个 `superworker` 工具把 Core 的全部词直接透传给引擎，不设命令白名单，也不增加私有授权或交付参数。
 
-## 规划和执行
+## 技能同步
 
-`sw-route` 将规划写入限制在用户指定的工作区。先读 `plan`、定向查模型、落图和校验。只读预览与真实派发分开。单个节点和整线运行的授权范围见[接力约定](cycle-advance-contract.md)。工具未开放的操作不能从上游文档推断为可用。
+技能（`skills/`）直接从同语言的上游 `dsh-superworker` 原样同步，不插入宿主覆盖横幅，也不通过 `overlays/` 或文本补丁改写 `sw-route` / `sw-conduct` 等上游行为语义。执行聊天按上游 `sw-conduct` 完成任务、提交 `handoff`、`settle`、清理提交以及显式调用 `advance` 推进下一棒。
 
-`sw-conduct` 允许接到任务的聊天完成节点、验证并写报告。交接单和结算绑定该聊天的交付令牌。管线节点结算后由工具接力，执行聊天不重复发起。工具授权不会扩大提交、推送、审批或委派权限。
+`scripts/host-adaptation.mjs` 保留为空适配清单，以维持同步与校验流水线（`sync.mjs` / `verify.mjs`）结构简单一致。
 
-桌面交付采用两步确认。只有本次共享入口可以接收来自其他宿主的 Codex 节点。其他宿主无需连接 Codex 就能彼此交接，详情见[共享启动器](desktop-launcher.md)。
+## 跨宿主差异
 
-## 维护
+仅有平台接入方式本身的差异：
 
-技能从同语言的上游副本生成。宿主边界统一插入技能首页，关键步骤通过唯一原文锚点替换。中英文的启动、选型、收尾和故障指引以仓库中的覆盖文档为准。锚点缺失或重复会中止同步。上游引擎及激活指南保持原样。修改脚本或覆盖文档后重新同步并校验，避免手改生成物。
+- Codex 在本地通过 `launcher/` 共享启动器与 `mcp/desktop/executor.mjs` 接入共享 App Server。
+- Codex 技能在 UI 中以插件命名空间 `$codex-superworker:<skill>` 引用。
+- 工作区 `cwd` 若为 linked git worktree，MCP 自动解析回主仓库 `.superworker/` 台账。
+
+关于模型选择、交接与恢复的对称规则，见[平等宿主接力约定](cycle-advance-contract.md)。

@@ -32,7 +32,7 @@ import { applyPrivateAcl } from '../../launcher/platforms/win32.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
 import { createProxyTransport } from '../../mcp/desktop/transport.mjs'
 import {
-  armDispatchGuard, buildTurnInput, createDesktopThread, dispatchOnce, readServiceIdentity,
+  buildTurnInput, createDesktopThread, readServiceIdentity,
 } from '../../mcp/desktop/dispatch.mjs'
 import { startMockModel } from './helpers/lab.mjs'
 import { controlCommand, readControlInfo, writeHome } from './helpers/launcher-control.mjs'
@@ -263,17 +263,21 @@ test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/rec
     })
     const saw = () => controlCommand(info.port, `saw ${JSON.stringify({ threadId, name })}`).then((line) => line === 'saw-yes')
     await until(saw, { timeoutMs: 8000, what: 'the surrogate to observe creation and naming on the same service' })
-    const guard = armDispatchGuard({ session: dispatcher.session, threadId })
-    const result = await dispatchOnce({
-      session: dispatcher.session, threadId,
+    const started = await dispatcher.session.call('turn/start', {
+      threadId,
       input: buildTurnInput({ text: 'Reply only OK. Do not use tools or do any other work. [launcher-lab]' }),
-      expect: { model: MODEL, effort: EFFORT },
-      confirmVisible: saw,
-      guard,
-      turnTimeoutMs: 30000,
+      model: MODEL,
+      effort: EFFORT,
     })
-    assert.equal(result.status, 'completed', `dispatch status ${result.status}`)
-    guard.done()
+    const turnId = started?.turn?.id
+    assert.equal(typeof turnId, 'string')
+    const completed = dispatcher.session.recentEvents().find(
+      (e) => e.method === 'turn/completed' && e.params?.threadId === threadId && e.params?.turn?.id === turnId,
+    )?.params ?? await dispatcher.session.waitEvent('turn/completed', {
+      predicate: (e) => e.threadId === threadId && e.turn?.id === turnId,
+      timeoutMs: 30000,
+    })
+    assert.equal(completed.turn?.status, 'completed')
     assert.equal(lab.mock.requests.length, 1, 'exactly one model request')
     assert.equal(lab.mock.requests[0].model, MODEL)
     assert.equal(lab.mock.requests[0].reasoningEffort, EFFORT)

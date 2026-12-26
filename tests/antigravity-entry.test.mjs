@@ -13,7 +13,7 @@ const model = 'gemini-helium-high'
 const token = 'local-fixture-private-credential'
 const host = 'antigravity'
 
-async function rig(t, mode = 'ok') {
+async function rig(t, mode = 'ok', { requireExplicitModel = true } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'sw-ag-'))
   const root = join(home, 'sample 项目')
   const doors = join(home, 'doors')
@@ -29,7 +29,7 @@ async function rig(t, mode = 'ok') {
     const server = createServer(async (req, res) => {
       assert.equal(req.headers.authorization, 'Bearer ' + token)
       const answer = (body) => res.end(JSON.stringify({ ok: true, protocolVersion: '1', ...body }))
-      if (req.url === '/health') return answer({ pid: process.pid, host, capabilities: ['models'] })
+      if (req.url === '/health') return answer({ pid: process.pid, host, capabilities: ['models'], requireExplicitModel })
       if (req.url === '/models') return answer({ host, complete: true, models: [{ id: model }] })
       let text = ''
       for await (const chunk of req) text += chunk
@@ -67,34 +67,38 @@ async function rig(t, mode = 'ok') {
   }
   await set('host', host)
   const select = (...args) => set('model', ...args, '--host', host)
-  const line = { word: 'dispatch', args: ['demo'], authorize: { node } }
-  const audit = () => readFileSync(join(root, '.superworker', 'meta', 'antigravity-dispatch-audit.jsonl'), 'utf8')
-  return { node, root, posts, call, line, connect, select, audit }
+  const line = { word: 'dispatch', args: ['demo'] }
+  return { node, root, home, posts, call, line, connect, select }
 }
 
-test('Antigravity delivery requires a single authorization and an exact listed grade, and survives concurrent calls', async (t) => {
-  const { node, root, call, line, posts, connect, select, audit } = await rig(t)
+test('Antigravity delivery respects requireExplicitModel, deduplicates concurrent calls, and records session note', async (t) => {
+  const { node, root, call, line, posts, connect, select } = await rig(t, 'ok', { requireExplicitModel: true })
   assert.match((await call(line)).text, /model-required/)
   await select('absent')
   assert.match((await call(line)).text, /model-unconfirmed/)
-  await select(model, '--effort', 'high')
-  assert.match((await call(line)).text, /effort-unsupported/)
   await select('Google/' + model)
   assert.equal((await call({ word: 'dispatch', args: ['demo', '--dry-run'] })).error, false)
-  assert.equal((await call({ word: 'dispatch', args: ['demo'] })).error, true)
-  assert.equal((await call({ ...line, args: ['demo', '--visible'] })).error, true)
   assert.equal(posts.length, 0)
   const answers = await Promise.all([call(line), call(line, connect())])
-  assert.ok(answers.every((result) => !result.error), JSON.stringify(answers))
-  assert.equal(answers.filter((result) => result.text.includes('ag-session')).length, 1)
-  assert.match((await call(line, connect())).text, /already has its session out/)
+  const opened = answers.filter((result) => !result.error && result.text.includes('ag-session'))
+  assert.equal(opened.length, 1, JSON.stringify(answers))
+  assert.match((await call(line, connect())).text, /already had its session started/)
   assert.equal(posts.length, 2)
   assert.deepEqual(posts[0], { path: '/projects/register', body: { path: root } })
   assert.equal(posts[1].body.model, model)
   assert.equal(posts[1].body.project, root)
   assert.ok(posts[1].body.prompt.includes(node))
-  assert.equal(JSON.parse(audit()).sessionId, 'ag-session')
-  assert.ok(!audit().includes(token) && !audit().includes(posts[1].body.prompt))
+  const note = JSON.parse(readFileSync(join(root, '.superworker', 'meta', 'sessions', `${node}.json`), 'utf8'))
+  assert.equal(note.run[0].session, 'ag-session')
+  assert.equal(note.run[0].host, host)
+})
+
+test('Antigravity allows omitted model when requireExplicitModel is false', async (t) => {
+  const { call, line, posts } = await rig(t, 'ok', { requireExplicitModel: false })
+  const res = await call(line)
+  assert.equal(res.error, false, res.text)
+  assert.equal(posts.length, 2)
+  assert.equal(posts[1].body.model, undefined)
 })
 
 for (const mode of ['v2', 'ambiguous', 'wrong-project', 'refused']) {
@@ -102,21 +106,19 @@ for (const mode of ['v2', 'ambiguous', 'wrong-project', 'refused']) {
     const { select, line, call, posts } = await rig(t, mode)
     await select(model)
     const result = await call(line)
+    assert.equal(result.error, true)
     assert.match(result.text, /antigravity-dispatch-refused/)
     assert.equal(posts.length, mode === 'refused' ? 2 : mode === 'wrong-project' ? 1 : 0)
   })
 }
 
-for (const mode of ['lost', 'cli-failed', 'mismatch']) {
-  test('Antigravity leaves an uncertain create pending check across restarts: ' + mode, async (t) => {
-    const { node, root, select, line, call, posts, audit, connect } = await rig(t, mode)
+for (const mode of ['lost', 'cli-failed']) {
+  test('Antigravity surfaces create errors cleanly without shadow lock: ' + mode, async (t) => {
+    const { select, line, call, posts } = await rig(t, mode)
     await select(model)
     const result = await call(line)
-    assert.match(result.text, /antigravity-dispatch-unknown/)
-    assert.equal(JSON.parse(audit()).outcome, 'unknown')
-    const engine = await loadEngine(VENDOR_ROOT)
-    assert.equal((await engine.readRelayFaults(root))[node].host, host)
-    assert.match((await call(line, connect())).text, /pending check/)
+    assert.equal(result.error, true)
+    assert.match(result.text, /antigravity-dispatch-/)
     assert.equal(posts.length, 2)
   })
 }

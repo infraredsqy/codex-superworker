@@ -33,7 +33,7 @@
   ```
 - **没有记录仓库**：跳过此步，记录留在本机磁盘。
 
-只有在授权时才可推送。下游任务依赖的同步失败时，先报告阻塞并协调暂停，不发起新一波。
+`git push` 被拒时先 `git pull --rebase` 再推；冲突交用户。若推送卡死，停手告知用户：修好推送后执行 `advance --cycle <cycle>` 即可（节点已 `settle`，无需重收）。
 
 ### 记录被项目 git 跟踪时
 
@@ -112,7 +112,7 @@ git worktree add .superworker/worktrees/<节点短id> -b sw/<节点短id>
    若主树不在出口分支上、或 squash 仍冲突（期间他线合入了新提交），停手交用户。
 3. **主树核验**：
    - 若启用了 `code = on`，在主树上跑全量验证；报数前确认 `git log` 未新增他线提交，若有则重跑全量。否则按 `spec.md` 完成判定在主树核验交付物即可。
-4. **需要在结算后清理工作树时**，先协调暂停该线并确认暂停生效。执行完清理再交用户确认恢复。
+4. **`settle` 之后再清理**（收尾第 6 步）：settle 成功、失败或中止都一样，清理之前不要跑 `advance`：
    ```pwsh
    git worktree remove .superworker/worktrees/<节点短id>
    git branch -D sw/<节点短id>

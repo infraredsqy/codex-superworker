@@ -35,24 +35,11 @@
 
 ## 公共入口接线（已落地）
 
-单一 `superworker` 工具就是这条链的公共入口：`dispatch <cycle>` 带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）时，入口以 `createDshExecutor` 为工作区构建执行器（`workspaceRoot` 解析到 cwd 的主树根、审计文件固定在 `<主树>/.superworker/meta/dsh-dispatch-audit.jsonl`），把它交给随包引擎的 conductor，由引擎完成认领占位、落材、宿主/选型解析，最后由本适配器对门牌发出唯一的 `/open`。一次授权只覆盖点名的一个节点；`hold` 负责认领，`--dry-run` 预演与真实派发同门同判，缺选型（宿主未选或尚未选到 `dsh`）在认领前拒绝，门牌要求显式模型而模型空缺在发单前拒绝。
+单一 `superworker` 工具把 Core 的全部词直接透传给随包引擎，`dispatch <cycle>` 和 `advance --cycle <cycle>` 通过 `createHostExecutor`（`mcp/cycle-advance.mjs`）按目标宿主路由：`dsh` 走本适配器，`antigravity` 走本机门牌，`codex` 走轻量桌面执行器。
 
-**按宿主路由**：入口交给引擎的是一个按请求宿主词分流的路由执行器——`dsh` 走本适配器，`antigravity` 走 [Antigravity 本机门牌](antigravity-dispatch.md)，`codex`（驱动宿主）走桌面交付执行器（`mcp/desktop/executor.mjs`，两步桌面交付，见 [desktop-session.md](desktop-session.md) 的「桌面交付接线」节）；其余宿主在预览门就被拒绝，引擎不会拿到。三个宿主共享同一套授权语义：一次授权一个节点、回执只是接单、回执不明保持待核对、绝不自动重发。DSH 通道的边界不受影响：`--visible` 属于桌面通道，出现在 dsh 路由的派发行上会被点名拒绝。
-
-```js
-// 入口内的实际接线（mcp/superworker-mcp.mjs，授权派发分支）：
-const executor = createDshExecutor(defaultDshDeps(), {
-  env: <门牌发现环境>,                 // 生产取进程环境
-  homeDir,                            // 缺省门牌目录挂的 home
-  workspaceRoot: projectRoot,         // 含 .superworker/ 的工区根（linked worktree 解析回主树）
-  auditFile: join(projectRoot, '.superworker/meta/dsh-dispatch-audit.jsonl'),
-})
-// 引擎侧：engine.open(projectRoot, { executor, ... }) —— 收到的 OpenedSession 为 { sessionId, host: 'dsh' }
-```
-
-执行器面对 `unknown` 抛 `dsh-dispatch-unknown`（消息点名 dispatchId 与审计文件位置、「不得重发」）。引擎把「executor 抛错」读作「无会话」，所以入口把这句疑义接进本仓的 relay-fault 流程：写入 `<台账>/meta/relay-faults/<节点>.json`（`plan` 读作 `last_relay_fault`，跨进程重启存活），答案原文保留「不得重发」与待核对话术；成功派发或结算会洗掉该记录。审计写失败时答案如实点名（内存 trail 仍在），不把失败伪装成通过；这一口径同时覆盖 `opened` 与 `unknown` 两条答案路径——接单成功的回答同样会压上审计写失败的警告（文本与 JSON `warnings` 同步携带）。
-
-预演面：适配器自己的 `preflight({cwd, model, effort})` 与真实派发同门同判（`wouldOpen` + `checks` + `unconfirmed`），不开会话、不落盘；`probe()` 只读健康读数。适配器级样本见 `tests/dsh/helpers/door-double.mjs` 与 `tests/dsh/*.test.mjs`；经唯一工具端到端的授权派发、接单回执、四类失败场景与结算读回样本见 `tests/dsh-entry.test.mjs`。
+- 无 `authorize` 载荷、无命令白名单、无 `delivery` 令牌、无 `settle` 隐式自动接力。
+- 本机自派发允许省略模型与档位；跨宿主目标遵循目标门牌的 `requireExplicitModel` 配置，档位始终可选。
+- 派发失败或 `unknown` 直接抛错，由 Core 按统一规则记录 `relay-fault`，绝不自动重发。详见 [Antigravity 派单](antigravity-dispatch.md)和[桌面交付](desktop-session.md)。
 
 ## 测试
 

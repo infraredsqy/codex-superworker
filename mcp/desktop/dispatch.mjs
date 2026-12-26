@@ -1,11 +1,6 @@
 /**
- * The desktop session protocol: target verification, session creation, the single-send dispatch
- * gate, the exit guard and read-only reconciliation.
- *
- * Behaviors locked here mirror the shared-service experiments (Luna 06–09) — create with model
- * fallback disabled, pin model+effort with `thread/settings/update`, confirm a zero-turn idle
- * state immediately before the single `turn/start`, require an explicit visible confirmation
- * gate, never resend on a lost receipt, and interrupt only the turn this client dispatched.
+ * The desktop session protocol: target verification (worktree association, project, model,
+ * skill), service identity, turn input construction, and thread creation.
  */
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -18,16 +13,6 @@ export class DesktopDispatchError extends Error {
     this.code = code
   }
 }
-
-/**
- * The standalone-connection refusal text. A private stdio server can create and verify sessions,
- * but nothing can honestly confirm what a user sees there, so this client never dispatches into
- * one; the limitation is stated instead of papered over.
- */
-export const NO_SHARED_CONNECTION_NOTICE =
-  'this session runs on a standalone (non-shared) app-server: nothing connects it to the running desktop, ' +
-  'so no visible confirmation is possible and dispatching here would burn model quota out of sight. ' +
-  'Create and verify only, or connect to the shared service through the desktop launch chain (proxy transport) before dispatching'
 
 /* ---------------------------------------------------------------- verification pieces */
 
@@ -149,11 +134,11 @@ function isDirExists(path) {
  */
 export async function resolveModel({ session, model, effort, allowUnlisted = false }) {
   if (typeof model !== 'string' || model.trim() === '') throw new DesktopDispatchError('model-mismatch', 'model must be a non-empty string')
-  if (typeof effort !== 'string' || effort.trim() === '') throw new DesktopDispatchError('model-mismatch', 'effort must be a non-empty string')
+  const trimmedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
   let cursor = undefined
   let entry = null
-  for (let page = 0; page < 10; page += 1) {
-    const answer = await session.call('model/list', cursor === undefined ? { limit: 200 } : { limit: 200, cursor })
+  for (let page = 0; page < 32; page += 1) {
+    const answer = await session.call('model/list', cursor === undefined ? { limit: 200, includeHidden: true } : { limit: 200, includeHidden: true, cursor })
     const data = Array.isArray(answer?.data) ? answer.data : []
     entry = data.find((item) => item !== null && typeof item === 'object' && item.id === model) ?? null
     if (entry !== null) break
@@ -161,17 +146,16 @@ export async function resolveModel({ session, model, effort, allowUnlisted = fal
     cursor = answer.nextCursor
   }
   if (entry === null) {
-    if (allowUnlisted) return { model, effort, listed: false, entry: null }
+    if (allowUnlisted) return { model, ...(trimmedEffort === undefined ? {} : { effort: trimmedEffort }), listed: false, entry: null }
     throw new DesktopDispatchError('model-not-listed', `model ${JSON.stringify(model)} is not in the served catalog; refusing without substitution`)
   }
-  if (entry.hidden === true) {
-    throw new DesktopDispatchError('model-mismatch', `model ${JSON.stringify(model)} is hidden in the served catalog; refusing`)
+  if (trimmedEffort !== undefined) {
+    const efforts = Array.isArray(entry.supportedReasoningEfforts) ? entry.supportedReasoningEfforts.map((item) => item?.reasoningEffort) : []
+    if (!efforts.includes(trimmedEffort)) {
+      throw new DesktopDispatchError('model-mismatch', `model ${JSON.stringify(model)} does not list effort ${JSON.stringify(trimmedEffort)} (supported: ${JSON.stringify(efforts)}); refusing without substitution`)
+    }
   }
-  const efforts = Array.isArray(entry.supportedReasoningEfforts) ? entry.supportedReasoningEfforts.map((item) => item?.reasoningEffort) : []
-  if (!efforts.includes(effort)) {
-    throw new DesktopDispatchError('model-mismatch', `model ${JSON.stringify(model)} does not list effort ${JSON.stringify(effort)} (supported: ${JSON.stringify(efforts)}); refusing without substitution`)
-  }
-  return { model, effort, listed: true, entry }
+  return { model, ...(trimmedEffort === undefined ? {} : { effort: trimmedEffort }), listed: true, entry }
 }
 
 /**
@@ -229,15 +213,9 @@ export async function readServiceIdentity(session) {
   return { pid }
 }
 
-// The legacy workspace-write sandbox field can be silently mapped to read-only.
-// Use the named profile on both calls and verify the effective policy before delivery.
-export const WORKSPACE_PERMISSIONS = Object.freeze({
-  permissions: ':workspace', approvalPolicy: 'on-request', approvalsReviewer: 'user',
-})
-
 /**
  * Create the session with the strict creation parameters the experiments validated: persistent
- * (`ephemeral: false`), model fallback disabled, read-only unless an explicit workspace delivery, the
+ * (`ephemeral: false`), model fallback disabled, inherit host permissions and approval settings, the
  * explicit effort in config; then the user-facing name and a `thread/settings/update` that pins
  * model+effort again (create-time selection alone did not stick on the tested builds).
  */
@@ -249,7 +227,6 @@ export async function createDesktopThread({
   effort,
   modelProvider = null,
   name,
-  workspaceDelivery = false,
 }) {
   if (typeof projectId !== 'string' || projectId === '') throw new DesktopDispatchError('bad-target', 'projectId is required')
   if (typeof workspaceRoot !== 'string' || workspaceRoot === '') throw new DesktopDispatchError('bad-target', 'workspaceRoot is required')
@@ -259,418 +236,34 @@ export async function createDesktopThread({
   if (typeof name !== 'string' || name.trim() === '' || name.length > 200) {
     throw new DesktopDispatchError('bad-target', 'name must be a non-empty string of at most 200 characters')
   }
+  const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : undefined
+  const selectedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
   const started = await session.call('thread/start', {
     projectId,
     cwd: resolve(workspaceRoot),
-    model,
-    ...(modelProvider === null ? {} : { modelProvider }),
-    ...(workspaceDelivery ? WORKSPACE_PERMISSIONS : { approvalPolicy: 'never', sandbox: 'read-only' }),
     ephemeral: false,
-    allowProviderModelFallback: false,
-    config: { model_reasoning_effort: effort },
+    ...(selectedModel === undefined ? {} : { model: selectedModel, allowProviderModelFallback: false }),
+    ...(modelProvider === null ? {} : { modelProvider }),
+    ...(selectedEffort === undefined ? {} : { config: { model_reasoning_effort: selectedEffort } }),
   })
   const threadId = started?.thread?.id
   if (typeof threadId !== 'string' || threadId === '') {
     throw new DesktopDispatchError('bad-start', `thread/start answered no thread id: ${JSON.stringify(started)}`)
   }
-  if (workspaceDelivery) {
-    const policy = started.sandbox
-    if (started.activePermissionProfile?.id !== WORKSPACE_PERMISSIONS.permissions ||
-        started.approvalPolicy !== WORKSPACE_PERMISSIONS.approvalPolicy ||
-        started.approvalsReviewer !== WORKSPACE_PERMISSIONS.approvalsReviewer ||
-        policy?.type !== 'workspaceWrite' || policy.networkAccess !== false ||
-        !Array.isArray(policy.writableRoots) || policy.writableRoots.some(path => !sameFilePath(path, workspaceRoot))) {
-      throw new DesktopDispatchError('permission-mismatch', 'the host did not confirm the :workspace profile and user approvals for this chat. No turn will be sent')
-    }
-  }
-  if (started?.model !== model) {
-    throw new DesktopDispatchError('bad-start', `thread/start answered model ${JSON.stringify(started?.model ?? null)}, expected ${JSON.stringify(model)}`)
+  if (selectedModel !== undefined && started?.model !== selectedModel) {
+    throw new DesktopDispatchError('bad-start', `thread/start answered model ${JSON.stringify(started?.model ?? null)}, expected ${JSON.stringify(selectedModel)}`)
   }
   if (started?.thread?.projectId !== projectId) {
     throw new DesktopDispatchError('bad-start', `thread/start answered projectId ${JSON.stringify(started?.thread?.projectId ?? null)}, expected ${JSON.stringify(projectId)}`)
   }
   await session.call('thread/name/set', { threadId, name })
-  // Pin the selection: on the tested builds, create-params alone did not survive a reload.
-  await session.call('thread/settings/update', { threadId, model, effort })
+  // Pin explicit selections: on the tested builds, create-params alone did not survive a reload.
+  if (selectedModel !== undefined || selectedEffort !== undefined) {
+    await session.call('thread/settings/update', {
+      threadId,
+      ...(selectedModel === undefined ? {} : { model: selectedModel }),
+      ...(selectedEffort === undefined ? {} : { effort: selectedEffort }),
+    })
+  }
   return { threadId, name }
 }
-
-/** Read one thread's state (turns included on demand). */
-export async function readThreadState(session, threadId, { includeTurns = false } = {}) {
-  const answer = await session.call('thread/read', includeTurns ? { threadId, includeTurns: true } : { threadId })
-  const thread = answer?.thread
-  if (thread === null || typeof thread !== 'object' || typeof thread.id !== 'string') {
-    throw new DesktopDispatchError('bad-read', `thread/read answered no thread: ${JSON.stringify(answer)}`)
-  }
-  return thread
-}
-
-/**
- * The pre-send (and post-run) state check: idle, same project/cwd, the explicit model+effort and
- * name still in place, zero turns, zero queued items, no goal. Returns `{ ok, reason }` instead
- * of throwing — a refusal here is a gate decision, not a crash.
- */
-export async function confirmIdle(session, threadId, expect = {}) {
-  try {
-    const thread = await readThreadState(session, threadId)
-    if (thread.id !== threadId) return { ok: false, reason: `thread/read answered a different id (${thread.id})` }
-    if (thread.status?.type !== 'idle') return { ok: false, reason: `thread status is ${JSON.stringify(thread.status?.type ?? null)}, expected idle` }
-    if (expect.projectId !== undefined && thread.projectId !== expect.projectId) {
-      return { ok: false, reason: `thread moved to project ${JSON.stringify(thread.projectId ?? null)}, expected ${JSON.stringify(expect.projectId)}` }
-    }
-    if (expect.cwd !== undefined && !sameFilePath(String(thread.cwd ?? ''), expect.cwd)) {
-      return { ok: false, reason: `thread cwd is ${JSON.stringify(thread.cwd ?? null)}, expected ${JSON.stringify(resolve(expect.cwd))}` }
-    }
-    if (expect.model !== undefined && thread.model !== expect.model) {
-      return { ok: false, reason: `thread model is ${JSON.stringify(thread.model ?? null)}, expected ${JSON.stringify(expect.model)}` }
-    }
-    if (expect.effort !== undefined && thread.reasoningEffort !== expect.effort) {
-      return { ok: false, reason: `thread effort is ${JSON.stringify(thread.reasoningEffort ?? null)}, expected ${JSON.stringify(expect.effort)}` }
-    }
-    if (expect.name !== undefined && thread.name !== expect.name) {
-      return { ok: false, reason: `thread name is ${JSON.stringify(thread.name ?? null)}, expected ${JSON.stringify(expect.name)}` }
-    }
-    const turns = await session.call('thread/turns/list', { threadId })
-    if (Array.isArray(turns?.data) && turns.data.length > 0) {
-      return { ok: false, reason: `thread already carries ${turns.data.length} turn(s); a dispatch target must be a fresh session` }
-    }
-    const queue = await session.call('thread/queue/list', { threadId })
-    if (Array.isArray(queue?.data) && queue.data.length > 0) {
-      return { ok: false, reason: `thread carries ${queue.data.length} queued item(s); queueing is not a dispatch path` }
-    }
-    const goal = await session.call('thread/goal/get', { threadId })
-    if (goal?.goal !== null && goal?.goal !== undefined) {
-      return { ok: false, reason: 'thread carries a goal; goal writes are not part of this protocol' }
-    }
-    return { ok: true, reason: 'idle, unchanged, zero turns, zero queued, no goal', thread }
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) }
-  }
-}
-
-/* ---------------------------------------------------------------- dispatch gate */
-
-export const RECEIPT_UNKNOWN = 'receipt-unknown'
-export const DISPATCH_REFUSED = 'refused'
-
-/**
- * Send exactly one turn to an already-visible, unchanged, fresh session.
- *
- * The gate, in order: a shared connection (a standalone server is refused with the limitation
- * spelled out), an explicit `confirmVisible` async gate the host provides (this module never
- * fakes visibility — a service-side creation event is not a rendering proof), a `confirmIdle`
- * recheck (the target must not have changed since the confirmation), then the single
- * `turn/start`. The completion receipt is awaited by turn id; a lost receipt is returned as
- * `receipt-unknown` and is never retried or queued — reconcile read-only instead. A submission
- * that fails outright (timeout, app-server error, dropped connection before a turn id was
- * confirmed) is the same terminal: `receipt-unknown` with no turn id, nothing resent, the exit
- * guard (when armed by the caller) still armed — reconcile by threadId.
- *
- * @param {object} args
- * @param {import('./session.mjs').ReturnType<typeof import('./session.mjs').connectDesktopSession>} args.session
- * @param {string} args.threadId
- * @param {Array} args.input items from buildTurnInput
- * @param {{ model: string, effort: string }} args.expect model+effort asserted again on the wire
- * @param {() => Promise<boolean>} args.confirmVisible host-owned visibility gate
- * @param {{ markPending?: () => void, bind?: (turnId: string) => void, done?: () => void }} [args.guard] armed exit guard
- * @param {number} [args.turnTimeoutMs] receipt wait
- * @returns {Promise<{ status: string, threadId: string, turnId?: string, detail?: object }>}
- */
-export async function dispatchOnce({
-  session,
-  threadId,
-  input,
-  expect,
-  confirmVisible,
-  guard,
-  turnTimeoutMs = 60000,
-}) {
-  if (session.shared !== true) {
-    return { status: DISPATCH_REFUSED, threadId, reason: 'no-shared-connection', detail: { notice: NO_SHARED_CONNECTION_NOTICE } }
-  }
-  if (typeof confirmVisible !== 'function') {
-    return { status: DISPATCH_REFUSED, threadId, reason: 'visible-confirmation-required', detail: { notice: 'dispatch needs a host-owned confirmVisible gate; this module never treats a service-side event as proof that the user can see the session' } }
-  }
-  let visible = false
-  try {
-    visible = (await confirmVisible()) === true
-  } catch (error) {
-    return { status: DISPATCH_REFUSED, threadId, reason: 'visible-confirmation-missing', detail: { notice: error instanceof Error ? error.message : String(error) } }
-  }
-  if (!visible) {
-    return { status: DISPATCH_REFUSED, threadId, reason: 'visible-confirmation-missing', detail: { notice: 'the visibility gate did not confirm; nothing was sent, no fallback, no queueing' } }
-  }
-  const idle = await confirmIdle(session, threadId, expect)
-  if (!idle.ok) {
-    return { status: DISPATCH_REFUSED, threadId, reason: 'target-changed', detail: { notice: idle.reason } }
-  }
-  const submissionId = session.nextRequestId()
-  // The receipt window opens the instant `turn/start` hits the wire: mark the guard before the
-  // await so its audit tells the truth if the connection dies before the id is ever confirmed.
-  guard?.markPending?.()
-  let started
-  try {
-    started = await session.call('turn/start', {
-      threadId,
-      input,
-      model: expect.model,
-      effort: expect.effort,
-    }, { timeoutMs: Math.min(turnTimeoutMs, 30000) })
-  } catch (error) {
-    // The request itself failed (timed out, refused, or the connection dropped): it may still
-    // have been processed server-side, so the same never-resend contract holds — return the
-    // terminal state, leave the guard armed, reconcile read-only by threadId.
-    return {
-      status: RECEIPT_UNKNOWN,
-      threadId,
-      detail: {
-        submissionId,
-        notice: 'turn/start failed before a turn id was confirmed; nothing resent — reconcile by threadId via reconcileTurn',
-        guardArmed: guard !== undefined && guard !== null,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    }
-  }
-  const turnId = started?.turn?.id
-  if (typeof turnId !== 'string' || turnId === '') {
-    return { status: RECEIPT_UNKNOWN, threadId, detail: { submissionId, notice: 'turn/start answered no turn id; nothing will be retried' } }
-  }
-  guard?.bind?.(turnId)
-  try {
-    const event = await session.waitEvent('turn/completed', {
-      predicate: (params) => params?.turn?.id === turnId,
-      timeoutMs: turnTimeoutMs,
-    })
-    const status = typeof event?.turn?.status === 'string' ? event.turn.status : 'unknown'
-    guard?.done?.()
-    return { status, threadId, turnId, detail: { submissionId, turn: event.turn } }
-  } catch (error) {
-    // Receipt lost (timeout, or the connection dropped). Never resend, never queue: the guard
-    // stays armed so an orderly exit still stops this turn, and reconciliation is read-only.
-    return {
-      status: RECEIPT_UNKNOWN,
-      threadId,
-      turnId,
-      detail: {
-        submissionId,
-        notice: 'the completion receipt did not arrive; nothing was resent or queued (reconcile with reconcileTurn)',
-        guardArmed: guard !== undefined && guard !== null,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    }
-  }
-}
-
-/* ---------------------------------------------------------------- exit guard */
-
-/**
- * Arm the protective stop for the turn this client is about to dispatch.
- *
- * Triggers fire exactly one interrupt for exactly this threadId+turnId — never another project's
- * thread:
- * - the dispatcher's own transport closing before a terminal receipt (a fresh same-service
- *   connection is opened once through `reconnect` when the primary is gone),
- * - any source added with `addTrigger(name, source)` (Promise or EventEmitter with
- *   `exit`/`close`), e.g. a watched desktop peer disconnecting,
- * - process exit hooks, only when `processExitGuard: true` is passed (a library must not attach
- *   global handlers by default): a synchronous best-effort interrupt write, no receipt wait.
- *
- * The interrupt is single-shot per arm: the first trigger wins, failures are recorded, nothing
- * is retried — the desktop-side stop path is the field validation. `done()` disarms after a
- * terminal receipt; `fired`/`attempts` are the audit trail. The dispatch path calls `markPending()`
- * the moment `turn/start` is written; a trigger landing in that window (id not yet confirmed) is
- * recorded as exactly that — never as a false "nothing dispatched".
- */
-export function armDispatchGuard({ session, threadId, reconnect = null, processExitGuard = false } = {}) {
-  if (session === null || typeof session !== 'object') throw new Error('armDispatchGuard: session is required')
-  if (typeof threadId !== 'string' || threadId === '') throw new Error('armDispatchGuard: threadId is required')
-  const state = {
-    armed: true,
-    fired: false,
-    turnId: null,
-    pendingSubmission: false,
-    attempts: [],
-  }
-  const cleanupFns = []
-
-  async function interruptViaLiveSession(reason) {
-    state.attempts.push({ at: Date.now(), reason, via: 'primary-session' })
-    try {
-      await session.call('turn/interrupt', { threadId, turnId: state.turnId }, { timeoutMs: 3000 })
-      return true
-    } catch (error) {
-      state.attempts[state.attempts.length - 1].error = error instanceof Error ? error.message : String(error)
-      return false
-    }
-  }
-
-  async function interruptViaReconnect(reason) {
-    state.attempts.push({ at: Date.now(), reason, via: 'reconnect' })
-    if (typeof reconnect !== 'function') {
-      state.attempts[state.attempts.length - 1].error = 'no reconnect provided; the single attempt is skipped, nothing retried'
-      return false
-    }
-    let reconnected = null
-    try {
-      reconnected = await reconnect()
-      await reconnected.call('turn/interrupt', { threadId, turnId: state.turnId }, { timeoutMs: 3000 })
-      return true
-    } catch (error) {
-      state.attempts[state.attempts.length - 1].error = error instanceof Error ? error.message : String(error)
-      return false
-    } finally {
-      try { reconnected?.close() } catch { /* already gone */ }
-    }
-  }
-
-  /**
-   * Process-exit path: Node can only run synchronous work during `exit`, so the single attempt
-   * is a best-effort interrupt write (one line on the wire, no receipt expectation, no retry).
-   */
-  function fire(reason) {
-    if (!state.armed || state.fired) return
-    state.fired = true
-    state.armed = false
-    for (const cleanup of cleanupFns.splice(0)) {
-      try { cleanup() } catch { /* hooks already gone */ }
-    }
-    if (typeof state.turnId !== 'string' || state.turnId === '') {
-      state.attempts.push({
-        at: Date.now(),
-        reason,
-        via: 'none',
-        error: state.pendingSubmission
-          ? 'turn/start sent, id unconfirmed: the interrupt needs the turn id, so reconcile by threadId (reconcileTurn) to check and stop the turn'
-          : 'no turn had been dispatched yet; nothing to interrupt',
-      })
-      return
-    }
-    const wrote = session.interruptBestEffort(threadId, state.turnId)
-    state.attempts.push({ at: Date.now(), reason, via: wrote ? 'best-effort-write' : 'best-effort-write-failed' })
-  }
-
-  /**
-   * Event-trigger path: the session or a watched peer is gone while the process lives, so one
-   * awaited attempt is possible — through the live session, or through exactly one fresh
-   * same-service connection via `reconnect` when the primary is already closed. No retry after
-   * a failure: the desktop-side stop path is the field validation.
-   */
-  function fireAsync(reason) {
-    if (!state.armed || state.fired) return
-    state.fired = true
-    state.armed = false
-    for (const cleanup of cleanupFns.splice(0)) {
-      try { cleanup() } catch { /* hooks already gone */ }
-    }
-    if (typeof state.turnId !== 'string' || state.turnId === '') {
-      state.attempts.push({
-        at: Date.now(),
-        reason,
-        via: 'none',
-        error: state.pendingSubmission
-          ? 'turn/start sent, id unconfirmed: the interrupt needs the turn id, so reconcile by threadId (reconcileTurn) to check and stop the turn'
-          : 'no turn had been dispatched yet; nothing to interrupt',
-      })
-      return
-    }
-    void (session.closed ? interruptViaReconnect(reason) : interruptViaLiveSession(reason))
-  }
-
-  // Built-in trigger: the dispatcher's own transport dying.
-  const removeClose = session.transportRef?.onClose(() => fireAsync('dispatcher-connection-lost'))
-  if (typeof removeClose === 'function') cleanupFns.push(removeClose)
-
-  let exitHandler = null
-  if (processExitGuard === true) {
-    exitHandler = () => fire('dispatcher-process-exiting')
-    process.on('exit', exitHandler)
-    cleanupFns.push(() => process.off('exit', exitHandler))
-  }
-
-  return {
-    get fired() {
-      return state.fired
-    },
-    get armed() {
-      return state.armed
-    },
-    get attempts() {
-      return [...state.attempts]
-    },
-    /** The turn id to protect; call right after turn/start answers. */
-    bind(turnId) {
-      if (typeof turnId === 'string' && turnId !== '' && state.turnId === null) {
-        state.turnId = turnId
-        state.pendingSubmission = false
-      }
-    },
-    /** The dispatch path calls this the instant `turn/start` is written, before any id can be
-     * known; the audit then never claims "nothing dispatched" inside that receipt window. */
-    markPending() {
-      state.pendingSubmission = true
-    },
-    /** One extra trigger source: a Promise (fires on resolve) or an EventEmitter (exit/close). */
-    addTrigger(name, source) {
-      if (!state.armed || state.fired) return () => {}
-      if (source !== null && typeof source === 'object' && typeof source.once === 'function') {
-        const onExit = () => fireAsync(name)
-        source.once('exit', onExit)
-        source.once('close', onExit)
-        const cleanup = () => {
-          source.off('exit', onExit)
-          source.off('close', onExit)
-        }
-        cleanupFns.push(cleanup)
-        return () => cleanup()
-      }
-      if (typeof source?.then === 'function') {
-        let settled = false
-        const onSettled = () => {
-          if (!settled) {
-            settled = true
-            fireAsync(name)
-          }
-        }
-        source.then(onSettled, onSettled)
-        const cleanup = () => { settled = true }
-        cleanupFns.push(cleanup)
-        return () => cleanup()
-      }
-      throw new Error('armDispatchGuard.addTrigger: source must be a Promise or an EventEmitter')
-    },
-    /** Disarm after a terminal receipt (or when giving up): hooks removed, nothing will fire. */
-    done() {
-      state.armed = false
-      for (const cleanup of cleanupFns.splice(0)) {
-        try { cleanup() } catch { /* hooks already gone */ }
-      }
-    },
-    disarm() {
-      this.done()
-    },
-  }
-}
-
-/* ---------------------------------------------------------------- reconciliation */
-
-/**
- * Read-only reconciliation for a known turn: what the service says now about the turn this
- * client dispatched. Never sends a turn, never queues — the answer to a lost receipt is a
- * reading, not a resend.
- */
-export async function reconcileTurn({ session, threadId, turnId }) {
-  const thread = await readThreadState(session, threadId, { includeTurns: true })
-  const turns = Array.isArray(thread.turns) ? thread.turns : []
-  const turn = turns.find((item) => item?.id === turnId) ?? null
-  const queue = await session.call('thread/queue/list', { threadId })
-  return {
-    found: turn !== null,
-    turnStatus: turn?.status ?? 'unknown',
-    threadStatus: thread.status?.type ?? 'unknown',
-    turnCount: turns.length,
-    queuedCount: Array.isArray(queue?.data) ? queue.data.length : null,
-    turn,
-  }
-}
-
-export { isInside }

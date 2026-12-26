@@ -8,7 +8,7 @@
 | --- | --- |
 | `desktop-launcher.mjs` | 启动器本体：入口校验 → 单实例锁 → 私有目录 → 桌面端点 → 原启动链（本次 WS URL 和已核对的配置目录）→ 对端校验（PID+可执行文件）→ 启动本次服务 → 真实连接确认服务身份（initialize 钉死 codexHome + server/diagnostics 比对 PID）→ 开放桥接；桌面主进程**真正退出**（进程句柄通知）才回收本次专属服务、桥、目录与锁。CLI 入口同文件（`--config`） |
 | `lock.mjs` | 单实例锁：O_EXCL 原子创建 + PID 存活判定；陈旧锁（持有者已死）原子接管；外来文件**不删不改**直接拒绝 |
-| `plugin-link.mjs` | 插件连接层：读受保护的本次启动记录 → 状态门（open 才可派单）→ 经既有 `mcp/desktop/transport+session` 加入共享服务 → `verifySameLaunch`（记录的 exe/版本/服务 PID 三重绑定）；正式入口在认领前验证本次服务，建档与首轮发送前再核对桌面连接。重连或重开后拒绝旧确认 |
+| `plugin-link.mjs` | 插件连接层核验本次启动记录、桌面连接和共享服务身份，交付期间持续使用该启动身份 |
 | `platforms/common.mjs` | 跨平台件：本次标识、启动链/服务子进程环境剥离（SW_/CODEX_/OPENAI_/PLUGIN_/CHATGPT_/ELECTRON_/NODE_OPTIONS）+ 显式 CODEX_HOME、端点路径守卫、CLI 解析、启动记录 schema |
 | `platforms/win32.mjs` + `win32/DesktopLink.cs` | Windows 参考实现：私有目录 icacls 锁定当前用户（实测：CLI 拒绝非独占 ACL 的 CODEX_HOME/套接字路径）；命名管道（客户端 PID+可执行文件校验、首次对端锁定本次、仅原 PID 可重连）转私有 AF_UNIX；kill-on-close 作业对象托管服务（启动器/helper 硬死也回收）；进程句柄等待桌面退出 |
 | `platforms/darwin.mjs` / `linux.mjs` / `posix.mjs` | macOS/Linux 可测部分：应用包/.desktop 定位与 Exec 解析、自定义启动链入口（与 Windows 适配器同形，两形态同权；自定义链须给桌面可执行文件路径供对端校验）、直连私有 Unix 套接字端点、直接子进程的启动与退出通知。**未交付**：作业对象等价物（启动器被硬杀可能留下服务，优雅退出必回收）、原生桌面实机验收 |
@@ -27,7 +27,7 @@
 
 服务就绪后，启动器在用户私有目录发布仅限回环访问的 Codex 门牌。退出时只清理自己发布的那一份。接收和桌面共用生命周期，无需额外进程或逐条登记管线。
 
-其他宿主可以查询模型，把已由 Core 认领的节点交给当前桌面。入站会复核工作区、管线、认领和选型，只能创建待确认的聊天。发送第一轮和运行期审批分别由用户决定。桌面不监视其他宿主的结算。详见[接力约定](cycle-advance-contract.md)。
+其他宿主可以查询模型，把已由 Core 认领的节点交给当前桌面。入站（`launcher/inbound-door.mjs`）仅校验回环地址、Bearer 令牌与门牌的 `requireExplicitModel` 配置（默认 `true`，可用 `SW_CODEX_REQUIRE_EXPLICIT_MODEL` 调整），复用 `createDesktopExecutor` 创建聊天并发送首轮，然后尽力通过 Core 写入 `sessions.note`。用户按宿主的审批策略处理执行中的审批。结算和接力由当前节点的执行宿主按上游 `sw-conduct` 完成。详见[接力约定](cycle-advance-contract.md)。
 
 ## 平台实测覆盖（勿以单测宣称原生 GUI 可用）
 
@@ -43,8 +43,8 @@ node --test --test-force-exit tests/desktop/launcher.test.mjs
 node --test --test-force-exit tests/desktop/launcher-lab.test.mjs
 ```
 
-Windows 另跑 `node --test --test-force-exit tests/desktop/installed-launcher-lab.test.mjs`。该用例从独立包安装，真实 App Server 自行加载安装缓存中的 MCP，覆盖旧确认失效、单次发送、交单结算和卸载。桌面和模型仍为替身。
+Windows 另跑 `node --test --test-force-exit tests/desktop/installed-launcher-lab.test.mjs`。该用例从独立包安装，真实 App Server 自行加载安装缓存中的 MCP，覆盖交付、结算和卸载。桌面和模型仍为替身。
 
-全档覆盖：冷启动、服务身份三方一致、插件层两客户端绑定、单次派发（模拟模型回复、恰好一次请求）、重复点击拒绝且单服务、托盘掉线→暂停→原 PID 重连→恢复、真正退出→回收（目录/指针/锁消失）、异常退出→faulted 不重启、helper 被杀→作业对象回收服务、重开→新服务新 epoch 且旧确认作废、独立对照服务全程不受影响。替身确认是**模拟**可见门（同服务创建+命名事件），真实侧栏确认仍是实机验收项。
+全档覆盖冷启动、身份绑定、单次派发、断连重连、退出回收和独立服务隔离。桌面替身可核对同服务的创建和命名事件。真实侧栏呈现需要单独实机验收。
 
 运行要求：`SW_CODEX_EXE` 或 `%LOCALAPPDATA%\OpenAI\Codex\bin` 下有 CLI；启动器状态根默认 `%LOCALAPPDATA%\superworker-desktop`（可用 `--state-root` 覆盖），需在系统临时目录与仓库之外、路径 ≤88 字节（守卫会拒绝并说明）。

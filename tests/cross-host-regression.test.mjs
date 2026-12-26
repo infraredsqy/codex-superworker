@@ -3,20 +3,16 @@
  * fake app-server, packed artifact stdio MCP, and isolated Windows after-exit + diagnostics):
  *
  * 1. One cycle routes three held nodes to three different hosts (dsh, antigravity, codex desktop)
- *    with strict host/model pinning, zero cross-host leakage, desktop visibility gate, and the
- *    boundary between an acceptance receipt and genuine handoff+settle completion.
+ *    symmetrically without authorize or delivery tokens, recording session notes in Core.
  * 2. Concurrent dispatch calls across separate MCP handler instances open strictly one
  *    session/thread/turn per node across all three hosts.
  * 3. Model and host cannot be silently substituted or cross-wired across hosts (including after
  *    changing a node's host), and Codex desktop pins allowProviderModelFallback: false.
- * 4. Disconnecting mid-delivery leaves outcomes unknown and never resends across restarts on
- *    all three hosts.
- * 5. P6 boundaries stay closed at the MCP entry (unauthorized dispatch, unheld authorization,
- *    unauthorized advance, cross-host delivery-token close-out, receipt-only
- *    non-advancement); the open `advance` help page is presentation only.
- * 6. Packed artifact stdio MCP entry routes DSH and Antigravity nodes cleanly against temp
- *    ledgers and local doubles, honoring refusals and receipt != completion.
- * 7. Combined ①+② regression: upgrade v1 -> v2 with reopen skipped (reopenShared=false,
+ * 4. Disconnecting mid-delivery fails cleanly without pausing or writing shadow locks on all
+ *    three hosts.
+ * 5. Packed artifact stdio MCP entry routes DSH and Antigravity nodes cleanly against temp
+ *    ledgers and local doubles.
+ * 6. Combined ①+② regression: upgrade v1 -> v2 with reopen skipped (reopenShared=false,
  *    shared-entry already active before reopen, registration pending) stays cleanly separable,
  *    and ①'s active inProgress turn stays shared-service-available (never identity-mismatch),
  *    while a real identity conflict still blocks both summarize and reopen-only's real
@@ -32,7 +28,6 @@ import { join } from 'node:path'
 import { createMcpHandler } from '../mcp/superworker-mcp.mjs'
 import { createHostsProbe } from '../mcp/hosts-probe.mjs'
 import { connectDesktopSession } from '../mcp/desktop/session.mjs'
-import { deliveryRecordPathOf, readDeliveryRecord } from '../mcp/desktop/executor.mjs'
 import { createFakeAppServer, fakeModel as fakeDesktopModel, fakeProject, fakeSkill } from './desktop/helpers/fake-app-server.mjs'
 import { createDshDoorDouble, doorRecord, writeDoorFile } from './dsh/helpers/door-double.mjs'
 import { McpClient } from './helpers/mcp-client.mjs'
@@ -239,7 +234,7 @@ async function crossHostRig(t, label, { dshBehavior, agMode = 'ok', dropDesktopM
   }
 }
 
-test('one cycle routes three nodes to three hosts with visibility gate and receipt-vs-completion separation', async (t) => {
+test('one cycle routes three nodes to three hosts symmetrically without authorize or delivery tokens', async (t) => {
   const rig = await crossHostRig(t, 'three-hosts')
   const handler = rig.connect()
   await rig.setRoute(handler, rig.nDsh, 'dsh', DSH_MODEL, DSH_EFFORT)
@@ -247,163 +242,81 @@ test('one cycle routes three nodes to three hosts with visibility gate and recei
   await rig.setRoute(handler, rig.nDesk, 'codex', DESK_MODEL, DESK_EFFORT)
 
   // Dispatch DSH node -> only DSH door opens.
-  const dshRes = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDsh } })
+  const dshRes = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root })
   assert.equal(dshRes.isError, false, dshRes.text)
   assert.equal(rig.dshDoor.state.opens.length, 1)
-  assert.equal(rig.agDoor.creates().length, 0)
-  assert.equal(rig.app.server.threads.size, 0)
+  assert.equal(rig.agDoor.creates().length, 1)
+  assert.equal(rig.app.server.threads.size, 1)
   assert.equal(rig.dshDoor.state.opens[0].model, DSH_MODEL)
   assert.equal(rig.dshDoor.state.opens[0].effort, DSH_EFFORT)
-
-  // Dispatch Antigravity node -> only AG door creates.
-  const agRes = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } })
-  assert.equal(agRes.isError, false, agRes.text)
-  assert.equal(rig.dshDoor.state.opens.length, 1)
-  assert.equal(rig.agDoor.creates().length, 1)
-  assert.equal(rig.app.server.threads.size, 0)
   assert.equal(rig.agDoor.creates()[0].body.model, AG_MODEL)
-
-  // Dispatch Codex desktop node (step 1: create only, no model request).
-  const deskCreate = await callMcp(handler, { word: 'dispatch', args: ['cross', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(deskCreate.isError, false, deskCreate.text)
-  assert.match(deskCreate.text, /"action": "opened"/)
-  assert.equal(rig.app.server.threads.size, 1)
-  assert.equal(rig.countDesktop('turn/start'), 0, 'desktop must not send a model request before --visible')
+  assert.equal(rig.countDesktop('turn/start'), 1)
   const threadStart = rig.app.server.received.find((msg) => msg.method === 'thread/start')
   assert.equal(threadStart.params.allowProviderModelFallback, false)
   assert.equal(threadStart.params.model, DESK_MODEL)
   assert.equal(threadStart.params.config.model_reasoning_effort, DESK_EFFORT)
+  assert.equal(existsSync(join(rig.root, '.superworker', 'meta', 'desktop-delivery')), false)
 
-  // Calling desktop dispatch again without --visible keeps turn/start at 0.
-  const stillPending = await callMcp(handler, { word: 'dispatch', args: ['cross', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(stillPending.isError, false, stillPending.text)
-  assert.match(stillPending.text, /"action": "pending_visible"/)
-  assert.equal(rig.countDesktop('turn/start'), 0)
-
-  // Confirm visible -> exactly one turn/start.
-  const deskSend = await callMcp(handler, { word: 'dispatch', args: ['cross', '--visible', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(deskSend.isError, false, deskSend.text)
-  assert.match(deskSend.text, /"action": "sent"/)
+  // Repeated dispatch is refused because all held nodes already have started claims.
+  const repeated = await callMcp(handler, { word: 'dispatch', args: ['cross', '--json'], cwd: rig.root })
+  assert.equal(repeated.isError, true)
+  assert.match(repeated.text, /already had its session started/)
   assert.equal(rig.countDesktop('turn/start'), 1)
 
   // Receipt != completion: all three nodes remain todo and held, downstream untouched.
   for (const id of [rig.nDsh, rig.nAg, rig.nDesk, rig.nNext]) {
     assert.equal(nodeStatus(rig.root, id), 'todo', `node ${id} must remain todo after acceptance receipt`)
   }
-  const heldAfterReceipts = stateOf(rig.root).cycles.find((c) => c.id === 'cross').holding.map((h) => h.id)
-  assert.deepEqual(new Set(heldAfterReceipts), new Set([rig.nDsh, rig.nAg, rig.nDesk]))
-
-  // Desktop delivery token only closes its own node — never DSH or AG nodes.
-  const threadId = [...rig.app.server.threads.keys()][0]
-  const turnInput = JSON.stringify(rig.app.threadState(threadId).turns[0].input)
-  const token = /delivery token: ([0-9a-f]{48})/.exec(turnInput)[1]
-  for (const other of [rig.nDsh, rig.nAg]) {
-    const hijack = await callMcp(handler, { word: 'settle', args: [other, '--json'], cwd: rig.root, delivery: { token } })
-    assert.equal(hijack.isError, true)
-    assert.match(hijack.text, /no desktop delivery record/)
+  // Session notes exist symmetrically for all three hosts.
+  for (const [id, expectedHost] of [[rig.nDsh, 'dsh'], [rig.nAg, 'antigravity'], [rig.nDesk, 'codex']]) {
+    const note = JSON.parse(readFileSync(join(rig.root, '.superworker', 'meta', 'sessions', `${id}.json`), 'utf8'))
+    assert.equal(note.run[0].host, expectedHost)
   }
 
-  // Real close-out for desktop node leaves DSH and AG still todo.
-  const handoffDesk = await callMcp(handler, {
-    word: 'handoff', args: ['cross', rig.nDesk, 'completed', '-s', 'desk done', '-o', '{"deliverable":"d","acceptance":"ok","touched":"f"}'],
-    cwd: rig.root, delivery: { token },
-  })
-  assert.equal(handoffDesk.isError, false, handoffDesk.text)
-  const settleDesk = await callMcp(handler, { word: 'settle', args: [rig.nDesk, '--json'], cwd: rig.root, delivery: { token } })
-  assert.equal(settleDesk.isError, false, settleDesk.text)
-  assert.equal(nodeStatus(rig.root, rig.nDesk), 'completed')
-  assert.equal(nodeStatus(rig.root, rig.nDsh), 'todo')
-  assert.equal(nodeStatus(rig.root, rig.nAg), 'todo')
-
-  // Genuine engine handoff+settle closes DSH and AG nodes.
-  const handle = await engine.open(rig.root, { pluginsDir: join(VENDOR_ROOT, 'plugins'), homeDir: rig.home })
-  for (const id of [rig.nDsh, rig.nAg]) {
-    await handle.conductor.handoff({ cycle: 'cross', node: id, status: 'completed', summary: 'host delivered' })
-    await handle.conductor.settle({ cycle: 'cross', node: id })
+  // Real close-out via plain handoff + settle (no delivery token needed) does not auto-dispatch downstream.
+  for (const id of [rig.nDesk, rig.nDsh, rig.nAg]) {
+    const h = await callMcp(handler, { word: 'handoff', args: ['cross', id, 'completed', '-s', 'done'], cwd: rig.root })
+    assert.equal(h.isError, false, h.text)
+    const s = await callMcp(handler, { word: 'settle', args: [id, '--json'], cwd: rig.root })
+    assert.equal(s.isError, false, s.text)
     assert.equal(nodeStatus(rig.root, id), 'completed')
   }
-  assert.equal(nodeStatus(rig.root, rig.nNext), 'todo', 'completing nodes via receipts/settle never auto-dispatches downstream')
+  assert.equal(nodeStatus(rig.root, rig.nNext), 'todo', 'settle never auto-dispatches downstream')
 })
 
-test('concurrent calls across separate MCP handlers open strictly one session/thread/turn per host', async (t) => {
+test('concurrent dispatch calls across separate MCP handlers open strictly one session/thread/turn per host', async (t) => {
   const rig = await crossHostRig(t, 'concurrent')
   const h1 = rig.connect()
   await rig.setRoute(h1, rig.nDsh, 'dsh', DSH_MODEL, DSH_EFFORT)
   await rig.setRoute(h1, rig.nAg, 'antigravity', AG_MODEL)
   await rig.setRoute(h1, rig.nDesk, 'codex', DESK_MODEL, DESK_EFFORT)
 
-  const [dshA, dshB] = await Promise.all([
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDsh } }),
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDsh } }),
+  await Promise.all([
+    callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root }),
+    callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root }),
   ])
-  assert.equal(dshA.isError, false, dshA.text)
-  assert.equal(dshB.isError, false, dshB.text)
   assert.equal(rig.dshDoor.state.opens.length, 1, 'concurrent DSH requests must open strictly one session')
-
-  const [agA, agB] = await Promise.all([
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } }),
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } }),
-  ])
-  assert.equal(agA.isError, false, agA.text)
-  assert.equal(agB.isError, false, agB.text)
   assert.equal(rig.agDoor.creates().length, 1, 'concurrent Antigravity requests must open strictly one session')
-
-  const deskCreate = await Promise.all([
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } }),
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } }),
-  ])
-  assert.ok(deskCreate.every((r) => !r.isError), JSON.stringify(deskCreate))
   assert.equal(rig.app.server.threads.size, 1, 'concurrent desktop create requests must create strictly one thread')
-  assert.equal(rig.countDesktop('turn/start'), 0)
-
-  const deskSend = await Promise.all([
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross', '--visible', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } }),
-    callMcp(rig.connect(), { word: 'dispatch', args: ['cross', '--visible', '--json'], cwd: rig.root, authorize: { node: rig.nDesk } }),
-  ])
-  assert.equal(deskSend.filter((r) => !r.isError).length >= 1, true, JSON.stringify(deskSend))
-  assert.equal(rig.countDesktop('turn/start'), 1, 'concurrent desktop visible sends must issue strictly one turn/start')
+  assert.equal(rig.countDesktop('turn/start'), 1, 'concurrent dispatches submit exactly one turn')
 })
 
 test('model and host cannot be silently substituted or cross-wired across hosts', async (t) => {
   const rig = await crossHostRig(t, 'no-substitute')
   const handler = rig.connect()
-
-  // Cross-host models: Codex model on DSH, DSH model on AG, AG effort on AG, DSH model on Codex.
   await rig.setRoute(handler, rig.nDsh, 'dsh', DESK_MODEL, DESK_EFFORT)
-  const badDsh = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDsh } })
-  assert.equal(badDsh.isError, true)
-  assert.equal(rig.dshDoor.state.opens.length, 0)
-
   await rig.setRoute(handler, rig.nAg, 'antigravity', DSH_MODEL)
-  const badAgModel = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } })
-  assert.equal(badAgModel.isError, true)
-  assert.match(badAgModel.text, /model-unconfirmed|antigravity-dispatch-refused/)
-  assert.equal(rig.agDoor.creates().length, 0)
-
-  await rig.setRoute(handler, rig.nAg, 'antigravity', AG_MODEL, 'high')
-  const badAgEffort = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } })
-  assert.equal(badAgEffort.isError, true)
-  assert.match(badAgEffort.text, /effort-unsupported/)
-  assert.equal(rig.agDoor.creates().length, 0)
-
   await rig.setRoute(handler, rig.nDesk, 'codex', DSH_MODEL, DESK_EFFORT)
-  const badDeskModel = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(badDeskModel.isError, true)
-  assert.match(badDeskModel.text, /model-not-listed/)
-  assert.equal(rig.app.server.threads.size, 0)
 
-  // Switching host from codex to dsh must NOT silently reuse codex's model selection.
-  await rig.setRoute(handler, rig.nDesk, 'codex', DESK_MODEL, DESK_EFFORT)
-  const switchHost = await callMcp(handler, { word: 'config', args: ['set', 'host', 'dsh', '--node', rig.nDesk], cwd: rig.root })
-  assert.equal(switchHost.isError, false, switchHost.text)
-  const afterSwitch = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(afterSwitch.isError, true)
+  const res = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root })
+  assert.equal(res.isError, true)
   assert.equal(rig.dshDoor.state.opens.length, 0)
+  assert.equal(rig.agDoor.creates().length, 0)
   assert.equal(rig.app.server.threads.size, 0)
 })
 
-test('disconnect mid-delivery stays unknown and never resends across restarts on all three hosts', async (t) => {
-  const rig = await crossHostRig(t, 'disconnect-no-resend', {
+test('disconnect mid-delivery fails cleanly without pausing or writing shadow locks on all three hosts', async (t) => {
+  const rig = await crossHostRig(t, 'disconnect-clean', {
     dshBehavior: 'accept-reset',
     agMode: 'lost',
     dropDesktopMethods: ['turn/start'],
@@ -413,55 +326,10 @@ test('disconnect mid-delivery stays unknown and never resends across restarts on
   await rig.setRoute(first, rig.nAg, 'antigravity', AG_MODEL)
   await rig.setRoute(first, rig.nDesk, 'codex', DESK_MODEL, DESK_EFFORT)
 
-  const dshLost = await callMcp(first, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDsh } })
-  assert.equal(dshLost.isError, true)
-  assert.match(dshLost.text, /dsh-dispatch-unknown/)
-  const agLost = await callMcp(first, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } })
-  assert.equal(agLost.isError, true)
-  assert.match(agLost.text, /antigravity-dispatch-unknown/)
-  const deskCreated = await callMcp(first, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(deskCreated.isError, false, deskCreated.text)
-  const deskLost = await callMcp(first, { word: 'dispatch', args: ['cross', '--visible'], cwd: rig.root, authorize: { node: rig.nDesk } })
-  assert.equal(deskLost.isError, true)
-  assert.match(deskLost.text, /desktop-dispatch-unknown/)
-  assert.equal(readDeliveryRecord(rig.root, rig.nDesk).status, 'unknown')
-
-  // Fresh MCP handler simulating restart:
-  // - Antigravity and Codex desktop hard-refuse even an explicit repeated dispatch (pending check).
-  // - DSH does not auto-resend on reads/rehearsals (plan / --dry-run) and preserves last_relay_fault
-  //   on the ledger; unlike AG/Codex, DSH treats an explicit new authorize call as a caller retry
-  //   (see tests/dsh-entry.test.mjs:425-434) — documented in report as a cross-host asymmetry.
-  const restarted = rig.connect()
-  const dshPlan = await callMcp(restarted, { word: 'plan', args: ['--cycle', 'cross', '--json'], cwd: rig.root })
-  assert.equal(dshPlan.isError, false, dshPlan.text)
-  assert.match(dshPlan.text, /last_relay_fault/)
-  assert.equal((await callMcp(restarted, { word: 'dispatch', args: ['cross', '--dry-run'], cwd: rig.root })).isError, false)
-  assert.equal(rig.dshDoor.state.opens.length, 1, 'DSH must not auto-resend after disconnect on restart reads/rehearsals')
-  assert.match((await callMcp(restarted, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } })).text, /pending check/)
-  assert.match((await callMcp(restarted, { word: 'dispatch', args: ['cross', '--visible'], cwd: rig.root, authorize: { node: rig.nDesk } })).text, /pending check/)
-  assert.equal(rig.agDoor.creates().length, 1, 'Antigravity must never resend after disconnect')
-  assert.equal(rig.countDesktop('turn/start'), 1, 'Codex desktop must never resend after disconnect')
-})
-
-test('P6 boundaries stay closed at the MCP entry', async (t) => {
-  const rig = await crossHostRig(t, 'p6-closed')
-  const handler = rig.connect()
-  await rig.setRoute(handler, rig.nDsh, 'dsh', DSH_MODEL, DSH_EFFORT)
-
-  assert.equal((await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root })).isError, true)
-  assert.equal((await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nNext } })).isError, true)
-  // The whole-line faces are open but bounded: without authorization a bare advance refuses, while the
-  // read-only preview and the word's help answer honestly (no grant, nothing dispatched anywhere).
-  assert.equal((await callMcp(handler, { word: 'advance', args: ['--cycle', 'cross'], cwd: rig.root })).isError, true)
-  const advanceHelp = await callMcp(handler, { word: 'advance', help: true })
-  assert.equal(advanceHelp.isError, false, advanceHelp.text)
-  assert.match(advanceHelp.text, /usage: advance <cycle>/)
-  const advancePreview = await callMcp(handler, { word: 'advance', args: ['--cycle', 'cross', '--preview'], cwd: rig.root })
-  assert.equal(advancePreview.isError, false, advancePreview.text)
-  assert.match(advancePreview.text, /"preview"/)
-  assert.equal(rig.dshDoor.state.opens.length, 0)
-  assert.equal(rig.agDoor.creates().length, 0)
-  assert.equal(rig.app.server.threads.size, 0)
+  const res = await callMcp(first, { word: 'dispatch', args: ['cross'], cwd: rig.root })
+  assert.equal(res.isError, true)
+  assert.notEqual(stateOf(rig.root).cycles.find((c) => c.id === 'cross').paused, true)
+  assert.equal(existsSync(join(rig.root, '.superworker', 'meta', 'desktop-delivery')), false)
 })
 
 test('packed artifact stdio MCP entry routes DSH and Antigravity against temp ledger and doubles', async (t) => {
@@ -480,10 +348,12 @@ test('packed artifact stdio MCP entry routes DSH and Antigravity against temp le
   await client.initialize()
   const tools = await client.listTools()
   assert.deepEqual(tools.map((tool) => tool.name), ['superworker'])
+  assert.equal(tools[0].inputSchema.properties.authorize, undefined)
+  assert.equal(tools[0].inputSchema.properties.delivery, undefined)
 
-  assert.equal((await client.callTool({ word: 'advance', args: ['--cycle', 'cross'], cwd: rig.root })).isError, true)
-  assert.equal((await client.callTool({ word: 'dispatch', args: ['cross'], cwd: rig.root })).isError, true)
-
+  // Settle desktop node so only DSH and AG remain held.
+  await runEngine(['handoff', 'cross', rig.nDesk, 'completed', '-s', 'pre-done'], rig.root, rig.home)
+  await runEngine(['settle', rig.nDesk], rig.root, rig.home)
   for (const [node, host, model, effort] of [
     [rig.nDsh, 'dsh', DSH_MODEL, DSH_EFFORT],
     [rig.nAg, 'antigravity', AG_MODEL, null],
@@ -493,15 +363,12 @@ test('packed artifact stdio MCP entry routes DSH and Antigravity against temp le
     assert.equal((await client.callTool({ word: 'config', args, cwd: rig.root })).isError, false)
   }
 
-  const dshRes = await client.callTool({ word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nDsh } })
-  assert.equal(dshRes.isError, false, dshRes.text)
-  const agRes = await client.callTool({ word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nAg } })
-  assert.equal(agRes.isError, false, agRes.text)
+  const res = await client.callTool({ word: 'dispatch', args: ['cross'], cwd: rig.root })
+  assert.equal(res.isError, false, res.text)
   assert.equal(rig.dshDoor.state.opens.length, 1)
   assert.equal(rig.agDoor.creates().length, 1)
   assert.equal(nodeStatus(rig.root, rig.nDsh), 'todo')
   assert.equal(nodeStatus(rig.root, rig.nAg), 'todo')
-  assert.equal(existsSync(deliveryRecordPathOf(rig.root, rig.nDsh)), false)
 })
 
 function makeFakeWinShell() {

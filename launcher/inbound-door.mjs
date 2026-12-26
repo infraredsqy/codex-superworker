@@ -1,7 +1,7 @@
 /**
- * One loopback door per live shared desktop. The sender's Core owns the dispatching
- * marker and writes started on receipt. This endpoint can create a pending desktop
- * delivery only. No arbitrary prompt, visible confirmation or turn is accepted here.
+ * One loopback door per live shared desktop: `GET /health`, `GET /models`, `POST /open`.
+ * Mirrors the DSH and Antigravity inbound door contract — loopback-only, bearer-token auth,
+ * workspace `.superworker/` check, configurable `requireExplicitModel` (default `true`).
  */
 import { createServer } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { globalDoorsDir, open } from '../vendor/superworker-core/dist/index.mjs'
-import { createDesktopExecutor, readDeliveryRecord } from '../mcp/desktop/executor.mjs'
+import { createDesktopExecutor } from '../mcp/desktop/executor.mjs'
 import { sameFilePath } from '../mcp/desktop/session.mjs'
 import { openVerifiedDesktopClient, readDesktopBinding } from './plugin-link.mjs'
 
@@ -19,14 +19,16 @@ const address = '127.0.0.1'
 const host = 'codex'
 const protocolVersion = '1'
 const root = resolve(import.meta.dirname, '../vendor/superworker-core')
-const bodyLimit = 16384
-const fields = ['cwd', 'cycle', 'node', 'prompt', 'model', 'effort']
+const bodyLimit = 1_000_000
 const text = value => typeof value === 'string' && value.trim() !== ''
-const nodeId = value => /^[a-z0-9][a-z0-9_.-]*$/i.test(value) && !value.includes('..')
-const cycleId = value => !/[\\/:*?"<>|\x00-\x1f]/.test(value) && !/[. ]$/.test(value)
+const safeId = value => text(value) && !/[\\/:*?"<>|\x00-\x1f]/.test(value) && !/[. ]$/.test(value) && !value.includes('..')
 const refuse = (code, detail) => ({ ok: false, code, detail })
-const unknown = () => refuse('outcome_unknown', 'Check the desktop and the delivery record before proceeding. Do not resend.')
 const unavailable = () => refuse('desktop_unavailable', 'This desktop connection is not available.')
+
+function defaultRequireExplicitModel(env = process.env) {
+  const raw = typeof env.SW_CODEX_REQUIRE_EXPLICIT_MODEL === 'string' ? env.SW_CODEX_REQUIRE_EXPLICIT_MODEL.trim().toLowerCase() : ''
+  return raw !== '0' && raw !== 'false'
+}
 
 // Create the file under a private ACL before writing the credential. Publish only
 // the finished inode, without overwriting a different instance's discovery file.
@@ -56,125 +58,93 @@ async function publish(directory, record) {
   }
 }
 
-async function catalogOf({ installation, launchId, connect, current }) {
+async function catalogOf({ installation, launchId, connect, current, requireExplicitModel }) {
   const client = await connect({ installation, clientName: 'superworker-codex-door' })
   if (!client.ok) return unavailable()
   try {
     if (client.identity.launchId !== launchId || !current()) return unavailable()
     const models = []
     let cursor
-    for (let page = 0; page < 10; page++) {
-      const answer = await client.session.call('model/list', { limit: 200, ...(cursor ? { cursor } : {}) })
+    for (let page = 0; page < 32; page += 1) {
+      const answer = await client.session.call('model/list', { limit: 200, includeHidden: true, ...(cursor ? { cursor } : {}) })
       if (!current() || !client.check().ok || !Array.isArray(answer?.data)) return unavailable()
       for (const entry of answer.data) {
-        if (!text(entry?.id) || entry.hidden === true || !Array.isArray(entry.supportedReasoningEfforts)) continue
-        const efforts = entry.supportedReasoningEfforts.map(item => item?.reasoningEffort).filter(text)
-        if (efforts.length === 0) continue
+        if (!text(entry?.id)) continue
+        const efforts = Array.isArray(entry.supportedReasoningEfforts)
+          ? entry.supportedReasoningEfforts.map(item => item?.reasoningEffort).filter(text)
+          : []
         models.push({
-          id: entry.id, efforts, ...(text(entry.displayName) ? { label: entry.displayName } : {}),
+          id: entry.id,
+          ...(efforts.length > 0 ? { efforts } : {}),
+          ...(text(entry.displayName) ? { label: entry.displayName } : {}),
           ...(efforts.includes(entry.defaultReasoningEffort) ? { defaultEffort: entry.defaultReasoningEffort } : {}),
         })
       }
       cursor = answer.nextCursor
       if (!text(cursor)) break
     }
-    return { ok: true, models, complete: !text(cursor), requireExplicitModel: true }
+    return { ok: true, models, complete: !text(cursor), requireExplicitModel }
   } finally {
     client.session.close()
   }
 }
 
-function validRequest(body) {
-  if (!body || !fields.every(name => text(body[name])) || Object.keys(body).some(key => !fields.includes(key))) return false
-  const { cwd, node, cycle, prompt } = body
-  return isAbsolute(cwd) && !cwd.includes('\0') && nodeId(node) && cycleId(cycle)
-    && (process.platform !== 'win32' || /^[a-z]:[\\/]/i.test(cwd))
-    && (prompt === `/sw-conduct ${node} [pipeline]\n` || prompt === `/sw-conduct ${node} [pipeline]`)
-}
-
-// The marker is local to the caller's Core. Validate both its live holder and
-// the same file identity immediately before the desktop write, after RPCs.
-function activeClaim(marker) {
-  try {
-    const stat = lstatSync(marker, { bigint: true })
-    if (!stat.isFile() || stat.size > 128n) return null
-    const match = /^([1-9]\d*) dispatching (\S+Z)\s*$/.exec(readFileSync(marker, 'utf8'))
-    if (!match || !Number.isFinite(Date.parse(match[2]))) return null
-    if (!Number.isSafeInteger(Number(match[1]))) return null
-    process.kill(Number(match[1]), 0)
-    return `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${match[0]}`
-  } catch { return null }
-}
-
-// Read Core's resolved selection including workspace, cycle and node overrides.
-// Re-read after the desktop RPCs because that selection can change during a handshake.
-async function selection(handle, { cycle, node, model, effort, prompt }) {
-  const line = await handle.ledger.cycles.show(cycle)
-  if (line.paused || !line.holding?.some(item => (item?.id ?? item) === node)) {
-    return refuse('not_held', 'The named line must hold this node and be allowed to run.')
+async function handleOpen(body, { installation, launchId, executorFor, current, opening, homeDir, requireExplicitModel }) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return refuse('invalid_body', 'Expected a JSON object.')
   }
-  const preview = await handle.conductor.dispatchPreview({ cycle, node })
-  if (!preview.ready || preview.material !== 'on_disk' || preview.cycle !== cycle || preview.node_id !== node ||
-      preview.host !== host || preview.model !== model || preview.effort !== effort ||
-      preview.prompt_text.trimEnd() !== prompt.trimEnd()) {
-    return refuse('selection_mismatch', 'The held node and its current Core selection must match the request.')
+  if (!text(body.cwd) || !isAbsolute(body.cwd) || body.cwd.includes('\0')) {
+    return refuse('invalid_body', 'An absolute workspace cwd is required.')
   }
-  return { ok: true, preview }
-}
+  if (!text(body.prompt)) {
+    return refuse('invalid_body', 'A non-empty prompt is required.')
+  }
+  const model = text(body.model) ? body.model.trim() : undefined
+  const effort = text(body.effort) ? body.effort.trim() : undefined
+  if (effort !== undefined && model === undefined) {
+    return refuse('invalid_body', 'An effort requires an explicit model.')
+  }
+  if (requireExplicitModel && model === undefined) {
+    return refuse('model_required', 'This host requires an explicit model on opens through the inbound door.')
+  }
+  if (body.cycle !== undefined && !safeId(body.cycle)) return refuse('invalid_body', 'Invalid cycle id.')
+  if (body.node !== undefined && !safeId(body.node)) return refuse('invalid_body', 'Invalid node id.')
 
-async function createPending(body, { installation, launchId, executorFor, current, opening, unresolved, homeDir }) {
-  if (!validRequest(body)) return refuse('invalid_body', 'Expected a claimed pipeline node with an explicit model and effort.')
-  const { cycle, node, model, effort } = body
   const workspaceRoot = realpathSync(body.cwd)
   const ledger = join(workspaceRoot, '.superworker')
   if (!lstatSync(ledger, { throwIfNoEntry: false })?.isDirectory()) {
     return refuse('no_record_directory', 'The workspace has no local record directory.')
   }
-  const key = join(ledger, 'nodes', node)
-  const marker = join(ledger, 'meta', 'launch', cycle, node, 'dispatching')
-  const claim = activeClaim(marker)
-  if (!claim) return refuse('not_dispatching', 'Core must be dispatching this held node.')
-  if (opening.has(key)) return refuse('already_opening', 'A delivery is already in progress.')
-  const prior = readDeliveryRecord(workspaceRoot, node)
-  if (unresolved.has(key) || prior?.status === 'unknown' ||
-      (prior?.status === 'created-pending-visible' && prior.broadcastObserved !== true)) return unknown()
-  opening.add(key)
+  const cycle = text(body.cycle) ? body.cycle.trim() : 'inbound'
+  const node = text(body.node) ? body.node.trim() : undefined
+  const key = node ? join(ledger, 'nodes', node) : null
+  if (key && opening.has(key)) return refuse('already_opening', 'A delivery is already in progress for this node.')
+  if (key) opening.add(key)
   try {
-    // No drivingHost or call-time override. Only a saved node or cycle route can match.
-    const handle = open(workspaceRoot, { packageRoot: root, pluginsDir: join(root, 'plugins'), homeDir })
-    const initial = await selection(handle, body)
-    if (!initial.ok) return initial
-    const { preview } = initial
-    const permitted = () => current() && activeClaim(marker) === claim
-    if (!permitted()) return unavailable()
+    if (!current()) return unavailable()
     const executor = executorFor({ installation, expectedLaunchId: launchId, workspaceRoot })
-    try {
-      const opened = await executor.dispatch({
-        host, cycle, node, model, effort, prompt: preview.prompt_text, nodeTitle: preview.node_title, pipeline: true,
-        async assertDispatchAllowed() {
-          if (!permitted() || !(await selection(handle, body)).ok || !permitted()) {
-            throw Object.assign(new Error('Dispatch permission changed.'), { kind: 'refused', code: 'dispatch_stopped' })
-          }
-        },
-      })
-      if (text(opened?.sessionId) && opened.delivery?.status === 'created-pending-visible') {
-        // A pending chat without both broadcasts can never pass the send
-        // gate. Keep the on-disk evidence, but do not let Core mark it started.
-        if (opened.delivery.broadcastObserved !== true) return unknown()
-        return { ok: true, sessionId: opened.sessionId, pendingVisible: true, broadcastObserved: true }
-      }
-    } catch (error) {
-      // This uncertainty is tracked durably by the unsent delivery. A
-      // verified release can retire it without restarting this launcher.
-      if (error?.code === 'broadcast-unconfirmed') return unknown()
-      if (error?.kind === 'refused') {
-        return refuse(error.code, 'Desktop delivery was refused before creation. Check the workspace and the selected model.')
-      }
+    const opened = await executor.dispatch({
+      host,
+      cycle,
+      node: node ?? 'inbound',
+      prompt: body.prompt,
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
+    })
+    if (!text(opened?.sessionId)) {
+      return refuse('open_failed', 'Codex returned no session id.')
     }
-    unresolved.add(key)
-    return unknown()
+    if (node !== undefined) {
+      await open(workspaceRoot, { packageRoot: root, pluginsDir: join(root, 'plugins'), homeDir })
+        .sessions.note(node, 'run', opened.sessionId, host)
+        .catch(() => undefined)
+    }
+    return { ok: true, sessionId: opened.sessionId, ...(text(opened.turnId) ? { turnId: opened.turnId } : {}) }
+  } catch (error) {
+    const code = error?.kind === 'refused' && text(error.code) ? error.code : 'open_failed'
+    return refuse(code, error instanceof Error ? error.message : String(error))
   } finally {
-    opening.delete(key)
+    if (key) opening.delete(key)
   }
 }
 
@@ -189,17 +159,20 @@ async function readBody(request) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-/** Only the installed launcher starts this listener. Tests supply isolated
- * discovery and desktop seams. No address, token or endpoint comes from HTTP. */
+/** Start the loopback Codex inbound door for a live shared desktop. */
 export async function startCodexDoor({
-  installation, launchId, epoch, homeDir, doorsDir = globalDoorsDir(homeDir),
-  connect = openVerifiedDesktopClient, executorFor = createDesktopExecutor,
+  installation,
+  launchId,
+  epoch,
+  homeDir,
+  doorsDir = globalDoorsDir(homeDir),
+  connect = openVerifiedDesktopClient,
+  executorFor = createDesktopExecutor,
+  requireExplicitModel = defaultRequireExplicitModel(),
 }) {
   if (!installation || !text(launchId) || typeof epoch !== 'function') {
     throw new TypeError('A Codex door requires its verified launcher and connection identity.')
   }
-  // A checkout or an isolated lab must opt into its own discovery directory.
-  // Only the installer-bound shared entry may publish into the user's default.
   if (sameFilePath(doorsDir, globalDoorsDir(undefined, {}))) {
     const bound = readDesktopBinding()
     if (!bound.ok || !['stateRoot', 'codexHome', 'exe'].every(key => sameFilePath(bound.binding[key], installation[key]))) {
@@ -209,7 +182,6 @@ export async function startCodexDoor({
   const token = randomBytes(32).toString('base64url')
   const expected = Buffer.from('Bearer ' + token)
   const opening = new Set()
-  const unresolved = new Set()
   let closed = false
   let removeDiscovery
   const server = createServer({ requestTimeout: 10000, headersTimeout: 5000 }, async (request, response) => {
@@ -228,18 +200,18 @@ export async function startCodexDoor({
     const current = () => !closed && !response.destroyed && connection && epoch() === connection
     if (!current()) return reply(unavailable())
     if (path === '/health') {
-      return reply({ ok: true, pid: process.pid, capabilities: ['models'], requireExplicitModel: true })
+      return reply({ ok: true, pid: process.pid, capabilities: ['models', 'auto-start'], requireExplicitModel })
     }
     if (path === '/models') {
-      try { return reply(await catalogOf({ installation, launchId, connect, current })) }
+      try { return reply(await catalogOf({ installation, launchId, connect, current, requireExplicitModel })) }
       catch { return reply(unavailable()) }
     }
     try {
       const body = await readBody(request)
       if (body === undefined) return reply(refuse('too_large', 'Request is too large.'), 413)
-      return reply(await createPending(body, { installation, launchId, executorFor, current, opening, unresolved, homeDir }))
+      return reply(await handleOpen(body, { installation, launchId, executorFor, current, opening, homeDir, requireExplicitModel }))
     } catch {
-      return reply(refuse('invalid_request', 'A readable Core workspace and a valid pipeline request are required.'))
+      return reply(refuse('invalid_request', 'A readable Core workspace and a valid request are required.'))
     }
   })
   server.maxConnections = 32

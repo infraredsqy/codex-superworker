@@ -2,25 +2,22 @@
 
 本文档是面向用户和**没有开发背景的安装 Agent** 的唯一详细指南。只需一份独立发布件目录和本文档，即可完成预检、安装、启动、诊断、验收、升级回滚与卸载恢复；不需要源码检出、上游仓库或开发机路径。
 
-> **先读这一段（安装 Agent 必看）**：所有命令都从**发布件根目录**（即包含 `plugin.json`、`install/`、`launcher/`、`diagnostics/` 的目录）执行。任何涉及写入用户目录、替换文件、删除用户改动或影响桌面启动的步骤，都必须先向用户说明并等待确认；不要静默提权，不要修改原桌面入口，也不要代替用户确认界面可见或批准执行命令。
+> **安装 Agent 必读**　所有命令都从**发布件根目录**（即包含 `plugin.json`、`install/`、`launcher/`、`diagnostics/` 的目录）执行。写入用户目录、替换文件、删除用户改动或影响桌面启动前，先向用户说明并等待确认。保留原桌面入口与用户权限，执行命令的审批由用户本人处理。
 
 ## 1. 先了解安全红线与人工介入点
 
-在动手前，向用户确认以下两条基本设计：
+在动手前，向用户说明共享入口、原入口和任务费用。
 
 1. **只走显式共享入口（方案 A）**：插件和桌面共用本次启动的同一个 Codex App Server。没有独立常驻后台、无头模式或第二条派发路线。
 2. **保留原入口**：安装器**只读校验**用户原有的 Codex 桌面入口，**绝不修改或删除它**；它只在用户目录下新建一个本安装自建的共享入口（如开始菜单快捷方式 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH、Antigravity 和桌面原生 `codex_app` 工具（`dsh` 与 `antigravity` 派单走各自的本机门牌，不经共享桌面启动器）。
 3. **配额与费用归属**：
    - `preview`、`--dry-run`、样例冒烟与只读诊断**不发起模型请求、不消耗配额**。
-   - 运行会消耗各节点所选宿主的配额。`advance <cycle> --preview` 只读。用户批准管线后，`advance <cycle>` 附 `authorize: {cycle}` 推进一波，后续各宿主独立接力。共享入口会发布仅限本机的 Codex 接收服务，其他宿主派来的任务也必须由用户确认可见后才发送首轮，建聊天不发模型请求。
-   - 接单回执不是完成结算；回执不明时保持待核对，**绝不自动重发**，避免重复消耗配额。
+   - 运行会消耗各节点所选宿主的配额。三个宿主对等推进，共享入口发布仅限本机访问的 Codex 接收服务。分配给 Codex 的任务会在共享桌面创建聊天并发送首轮。
+   - 接单回执不是完成结算；回执不明时记录正常 `relay-fault`，**绝不自动重发**，避免重复消耗配额。
 
-### 区分两类人工决定：可见确认 vs 执行审批
+### 执行审批与权限继承
 
-| 决定类型 | 发生在什么时候 | 你能做什么 | Agent 严禁做什么 |
-| --- | --- | --- | --- |
-| **可见确认**（`--visible`） | 桌面交付两步中的第一步已建好新聊天、尚未发出模型请求时 | 在桌面侧栏亲眼确认该聊天已出现，然后同意加 `--visible` 发出唯一一轮 | 禁止把服务端事件、诊断日志或脚本输出当作“侧栏已可见”；禁止擅自替用户加 `--visible` |
-| **执行审批**（`:workspace` / `on-request` / `user`） | 被派任务在工作区内尝试执行受审批保护的命令时 | 在桌面弹窗中亲自选择接受或拒绝；拒绝后命令不执行、该轮以 `interrupted` 结束 | 禁止代替用户同意或拒绝；禁止用 `thread/resume` 或自动脚本抢接悬起审批请求 |
+插件省略建聊天和发起轮次的权限与审批字段，由共享 App Server 按目标工作区解析生效默认配置。桌面当前聊天的权限覆盖可能不同。执行中若宿主发出审批请求，由用户在原聊天中处理。详见[权限继承](docs/permission-inheritance.md)。
 
 ### 何时必须停下请用户介入
 
@@ -42,7 +39,7 @@
 
 | 平台 | 默认安装根 / 自建入口 | 默认状态根（仅独立启动启动器时） | 已验证范围（实测层级） | 原生工具限制与已知边界 | 未知 / 待现场验收 |
 | --- | --- | --- | --- | --- | --- |
-| **Windows**（参考实现） | `%LOCALAPPDATA%\SuperWorker`；开始菜单 `SuperWorker Desktop.lnk`（经 `%LOCALAPPDATA%\SuperWorker\bin\open-desktop.vbs` 隐藏启动） | `%LOCALAPPDATA%\superworker-desktop`（**安装器安装后改为 `<安装根>/state`**） | **模拟 + 隔离 CLI 实测**：启动器状态机、私有目录 `icacls` 独占 ACL、C# 命名管道转 `AF_UNIX` 中继（上限 `< 88` UTF-8 字节）、作业对象随 helper 死亡回收服务、进程句柄退出通知；安装器真实 `.lnk` 创建/回读、真实 `codex plugin` 注册/升级/中断恢复/卸载、`--after-exit` 脱离受管进程树（`Win32_Process.Create`）升级与可选重开；诊断双独立服务对照与单次 `inProgress` 活跃轮次保守提示 | 共享模式下 **`codex_app` 原生工具不可用**（安装层在位，但清单默认 `enabled: false` 且依赖桌面进程树注入 `CODEX_APP_TOOLS_PIPE_PATH` 等环境变量，共享连接注册面无 `codex_app`）；需要原生工具请使用普通入口。Node 在 Windows 上无法直连 `AF_UNIX`，需由启动器编译 C# helper（`DesktopLink.cs`）。`--after-exit` 仅在显式启用且脱离本安装目录时运行，不支持 `--purge-drift` | 真实桌面快捷方式双击链（`wscript`/`vbs` → `node` → 启动器 → 桌面）、真实日常桌面一次性退出后升级与重开、Electron 单实例、托盘与任务栏/开始菜单真实呈现、真实侧栏可见确认、真实桌面审批弹窗与 `resume` 行为、用户亲手停止语义 |
+| **Windows**（参考实现） | `%LOCALAPPDATA%\SuperWorker`；开始菜单 `SuperWorker Desktop.lnk`（经 `%LOCALAPPDATA%\SuperWorker\bin\open-desktop.vbs` 隐藏启动） | `%LOCALAPPDATA%\superworker-desktop`（**安装器安装后改为 `<安装根>/state`**） | **模拟 + 隔离 CLI 实测**：启动器状态机、私有目录 `icacls` 独占 ACL、C# 命名管道转 `AF_UNIX` 中继（上限 `< 88` UTF-8 字节）、作业对象随 helper 死亡回收服务、进程句柄退出通知；安装器真实 `.lnk` 创建/回读、真实 `codex plugin` 注册/升级/中断恢复/卸载、`--after-exit` 脱离受管进程树（`Win32_Process.Create`）升级与可选重开；诊断双独立服务对照与单次 `inProgress` 活跃轮次保守提示 | 共享模式下 **`codex_app` 原生工具不可用**（安装层在位，但清单默认 `enabled: false` 且依赖桌面进程树注入 `CODEX_APP_TOOLS_PIPE_PATH` 等环境变量，共享连接注册面无 `codex_app`）；需要原生工具请使用普通入口。Node 在 Windows 上无法直连 `AF_UNIX`，需由启动器编译 C# helper（`DesktopLink.cs`）。`--after-exit` 仅在显式启用且脱离本安装目录时运行，不支持 `--purge-drift` | 真实桌面快捷方式双击链（`wscript`/`vbs` → `node` → 启动器 → 桌面）、真实日常桌面一次性退出后升级与重开、Electron 单实例、托盘与任务栏/开始菜单真实呈现、真实桌面侧栏呈现、真实桌面审批弹窗与 `resume` 行为、用户亲手停止语义 |
 | **macOS**（样例形态） | `~/Library/Application Support/SuperWorker`；`~/Applications/SuperWorker Desktop.app` | `$XDG_RUNTIME_DIR/superworker-desktop` 或 `~/Library/Application Support/superworker-desktop`（安装后为 `<安装根>/state`） | **仅模拟/单元测试**：应用包定位校验、直接子进程启动、自定义启动链、Unix 套接字端点形状、样例诊断记录。公共层测试不代表原生 GUI 可用 | **未交付** Windows 作业对象等价物（启动器被硬杀时可能留下服务进程，优雅退出会回收）；不支持 `open -a` 等分离式启动（启动器会拒绝非 `direct` 模式）；直连适配器尚未向启动器报告对端到达；**不支持** `--after-exit` / `--reopen-shared` / `--reopen-only`（报 `after-exit-unsupported`）；共享形态下原生工具预计受限但未做原生实机验证 | 全部原生桌面验收：应用激活与新启动区别、环境继承、关窗与退出应用、Dock/权限与更新、`codex_app` 行为 |
 | **Linux**（样例形态） | `${XDG_DATA_HOME:-~/.local/share}/superworker`；`${XDG_DATA_HOME:-~/.local/share}/applications/superworker-desktop.desktop` | `$XDG_RUNTIME_DIR/superworker-desktop` 或 `~/.local/state/superworker-desktop`（安装后为 `<安装根>/state`） | **WSL2 仅验证公共层与服务协议；原生桌面仅模拟/单元测试**：`.desktop` 解析与 `Exec` 引号回环校验、直接子进程启动、自定义启动链、样例诊断记录 | **未交付**作业对象等价物（硬杀启动器可能留下服务）；各桌面环境的单实例激活差异未实测；直连适配器尚未向启动器报告对端到达；**不支持** `--after-exit` / `--reopen-shared` / `--reopen-only`（报 `after-exit-unsupported`）；原生工具未做原生实机验证 | 全部原生 Linux GUI 验收：单实例激活、安装包限制、套接字访问权限、进程退出、`codex_app` 行为 |
 
@@ -179,7 +176,7 @@ node install/install.mjs install `
    - 最小化、关窗但留在托盘、连接短暂断开、派发端退出或 MCP 重启，都**不会**结束本次共享服务。
    - **桌面短暂掉线**（`desktop-lost`）时暂停新派单，仅允许原连接进程重连后恢复。Windows 上负责连接的 Electron 子进程退出时，服务会保留到桌面主进程退出。若连接进程已经更换，请在保存工作后完整退出再重开共享入口。
    - **桥或服务先异常退出**（`faulted`）时停止新派单，不会自动重启或补发，必须重新打开桌面。
-   - **桌面主进程真正退出**时，启动器会立即回收本次专属服务、连接桥、私有目录与锁。**这可能会打断正在执行的任务**；再次打开会创建全新的服务实例（新 `launchId` / epoch，旧确认全部作废），重开后只能按可用历史核对，不能保证原任务仍在运行。
+   - **桌面主进程真正退出**时，启动器会立即回收本次专属服务、连接桥、私有目录与锁。这可能打断正在执行的任务。重开后服务会使用新的启动身份，原任务的状态需根据保留的历史记录核对。
    - **升级、卸载或恢复原入口**统一等桌面完全退出后再进行。
 
 ## 8. 诊断、实际输出示例与验收信号
@@ -257,9 +254,9 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
 | `missing-dependency` | 缺依赖 | 解析不到 Codex 可执行文件，或记录的服务可执行文件已不存在 | 确认 Codex 安装并用 `--codex-exe` 或 `SW_CODEX_EXE` 明确指向；修复后重开共享桌面入口 |
 | `identity-mismatch` | 权限不匹配 | **仅用于真正的连接身份冲突**：连接应答的 `codexHome` 或服务 PID 与启动记录不符 | **不得在该连接上派发**：先保存当前工作，再完整退出并重开共享入口，让记录、服务与连接三方重新一致 |
 | `version-drift` | 版本变化 | 记录的服务版本与当前探得的可执行文件版本不一致 | 重开共享桌面入口以当前版本建新服务；若版本离开 `0.180.0-alpha.5.1` 实测带，需重新核验兼容性后再下结论 |
-| `stale-launch` | 旧连接 | 指针在但记录目录缺失/损坏；启动处于 `faulted`/`draining`；记录端点拨不通 | 属于已结束的旧启动；重开共享入口建立新启动，旧记录与旧确认全部作废 |
+| `stale-launch` | 旧连接 | 指针在但记录目录缺失/损坏，启动处于 `faulted`/`draining`，或记录端点拨不通 | 重开共享入口建立新连接。如有在途交付，保留记录并核对原聊天 |
 | `desktop-not-open` | 桌面未开 | `--expect shared` 下无启动记录；或记录停在 `starting` 且无桌面端接入 | 从自建共享入口打开桌面一次；若长期停在 `starting`，检查启动器日志与原入口是否被拦截 |
-| `shared-service-available` | 共享服务可用 | 记录 `open`（或 `desktop-lost` 暂停态，见 `advice`）且真实连接三方绑定通过 | 若为 `open` 且 `connection` 正常则可继续（同时留意 `turns` / `turnsNote` 提示）；若为 `desktop-lost` 则暂停派单，等同一桌面重连或重开入口；聊天可见仍须用户现场确认 |
+| `shared-service-available` | 共享服务可用 | 记录 `open`（或 `desktop-lost` 暂停态，见 `advice`）且真实连接三方绑定通过 | 若为 `open` 且 `connection` 正常则可继续，留意 `turns` / `turnsNote`。若为 `desktop-lost` 则暂停派单，等同一桌面重连或重开入口 |
 | `normal-entry` | 普通入口 | 默认口径下无共享启动记录 | **非故障**：普通入口保留规划、DSH 和 Antigravity 派单能力；需要 Codex 桌面派单时请从共享入口打开 |
 | `native-tools-limited` | 原生工具受限 | 缺安装件、当前连接注册面无 `codex_app`，或诊断不建线程导致第三层无法证明 | 共享形态下属**正常读数，不算故障**；需要 `codex_app` 请用普通入口 |
 | `unverified` | 未检测 | 证据不足、`--skip-connect` 跳过连接、单次 `inProgress` 轮次或覆盖不全、疑似停滞（须跨时段无进展且审批人不可达），或 `visibility`（聊天可见**永远未知**） | 见下方 `turns` 保守判断说明或补齐前提后重跑；界面是否出现由用户本人现场确认 |
@@ -285,13 +282,13 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
 2. **入口可用**：诊断 `entry` 项为 `shared-service-available`（表示启动器活着且记录了已校验的桌面 PID，**不宣称窗口可见**）。
 3. **连接已建立**：诊断 `connection` 项为 `shared-service-available`（真实经 per-client proxy 桥接入，钉死 `codexHome` 并通过 `server/diagnostics` 核对服务 PID）。若 `version` 正常而 `connection` 报错，说明**安装是对的，但本次连接没通过**，无需重装，按第 8.3 节处理。
 4. **轮次活动（建议性）**：连接通过后看 `turns` 与 `turnsNote`；`insufficient-evidence` 不是故障，不要盲目中断或重装。
-5. **聊天可见**：诊断 `visibility` **永远是 `unverified`**；必须由用户在桌面侧栏亲眼确认，才算通过。
+5. **侧栏实机验收**　诊断 `visibility` 固定为 `unverified`。验收桌面渲染时，由现场操作者检查侧栏呈现。
 6. **原生工具可用**：诊断 `nativeTools` 按三层判据给出，当前共享形态预期为 `native-tools-limited`。
 7. **派单接单 vs 交单结算**：
-   - `superworker` 工具授权派发返回回执（`dispatch <cycle>` 带 `authorize: { node }`）仅表示**接单回执**，不代表任务已完成；
-   - `dsh` 与 `antigravity` 路线各自交本机门牌，不使用 `--visible`（详见 [docs/dsh-dispatch.md](docs/dsh-dispatch.md)、[docs/antigravity-dispatch.md](docs/antigravity-dispatch.md)）；
-   - `codex` 桌面派发必须分两步：第一步建会话并等待侧栏广播（零模型请求）→ 用户确认侧栏可见 → 第二步加裸旗标 `--visible` 发送唯一一轮；
-   - 任务是否完成看执行侧结算。桌面聊天凭 `delivery: {token}` 调用 `handoff` 和 `settle`，管线节点成功结算后由本宿主接力。回执不明时查 `plan` 的 `last_relay_fault`、目标宿主会话和工作区审计记录，**绝不自动重发**。参见[接力约定](docs/cycle-advance-contract.md)。
+   - `superworker` 工具执行 `dispatch <cycle>` 或 `advance --cycle <cycle>` 仅表示**接单回执**，不代表任务已完成；
+   - `dsh` 与 `antigravity` 路线各自交本机门牌。详见 [DSH 派单](docs/dsh-dispatch.md)和 [Antigravity 派单](docs/antigravity-dispatch.md)。
+   - `codex` 桌面收到派单后创建聊天并发送首轮，取得 `turnId` 后返回成功回执，由 Core 记录 `meta/sessions/<node>.json`。
+   - 任务是否完成看执行侧交单结算。执行聊天按上游 `sw-conduct` 完成 `handoff`、`settle`、提交清理与显式 `advance` 接力。回执不明时查 `plan` 的 `last_relay_fault` 与目标宿主会话，**绝不自动重发**。参见[接力约定](docs/cycle-advance-contract.md)。
 
 > 在 Codex 中显式调用规划技能时，使用完整命名空间名称 `$codex-superworker:sw-route`（不要用上游 DSH 的裸斜杠 `/sw-route`）。
 
@@ -347,7 +344,7 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
 | **1. 首次安装** | 诊断（默认口径）报 `normal-entry`；`preview --json` 的 `wouldRefuse` 为空 | 尚未安装或尚未打开共享入口；普通入口照常可用 | 核对 `permissions`、`entryValidation`、`codex.codexHome`、`codex.exe` 与配额影响后同意 `install`；再从自建共享入口打开并按第 8.4 节分开核对安装/入口/连接/可见 |
 | **2. 从共享入口退出后升级** | `upgrade --after-exit` 终态 `completed`；`outcomes.install=upgraded`、`outcomes.registration=registered`（若加了 `--reopen-shared`，另看 `reopen=opened-once` 与 `connection`） | 等待你退出原桌面主进程后完成一次性换装、注册刷新与绑定校验；未强杀、未改原入口 | 若 `registration=pending`，**不用重装换版本**：修好 CLI 后用同一新包和原参数重跑 `install`；若出现 `switch-journal.json`，先跑 `recover --root "<安装根>" --json` 并看 JSON 的 `ok`/`action` |
 | **3. 抢先手动重开普通入口**（或共享入口/CLI 已在场） | 终态 `already-running`；`currentEntry` 指明 `normal-entry`、`shared-entry` 或 `cli-active` | 退出清理期间或切换/重开前检测到已有实例在跑 | **编排器已保留现有窗口、绝未强杀，也未升级或二次打开**。若想继续升级，保存工作后完全退出当前桌面，重新走预览和一次性升级；不要强杀或盲目删锁 |
-| **4. 已安装只需重开** | 使用 `--after-exit --reopen-only`：终态 `shared-connected`（`connection=shared-service-available`）或 `check-desktop` | 跳过升级，只复核台账、插件注册与缓存绑定一致后**打开一次**自建共享入口，再做只读诊断 | `shared-connected` 时只需再**亲眼确认侧栏聊天可见**；`check-desktop` 时查看 `--diag-out` 文件，**不要盲目重复双击打开**；普通入口能规划/派 DSH/派 Antigravity，但不能直接接共享桌面派单 |
+| **4. 已安装只需重开** | 使用 `--after-exit --reopen-only`：终态 `shared-connected`（`connection=shared-service-available`）或 `check-desktop` | 复核台账、插件注册与缓存绑定一致后**打开一次**自建共享入口，再做只读诊断 | `shared-connected` 表示共享连接已建立。需要验收界面时按第 8.4 节核对侧栏。若为 `check-desktop`，查看 `--diag-out` 了解原因 |
 | **5. 进行中的对话被误判** | `connection` 为 `shared-service-available`，但 `turns` 为 `unverified`、`turnsNote` 给出保守提示，`overall` 仍为 `shared-service-available` | 单次 `inProgress` 快照只能证明有活跃轮次，缺少进展变化、审批状态和审批人在线状态 | **不要把它当成“轮次搁浅”或 `identity-mismatch`，也不要盲目退出、重装或中断**。先回原 Codex 聊天看是否仍在更新或正等你点审批弹窗；确认卡住后再由本人停止 |
 | **6. 真正连接身份异常** | `overall` 或 `connection` 报 `identity-mismatch`（`codexHome` 或服务 PID 与记录不符），或 `version-drift` / `stale-launch` | 启动记录、服务进程与当前连接不是同一份（或旧启动已结束/版本已变）；这与“插件装没装好”是两件事 | **不得在该连接上派发**。先保存手头工作，完全退出并**重开共享入口**建立新启动（无需急着卸载重装）；重开后重跑诊断确认 `connection` 转回 `shared-service-available`。若 `version-drift` 且离开 `0.180.0-alpha.5.1` 实测带，需重新核验兼容性 |
 

@@ -1,34 +1,24 @@
 # 平等宿主接力约定
 
-Codex、DSH 和 Antigravity 使用同一份工作区记录。每一方都可以运行 Core，按当前依赖、并发、暂停状态与节点选型派发下一棒。上一棒是谁，不改变下一节点绑定的模型。规划聊天退出后，接到任务的宿主仍可以继续。只有下一棒确实交给 Codex 时，才需要它的共享桌面在线。
+Codex、DSH 和 Antigravity 是三个完全对等的宿主，共享同一份工作区 `.superworker/` 台账与同一个 `superworker-core` 引擎。每一方都可以运行 Core，按当前依赖、并发、暂停状态与节点选型派发下一棒。规划聊天退出后，接到任务的宿主仍可以继续。只有下一棒确实交给 Codex 时，才需要它的共享桌面在线。
 
-## 谁可以推进
+## 三端对称原则
 
-从 Codex 发起管线时，先用 `advance <cycle> --preview` 查看 Core 当前计划。它不认领、不写启动材料，也不能承诺实际派发时的状态。检查每个节点的宿主、模型、思考档位和预算影响，取得用户同意后，用 `advance <cycle>` 附 `authorize: {cycle}`。每次调用只走一波，不登记长期监听器。管线授权包括后续按图接力。变更范围或费用前先暂停，向用户核对。
-
-`dispatch <cycle>` 附 `authorize: {node}` 只在当前调用中交付一个已认领节点。单独派给 Codex 的工作结算后停下。DSH 和 Antigravity 收到常规管线任务，会按自身的规则接力。不能由发件方保证一个外部宿主永不推进。如果必须停在一个节点，请预先约定检查点或使用独立管线。
+- **模型与档位**：本机自派发（`host === drivingHost`）允许省略模型与档位，继承宿主默认配置。跨宿主入站门牌默认 `requireExplicitModel: true`（可配置），档位始终可选。
+- **入口与工具**：三个宿主都把 Core 的全部词直接暴露给 Agent。Codex MCP 不设命令白名单，不引入 `authorize`、`delivery` 等私有参数，也不做 `settle` 隐式自动接力。
+- **技能语义**：三端同步同一份上游 `superworker-core` 技能。执行聊天按 `sw-conduct` 完成工作、`handoff`、`settle`、清理提交以及显式调用 `advance` 推进下一棒。
+- **唯一权威**：节点的认领、派发占位、`started` 标记、会话注记（`.superworker/meta/sessions/<node>.json`）、重试、暂停与故障记录（`meta/relay-faults/`）全部归 Core 管理。Codex 不维护平行的 `desktop-delivery/` 账本或交付令牌。
 
 ## 一次交接
 
-接收外部派单前，先在节点或所属管线保存 `config set host codex`，并为 Codex 明确选择模型和思考档位。只绑定模型不会把节点路由到 Codex。共享桌面离线时仍可查询本地模型，派单预检要求恰好一个在线共享入口，且该入口提供所选模型和档位。
+1. 派发方的 Core 认领节点、取得派发占位并落运行材料。
+2. 派发执行器（`mcp/cycle-advance.mjs`）按节点目标宿主路由到：
+   - `codex`：本机共享桌面执行器（`mcp/desktop/executor.mjs`）——建聊天、可选附技能、发首轮、返回 `{ sessionId, turnId }`；
+   - `dsh`：DSH 本机门牌（`mcp/dsh/`）；
+   - `antigravity`：Antigravity 本机门牌（`mcp/antigravity-dispatch.mjs`）。
+3. 入站门牌（`launcher/inbound-door.mjs`）仅接受回环地址与有效 Bearer 令牌，复用同一个 `createDesktopExecutor` 建聊天并发首轮。若目标为 Codex，派发成功会通过 Core 写入 `sessions.note(node, 'run', sessionId, 'codex')`。
+4. 共享 App Server 按目标工作区解析生效权限和审批策略，宿主将审批交给用户。
 
-派发方的 Core 持有节点并取得派发占位，接收方仅受理本次任务。得到有效回执后，由原派发方写入已启动标记。并发请求读到已有占位或已启动标记时跳过，不能将跳过计作新会话。一个成功回执只说明目标宿主已接单。
+## 失败与恢复
 
-共享启动器在用户私有目录发布带临时凭据的本机门牌。只接受本机回环请求。入站检查有效占位、共享台账、工作区和持久选型，只能为该节点创建待确认聊天。用户看到并同意后，才在 Codex 端调用 `dispatch <cycle> --visible` 并附该节点授权。可见确认与后续执行审批分开。
-
-执行聊天凭交付令牌提交本节点的交接单，再结算。由管线交付的 Codex 节点在实际结算成功后调用一次 Core。预演、交票、其他宿主的结算均不触发这个调用。传递交付令牌以外的记录只保留核验所需的摘要。未完成的清理或核验会影响下一棒时，须在结算前完成或先暂停。
-
-## 暂停和核对
-
-`cycle pause <cycle>` 及 `cycle resume <cycle>` 各附本次 `authorize: {cycle}`。暂停保留在途任务，不能撤回已发给宿主的请求。恢复后先看 `plan`。如果在结算后、下一波开始前中断，任一宿主均可在核对后继续。没有后台轮询补跑。
-
-跨进程交付可能丢失回执。遇到 `pending-check` 或宿主报告不确定结果时，核对 `plan`、目标宿主的聊天与工作区审计记录。保留占位或故障证据，不依靠重试判定结果。旧版整线授权不再执行，遗留未决派单需要核对。Core 保护的是同一管线节点的派发认领，无法对宿主外部的任意建会话请求提供去重保证。
-
-### 恢复失效的未发送聊天
-
-创建或命名广播缺失时，派发方收到 `outcome_unknown`，暂停管线并保留证据。桌面重连或重启后，旧聊天的可见确认也会失效。只有 Codex 端的交付仍为 `created-pending-visible`，且未进入发送阶段，才可走以下流程。交付记录为 `unknown` 或 `sent` 时停止，保留记录核对，禁止重发。
-
-1. 暂停管线。在创建聊天的工作区用 Codex 的 `release-pending <cycle> <node> --preview` 只读查看聊天 ID、交付 ID 和失效原因。重连场景须先让共享桌面重新在线。
-2. 和用户核对原聊天，确认从未发送、没有在途工作或交接单。无法确认就停下。经用户单独同意后，用 `release-pending <cycle> <node> <dispatchId>` 附 `authorize: {node}`，沿用预览里的交付 ID。
-3. 工具在发送锁内重新核验，必要时通过 Core 撤下该节点的启动标记。若外部宿主已经执行 `cycle retry <cycle> <node> --drop`，无需再执行一次。旧交付归档到 `desktop-delivery/released`，原聊天保留。工具不发消息、不重新派单，管线保持暂停。
-4. 重新检查计划和选型。经授权恢复管线，再由任一宿主发起下一次派单。只有用户确认新聊天可见后才能发送。
+派发失败或结果不明时，执行器直接抛错，Core 按统一规则记录普通 `relay-fault`，不会自动重发，也不会在 Core 里写永久禁派锁。用户或 Agent 可以随时按 Core 原生命令核对原聊天，再执行 `cycle retry`、`dag approve`、改派宿主或其他恢复操作。
