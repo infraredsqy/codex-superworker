@@ -1280,6 +1280,34 @@ function parseArgs(argv) {
     else if (arg === '--entry-exe') entry.entryExe = take('--entry-exe')
     else if (arg === '--entry-workdir') entry.entryWorkdir = take('--entry-workdir')
     else if (arg === '--desktop-loopback-proxy') entry.desktopLoopbackProxy = true
+    else if (arg === '--after-exit') out.afterExit = true
+    else if (arg === '--reopen-shared') out.reopenShared = true
+    else if (arg === '--reopen-only') out.reopenOnly = true
+    else if (arg === '--preflight-only') out.preflightOnly = true
+    else if (arg === '--plan') out.plan = take('--plan')
+    else if (arg.startsWith('--plan=')) out.plan = arg.slice('--plan='.length)
+    else if (arg === '--desktop-pid') out.desktopPid = take('--desktop-pid')
+    else if (arg.startsWith('--desktop-pid=')) out.desktopPid = arg.slice('--desktop-pid='.length)
+    else if (arg === '--desktop-start') out.desktopStart = take('--desktop-start')
+    else if (arg.startsWith('--desktop-start=')) out.desktopStart = arg.slice('--desktop-start='.length)
+    else if (arg === '--desktop-exe') out.desktopExe = take('--desktop-exe')
+    else if (arg.startsWith('--desktop-exe=')) out.desktopExe = arg.slice('--desktop-exe='.length)
+    else if (arg === '--state-dir') out.stateDir = take('--state-dir')
+    else if (arg.startsWith('--state-dir=')) out.stateDir = arg.slice('--state-dir='.length)
+    else if (arg === '--status-file') out.statusFile = take('--status-file')
+    else if (arg.startsWith('--status-file=')) out.statusFile = arg.slice('--status-file='.length)
+    else if (arg === '--trace-file') out.traceFile = take('--trace-file')
+    else if (arg.startsWith('--trace-file=')) out.traceFile = arg.slice('--trace-file='.length)
+    else if (arg === '--lock-file') out.lockFile = take('--lock-file')
+    else if (arg.startsWith('--lock-file=')) out.lockFile = arg.slice('--lock-file='.length)
+    else if (arg === '--diag-out') out.diagOut = take('--diag-out')
+    else if (arg.startsWith('--diag-out=')) out.diagOut = arg.slice('--diag-out='.length)
+    else if (arg === '--wait-timeout-ms') out.waitTimeoutMs = Number(take('--wait-timeout-ms'))
+    else if (arg.startsWith('--wait-timeout-ms=')) out.waitTimeoutMs = Number(arg.slice('--wait-timeout-ms='.length))
+    else if (arg === '--cleanup-timeout-ms') out.cleanupTimeoutMs = Number(take('--cleanup-timeout-ms'))
+    else if (arg.startsWith('--cleanup-timeout-ms=')) out.cleanupTimeoutMs = Number(arg.slice('--cleanup-timeout-ms='.length))
+    else if (arg === '--connect-timeout-ms') out.connectTimeoutMs = Number(take('--connect-timeout-ms'))
+    else if (arg.startsWith('--connect-timeout-ms=')) out.connectTimeoutMs = Number(arg.slice('--connect-timeout-ms='.length))
     else if (arg === '--codex-exe') codex.codexExe = take('--codex-exe')
     else if (arg === '--codex-home') codex.codexHome = take('--codex-home')
     else if (arg.startsWith('-')) throw new Error(`unknown option: ${arg}`)
@@ -1288,6 +1316,15 @@ function parseArgs(argv) {
   if (positional.length !== 1 && !out.help) throw new Error('exactly one command is required: preview | install | upgrade | uninstall | recover')
   out.command = positional[0] ?? null
   if (out.command !== null && !['preview', 'install', 'upgrade', 'uninstall', 'recover'].includes(out.command)) throw new Error(`unknown command: ${out.command} (expected preview | install | upgrade | uninstall | recover)`)
+  if (out.command === 'upgrade' && !out.afterExit && (out.reopenShared || out.reopenOnly)) {
+    throw new Error('--reopen-shared and --reopen-only require --after-exit')
+  }
+  if (out.command !== 'preview' && out.command !== 'upgrade' && (out.afterExit || out.reopenShared || out.reopenOnly)) {
+    throw new Error('--after-exit, --reopen-shared and --reopen-only are only valid with "preview" or "upgrade"')
+  }
+  if (out.command === 'upgrade' && out.afterExit && out.purgeDrift) {
+    throw new Error('--purge-drift cannot be combined with --after-exit; review drift explicitly and run direct upgrade after approval')
+  }
   return { ...out, ...entry, ...codex }
 }
 
@@ -1316,6 +1353,23 @@ install / preview:
 uninstall:
   --purge-drift              explicit consent to remove user-modified content inside the root
                              (uninstall: delete it; upgrade: let the new build replace it)
+after-exit (Windows only, explicit opt-in with preview/upgrade):
+  --after-exit               wait for the verified desktop process to exit, then run one-shot upgrade
+  --reopen-shared            open the self-created shared entry once after upgrade and verify connection
+  --reopen-only              skip upgrade (requires already-upgraded build), reopen once and verify connection
+  --preflight-only           verify preconditions and desktop identity without writing or spawning
+  --plan <file>              reviewed preview JSON file to guard against post-preview changes
+  --desktop-pid <pid>        running desktop main process PID
+  --desktop-start <ticks>    desktop StartTime.ToFileTimeUtc() decimal string
+  --desktop-exe <path>       desktop executable path (defaults to --entry-exe)
+  --state-dir <dir>          transient dir outside --root for plan/status/trace/lock/diag files
+  --status-file <path>       override status JSON output path
+  --trace-file <path>        override event trace JSONL output path
+  --lock-file <path>         override single-use exclusive lock file path
+  --diag-out <path>          override read-only diagnostic JSON output path
+  --wait-timeout-ms <ms>     max wait for desktop exit (default: 1200000)
+  --cleanup-timeout-ms <ms>  max wait for exit cleanup (default: 30000)
+  --connect-timeout-ms <ms>  max wait for shared launch record (default: 120000)
 
 The installed launcher runs the original entry through the shared launcher; the original entry
 is only read and validated, never modified. SW_INSTALL_CRASH_AFTER=<step> injects an interruption
@@ -1343,12 +1397,29 @@ async function runCli(argv = process.argv.slice(2)) {
     switch (options.command) {
       case 'preview':
         result = await previewInstall({ ...options, from, log })
+        if (options.afterExit || options.reopenShared || options.reopenOnly) {
+          const ae = await import('./after-exit.mjs')
+          const supported = ae.isAfterExitSupported(process.platform)
+          const mode = options.reopenOnly ? 'reopen-only' : (options.reopenShared ? 'upgrade-and-reopen' : 'upgrade')
+          const afterExit = { supported, mode, desktopPid: options.desktopPid ?? null, desktopStart: options.desktopStart ?? null, boundary: supported ? 'Windows one-shot detached waiter via Win32_Process.Create (hidden, no daemon/startup item/elevation)' : 'unsupported on this platform; quit the desktop manually and run direct upgrade' }
+          if (!supported) result.wouldRefuse.push('one-shot after-exit upgrade and shared-entry reopen are only implemented for Windows; quit the desktop manually and run direct "upgrade" on this platform')
+          result.afterExit = afterExit
+        }
         break
       case 'install':
         result = await installProduct({ ...options, from, log })
         break
       case 'upgrade':
-        result = await upgradeProduct({ ...options, from, log })
+        if (options.afterExit) {
+          const ae = await import('./after-exit.mjs')
+          const reviewedPreview = options.plan ? JSON.parse(readFileSync(resolve(options.plan), 'utf8').replace(/^\uFEFF/, '')) : null
+          const plan = await ae.buildAfterExitPlan({ ...options, from, reviewedPreview })
+          result = options.preflightOnly
+            ? await ae.runAfterExitWorker(plan, { dryRun: true })
+            : await ae.startAfterExitWatcher(plan)
+        } else {
+          result = await upgradeProduct({ ...options, from, log })
+        }
         break
       case 'uninstall':
         result = await uninstallProduct({ ...options, log })

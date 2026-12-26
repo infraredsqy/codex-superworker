@@ -6,7 +6,8 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `install/install.mjs` | 安装器本体 + CLI：`preview / install / upgrade / uninstall / recover`。产物校验（sync-manifest 对照 + 全树逐文件 sha256 + 摘要指纹）、幂等重装、先验证再切换的升级（staging 拷贝摘要校验 → journal → rename 换装 → 注册刷新 → 清理）、切换中断恢复（按文件系统状态完成或回滚）、卸载所有权核验（漂移指名拒删、用户改动保留）、codex 插件/市场注册（真实 CLI 缝，快档可注入） |
+| `install/install.mjs` | 安装器本体 + CLI：`preview / install / upgrade / uninstall / recover`（以及 Windows 显式选择的 `--after-exit` / `--reopen-shared` / `--reopen-only` 入口）。产物校验（sync-manifest 对照 + 全树逐文件 sha256 + 摘要指纹）、幂等重装、先验证再切换的升级（staging 拷贝摘要校验 → journal → rename 换装 → 注册刷新 → 清理）、切换中断恢复（按文件系统状态完成或回滚）、卸载所有权核验（漂移指名拒删、用户改动保留）、codex 插件/市场注册（真实 CLI 缝，快档可注入） |
+| `install/after-exit.mjs` | Windows 用户级一次性退出后升级与可选共享入口重开编排器。复用现有 `previewInstall` / `upgradeProduct` / `recoverInstall` / `readInstallManifest` / `readLaunchPointer`；通过 `Win32_Process.Create`（`ShowWindow = 0`，父进程为 `WmiPrvSE`）脱离受管进程树与作业对象运行，单次收尾即退出。无强杀、无提权、无常驻、无自启动项或计划任务、绝不传 `--purge-drift`、不改原入口 |
 | `install/platforms/win32.mjs` | Windows 入口：开始菜单 .lnk（WScript.Shell COM，pwsh 子进程隐藏）+ 隐藏启动 .vbs 包装；入口扫描分类（开始菜单 / 任务栏固定 / 用户自建如桌面） |
 | `install/platforms/linux.mjs` | 样例形态：`~/.local/share/applications` 的 .desktop 入口，Exec 行按 freedesktop 引号规则生成并经启动器自身的 `parseDesktopExec` 回环自检；扫描用同一解析器判定引用 |
 | `install/platforms/darwin.mjs` | 样例形态：`~/Applications/SuperWorker Desktop.app` 最小应用包（Info.plist + launch 脚本）；内容摘要比对判定入口是否仍为本安装所建 |
@@ -42,11 +43,51 @@ Windows 原快捷方式校验保存目标、工作目录和参数摘要，直接
 - **Windows（本机实测，installer-lab）**：真实打包产物 + 真实 codex CLI（`plugin marketplace add` / `plugin add` / `plugin list` / `plugin remove` / `plugin marketplace remove`，隔离 CODEX_HOME）+ 真实 .lnk 原入口（COM 读取校验）+ 真实开始菜单入口创建（COM 写入并回读比对）+ 注入中断（exit 70）+ CLI recover 完成换装 + 新版本重注册 + `plugin list` 读回 v0.1.0→9.8.8-next + 卸载后插件与市场均消失、原 .lnk 逐字节不变 + 卸载后重装。**待实机**：双击入口的真实启动链（wscript/vbs → node → 启动器 → 桌面）、Electron 单实例、任务栏/开始菜单的真实呈现。
 - **macOS / Linux（样例形态测试）**：env 驱动的用户主目录下入口路径与内容形态、Exec 引号回环、创建/读取/删除；**原生桌面未验收**，启动器的作业对象等价物未交付（见 desktop-launcher.md 平台表）。
 
+## Windows 一次性退出后升级与共享入口重开（`install/after-exit.mjs`）
+
+仅在 Windows 上提供，且必须显式传入 `--after-exit` 启用；macOS / Linux 保持直接 `upgrade` 与零写入 `preview`，传入 `--after-exit`、`--reopen-shared` 或 `--reopen-only` 时以 `after-exit-unsupported` 明确拒绝并说明平台边界。
+
+### 入口与参数（与直接 `upgrade` / 零写入 `preview` 完全兼容）
+
+```pwsh
+# 1. 零写入预览（可加 --after-exit 查看支持与模式边界）
+node install/install.mjs preview --from "<新版发布件>" --root "<安装根>" --entry-shortcut "<原入口>" --entry-exe "<桌面可执行文件>" --codex-home "<codexHome>" --after-exit --json
+
+# 2. 预检（不写文件、不拉起等待程序）
+node install/install.mjs upgrade --from "<新版发布件>" --root "<安装根>" --entry-shortcut "<原入口>" --entry-exe "<桌面可执行文件>" --codex-home "<codexHome>" --after-exit --plan "<已审阅的 preview.json>" --desktop-pid <pid> --desktop-start <FileTimeUtc> --desktop-exe "<桌面可执行文件>" --state-dir "<根外临时目录>" --preflight-only --json
+
+# 3. 正式一次性退出后升级（可选 --reopen-shared 或 --reopen-only）
+node install/install.mjs upgrade --from "<新版发布件>" --root "<安装根>" ... --after-exit [--reopen-shared | --reopen-only] --plan "<preview.json>" --desktop-pid <pid> --desktop-start <FileTimeUtc> --desktop-exe "<桌面可执行文件>" --state-dir "<根外临时目录>" --json
+```
+
+常用参数：`--status-file`、`--trace-file`、`--lock-file`、`--diag-out`（默认放在 `--state-dir` 下，且 `--state-dir` 禁止位于 `<root>` 内）、`--wait-timeout-ms`（默认 20 分钟）、`--cleanup-timeout-ms`（默认 30 秒）、`--connect-timeout-ms`（默认 120 秒）。CLI 硬拒绝 `--after-exit --purge-drift` 与脱离 `--after-exit` 的 `--reopen-shared` / `--reopen-only`。
+
+### 状态、四维结果与恢复口径
+
+状态文件与 JSONL 事件流（`after-exit-status.json` / `after-exit-events.jsonl`）自动脱敏（剥离凭据 URL、`token=` 与代理环境变量值），不记录令牌、代理值或对话正文。每条记录把四项结果分开表达：
+
+| 字段 | 取值 |
+| --- | --- |
+| `outcomes.install` | `upgraded` / `already-current` / `skipped` / `failed` / `not-run` |
+| `outcomes.registration` | `registered` / `pending` / `skipped` / `failed` / `not-run` |
+| `outcomes.reopen` | `opened-once` / `already-running` / `skipped` / `failed` / `not-run` |
+| `outcomes.connection` | `shared-service-available` / `check-desktop` / `unverified` / `skipped` / `failed` / `not-run` |
+
+终态与恢复指引：
+
+- `completed` / `shared-connected`：升级（或 `reopen-only` 复核）、注册与可选重开+只读诊断（`diagnostics/diagnose.mjs --state-root <root>/state --expect shared --json <diagOut>`）完成；聊天可见仍须用户现场确认。
+- `already-running`：退出清理期间或切换/重开前检测到人已重开或 CLI 在场；**保留现有窗口、绝不强杀、不再升级或二次打开**，`currentEntry` 明确区分 `normal-entry` / `shared-entry` / `cli-active`。
+- `check-desktop`：已**只打开一次**自建共享入口，但诊断 `checks.connection.status` 非 `shared-service-available`；查看 `--diag-out`，勿盲目重复打开。
+- `expired`：原桌面进程在 `--wait-timeout-ms` 内未退出；未做任何改动。
+- `stopped`：覆盖重复触发锁已存在（`wx` 原子排他锁，不覆写不删除）、桌面身份变化（持有 OS 进程句柄校验 `StartTime.ToFileTimeUtc()` 与可执行路径）、预览后文件/计划变化、原桌面未完成退出、无活进程的陈旧锁/指针、注册刷新失败（`install=upgraded` 且 `registration=pending`，不自动重开，修好 CLI 后用同一 `--from` 与原参数重跑 `install`）及换装中断（存在 `switch-journal.json`，按提示运行 `node install/install.mjs recover --root "<root>" --json`）。
+
 ## 测试与复跑
 
 ```sh
 # 快档（随 npm test）：状态机与所有权语义，codex/COM 缝注入，~10s（两文件并行）
 node --test --test-force-exit tests/install/installer.test.mjs tests/install/installer-recovery.test.mjs
+# 退出后升级与重开隔离测试（Windows 含真实 Win32_Process.Create 脱离受管进程树验证，~17s）
+node --test --test-force-exit tests/install/after-exit.test.mjs
 # 全档（Windows 实测，~11s，需本机 codex；SW_CODEX_EXE 可指定）
 node --test --test-force-exit tests/install/installer-lab.test.mjs
 ```
