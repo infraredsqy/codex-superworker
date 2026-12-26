@@ -7,6 +7,7 @@
 | 文件 | 职责 |
 | --- | --- |
 | `desktop-launcher.mjs` | 启动器本体：入口校验 → 单实例锁 → 私有目录 → 桌面端点 → 原启动链（本次 WS URL 和已核对的配置目录）→ 对端校验（PID+可执行文件）→ 启动本次服务 → 真实连接确认服务身份（initialize 钉死 codexHome + server/diagnostics 比对 PID）→ 开放桥接；桌面主进程**真正退出**（进程句柄通知）才回收本次专属服务、桥、目录与锁。CLI 入口同文件（`--config`） |
+| `relay.mjs` | 桌面生命周期自动接力（⑥）：订阅启动器状态迁移与工作区权威记录变化，`preview → advance` 一波授权推进；停手语义见下文「桌面生命周期自动接力」。经 `config.relay` 选择加入，缺省时启动器行为与原先完全一致 |
 | `lock.mjs` | 单实例锁：O_EXCL 原子创建 + PID 存活判定；陈旧锁（持有者已死）原子接管；外来文件**不删不改**直接拒绝 |
 | `plugin-link.mjs` | 插件连接层：读受保护的本次启动记录 → 状态门（open 才可派单）→ 经既有 `mcp/desktop/transport+session` 加入共享服务 → `verifySameLaunch`（记录的 exe/版本/服务 PID 三重绑定）；正式入口在认领前验证本次服务，建档与首轮发送前再核对桌面连接。重连或重开后拒绝旧确认 |
 | `platforms/common.mjs` | 跨平台件：本次标识、启动链/服务子进程环境剥离（SW_/CODEX_/OPENAI_/PLUGIN_/CHATGPT_/ELECTRON_/NODE_OPTIONS）+ 显式 CODEX_HOME、端点路径守卫、CLI 解析、启动记录 schema |
@@ -23,6 +24,50 @@
 - 原启动链与共享服务共用安装时选定的配置目录。若 Windows 原脚本给桌面单独设置本地 HTTP 代理，使用 [安装指南](../INSTALL.md) 的 `--desktop-loopback-proxy`。Windows 上 Electron 的 Node 工具子进程可以持有管道连接。启动器只沿它的直接父子关系核验同用户、同会话、同一可执行文件的本次桌面主进程。代理设置和退出监控都以主进程为准。若管道由主进程直接连接，两者身份一致。无法证明身份时拒绝启动服务。
 - 连接参数只在本次进程树（启动链子进程的 `CODEX_APP_SERVER_WS_URL`）和用户私有启动记录里；不写全局环境、不扫描默认套接字、不开 TCP 端口。
 
+## 桌面生命周期自动接力（launcher/relay.mjs，节点⑥）
+
+启动器进程是接力的整个生命周期：随桌面启动而存在，桌面真正退出随本次回收一起停止——不新增常驻守护进程、第二条派单路线或跨平台改投；手动派单能力不变。授权推进只走 [cycle-advance 单一契约](cycle-advance-contract.md)。
+
+### 触发与推进
+
+- 触发只有两类，绝不定时轮询：启动器生命周期迁移（`open` / `desktop-lost` / `faulted` / `draining` / `closed`）和工作区权威记录（`<workspaceRoot>/.superworker/`，引擎 `state.json` / `ideas.json` 的原子重写落点）的文件变化通知。
+- 每次触发先 `previewCycleAdvance` 重读权威计划，`canAdvance` 才 `advanceCycle`。同窗口内的重复、合并与乱序通知合并为一次尝试（默认 250ms 去抖，`relay.settleMs` 可调）；副作用只取决于权威状态，不取决于通知本身——回执、超时、文件出现或聊天消失都不能代替结算。
+- 接力只持有一个固定 `dispatcherId`（默认 `desktop-launcher-relay`，`relay.dispatcherId` 可覆盖）。授权绑定别的调度方时按 `dispatcher-mismatch` 停在明确的人工交接点，绝不靠触发双重调度宣称自动化。
+- dsh / antigravity 路由走各自既有 executor（`mcp/relay-executor.mjs` 按 host 词分发）；codex 桌面节点经**本次启动自己的**共享服务连接（`create-only`，见契约第 5 节），不读全局绑定，不发首轮。
+- `status` 与日志只含 id、code、计数：无令牌、无代理值、无提示正文（提示正文在 cycle-advance 内只落 `promptSha256`）。
+
+### 停手语义
+
+| 结果 | 行为 |
+| --- | --- |
+| `pending-check`、`awaiting-visible`、授权撤销/过期/损坏/篡改、`checkpoint-stop` / `shelved-stop`、`dispatcher-mismatch`、整线完成、watcher 失败 | **锁存停机**：关闭监听、保留真实状态；只有人工恢复（重开桌面）重新武装 |
+| `paused`、`cycle-busy`、引擎门禁阻断（`engine-blocked` / `unauthorized-node` / 预算等）、`idle`、未出门的 `refused` | **待命**：继续监听、不派发；下一次权威状态变化如实重查 |
+
+- 桌面短暂掉线 → `desktop-lost` → 暂停新派单；同一次连接核验通过（复用启动器原有的仅原 PID + 启动时间重连校验）恢复 `open` 后才恢复推进。
+- 桌面退出 / 启动异常 → `stop`：监听立即关闭，无服务或监听遗留；已在途的推进不强停，其结果按可证明的事实记录（`relay.status.lastAction` 与日志）。
+- 接力从不清锁、清认领，不重试待核对记录，不自动重发。
+
+### 配置（CLI config.json 的可选 `relay` 块）
+
+```json
+{
+  "relay": {
+    "workspaceRoot": "C:\\path\\to\\pipeline-workspace",
+    "cycle": "<cycle id>",
+    "dispatcherId": "desktop-launcher-relay",
+    "settleMs": 250
+  }
+}
+```
+
+`workspaceRoot` 必须绝对路径；未知键直接拒绝（启动器不猜接力意图）。接力无法绑定时（如服务身份未确认）启动器照常打开本次桌面，只在日志记 `[relay] disabled: …`。
+
+### 恢复后核对与重新授权（实测方法）
+
+1. **读接力结论**：启动器日志中的 `[relay]` 行（锁存原因带 code），或进程内 `relay.status`（`stoppedReason` / `lastAction` / `attempts` / `dispatches`）。
+2. **对照权威记录**：`<workspaceRoot>/.superworker/meta/cycle-advance/audit.jsonl`（派发事件与 `promptSha256`）、`claims/<cycle>/*.json`（在途 / 待核对认领）与引擎 relay-faults；对已外派的在途任务只认这些可证明事实，不强停。
+3. **重新授权**：人工核对完成后，按契约由归属调度方撤销旧授权 → `supersedeRevoked: true` 签发新授权 → 完全退出桌面重开，观察 `[relay] watching the ledger …` 与后续 preview 结论。公开的 preview / advance 工具门归节点⑦开放；在此之前，核对以直接读取上述文件为准。
+
 ## 平台实测覆盖（勿以单测宣称原生 GUI 可用）
 
 - **Windows（本机实测）**：私有目录 ACL（CLI 接受 / 无 ACL 拒绝）、Node 无法直连 AF_UNIX（桥必须编译 helper）、helper 中继端到端 101 升级（88 字节路径 OK、91 字节 .NET 连接抛错 → 守卫上限 88）、作业对象随 helper 死亡回收服务、进程句柄退出通知、真实 App Server 身份确认与派发全链路。**待实机**：真实快捷方式链、Electron 单实例、托盘、开始菜单/任务栏。
@@ -33,6 +78,8 @@
 ```sh
 # 快档（进程内假平台/假身份连接，~3.5s）
 node --test --test-force-exit tests/desktop/launcher.test.mjs
+# 接力快档（全替身，~1s）
+node --test --test-force-exit tests/desktop/relay.test.mjs
 # 全档（真实 App Server + 编译桥 + 桌面替身 + 独立对照服务，~9s）
 node --test --test-force-exit tests/desktop/launcher-lab.test.mjs
 ```

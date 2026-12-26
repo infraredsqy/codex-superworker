@@ -33,6 +33,7 @@ import {
 } from './platforms/common.mjs'
 import { connectDesktopSession } from '../mcp/desktop/session.mjs'
 import { createProxyTransport } from '../mcp/desktop/transport.mjs'
+import { attachRelay, buildDesktopRelay } from './relay.mjs'
 
 export const POINTER_NAME = 'current-launch.json'
 export const RECORD_NAME = 'launch-record.json'
@@ -123,6 +124,19 @@ export class DesktopLauncher {
 
   get recordPath() {
     return this.dir === null ? null : join(this.dir, RECORD_NAME)
+  }
+
+  /**
+   * Connection facts for an in-process consumer of this launch (the desktop-lifecycle relay):
+   * this launch's own verified service endpoint. Null until the service identity is confirmed.
+   * Memory-only — the same facts the launch record carries, never written anywhere new.
+   */
+  relayConnection() {
+    if (this._service === null || this._serviceEnv === null || this.record === null) return null
+    if (this.record.service?.pid === null || this.record.service?.pid === undefined) return null
+    const sockPath = this.record.endpoints?.sockPath
+    if (typeof sockPath !== 'string' || sockPath === '') return null
+    return { exe: this.record.service.exe, sockPath, codexHome: this.record.codexHome, env: this._serviceEnv }
   }
 
   /** Bounded wait for a launcher state; rejects with the state reason on faulted. */
@@ -541,7 +555,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   const options = parseArgs(argv)
   if (options.help) {
     console.log('usage: node launcher/desktop-launcher.mjs --config <config.json> [--state-root <dir>]')
-    console.log('config: { "codexHome": "...", "platform": "win32|darwin|linux", "entry": { platform-specific }, "service": { "exe": "..." } }')
+    console.log('config: { "codexHome": "...", "platform": "win32|darwin|linux", "entry": { platform-specific }, "service": { "exe": "..." }, "relay": { "workspaceRoot": "...", "cycle": "..." } }')
     return 0
   }
   const config = JSON.parse(readFileSync(resolve(options.config), 'utf8'))
@@ -564,6 +578,16 @@ export async function runCli(argv = process.argv.slice(2)) {
   if (launcher.state === 'faulted') {
     console.error('[launcher] the launch faulted — new dispatch stops. Reopen the desktop to start again.')
     return 1
+  }
+  // The desktop-lifecycle relay is opt-in: with no `relay` block the launch behaves exactly as
+  // before (manual dispatch untouched). A relay that cannot bind must not fail the launch.
+  if (config.relay) {
+    try {
+      const relay = await buildDesktopRelay({ config, launcher, log: (line) => console.log(`[relay] ${line}`) })
+      if (relay !== null) attachRelay(launcher, relay)
+    } catch (error) {
+      console.error(`[relay] disabled: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
   await new Promise((resolveExit) => {
     launcher.onEvent((event) => {
