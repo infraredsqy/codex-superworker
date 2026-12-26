@@ -8,7 +8,9 @@
 
 ## 跨宿主差异
 
-仅有平台接入方式本身的差异：
+Codex 和 Antigravity 各自打包同一份 MCP 实现。共享代码在 Antigravity 仓库的 `mcp/shared/` 维护，负责 stdio、工具声明和命令参数转换。宿主入口各自解析工作区和派发请求。DSH 直接注册原生工具，运行时无需 MCP。
+
+## Codex 的本机接入
 
 - Codex 在本地通过 `launcher/` 共享启动器与 `mcp/desktop/executor.mjs` 接入共享 App Server。
 - Codex 技能在 UI 中以插件命名空间 `$codex-superworker:<skill>` 引用。

@@ -63,26 +63,31 @@ codex plugin list --marketplace superworker-local --json    # installed=true, en
 
 ## 单一 `superworker` 工具
 
-工具传 `word`、字符串数组 `args` 和绝对工作区 `cwd`；用 `help: true` 查看可用词与帮助。无 `authorize`、`delivery`、`docs` 等 Codex 私有参数。
+把命令的第一个词放在 `word`，子命令和各个参数依次放在 `args`，用 `cwd` 指定工作区绝对路径。含空格的正文保留为一个参数。传 `help: true` 查看帮助。
+
+```json
+{"word":"config","args":["describe","code","test_tier","doc_sync"],"cwd":"C:/path/to/project"}
+```
 
 ## 同步、校验、打包
 
 > **以下命令仅在源码检出根执行**：`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`package.json`。在打包出的独立目录里请只按上面的安装步骤使用 Codex 插件；发布件的加载与调用验证由隔离测试自行打包完成。
 
-只有同步时需要上游 `dsh-superworker` 检出（只读：不构建、不改写上游）。
+同步和跨仓测试读取两个上游。DSH 提供已构建的 Core、插件与技能，Antigravity 提供共享的 MCP 代码。校验、打包和插件运行均可脱离上游仓库。开发者可在源码仓使用 `$sync-codex` 检查两边的变化并同步。
 
 ```pwsh
-$upstream = 'C:/path/to/dsh-superworker'
+$dsh = 'C:/path/to/dsh-superworker'
+$ag = 'C:/path/to/antigravity-superworker'
 $out = 'C:/path/to/isolated/codex-superworker'
-node scripts/sync.mjs --upstream $upstream --lang zh
-node scripts/sync.mjs --upstream $upstream --lang zh --check   # 缺件/改动/多余文件检查
+node scripts/sync.mjs --upstream $dsh --mcp-upstream $ag --lang zh
+node scripts/sync.mjs --upstream $dsh --mcp-upstream $ag --lang zh --check
 node scripts/verify.mjs                                        # 离线核对 sync-manifest.json
 node scripts/pack.mjs --out $out                               # 打独立发布目录
 ```
 
-- `--upstream` 可指定任意含 `packages/superworker-core` 的路径（Windows、空格路径与 linked Git worktree 均可）；缺省为仓库同级 `../dsh-superworker`，也可用 `SW_UPSTREAM_DIR`。`--lang zh|en` 默认 `zh`；`--root <dir>` 可把生成物写到别处做对照。
-- 同一上游重复同步的受管文件逐字节一致；`sync-manifest.json` 记录上游版本/commit、每个受管文件的 `origin`、大小、sha256 与类型。`verify` 缺件/篡改/多余文件会失败并列出路径。
-- 生成物（`vendor/superworker-core/`、`skills/`、`sync-manifest.json`）不要手改；上游技能原样同步，不加宿主覆盖补丁。
+- 默认读取同级 `../dsh-superworker` 与 `../antigravity-superworker`。可用 `SW_UPSTREAM_DIR` 和 `SW_MCP_UPSTREAM_DIR` 指定路径，命令行选项优先。`--lang zh|en` 默认 `zh`，`--root <dir>` 可把生成物写到别处做对照。
+- `sync-manifest.json` 记录两边的版本和提交，以及每个文件的来源、大小与 SHA-256。相同输入产生逐字节一致的输出。`verify` 会列出缺失、改动和多余的文件。
+- `vendor/superworker-core/`、`skills/`、`mcp/shared/` 和清单由脚本生成。共享 MCP 在 AG 源仓维护，Codex 的工作区解析、权限和派发留在本仓。
 - **文件安全**：`pack.mjs` 与 `sync.mjs` 在写入或清空前校验目标根与受管目录的归属与规范路径；遇到软链接目标、外来文件或陌生顶层目录一律拒绝并原样保留。
 
 ## 测试
@@ -107,7 +112,7 @@ npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和
 
 - `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
 - `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
-- `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件与原样技能、溯源清单）。
+- `vendor/superworker-core/`、`skills/`、`mcp/shared/`、`sync-manifest.json` 包含两处上游的同步产物和来源记录。
 - `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
 - `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover`、Windows 一次性 `--after-exit` / `--reopen-shared` / `--reopen-only` 编排器与三平台入口适配，见 [docs/install.md](docs/install.md)）。
 - `diagnostics/`：只读环境诊断 CLI（九态词汇表、活跃轮次保守提示、无安装样例冒烟与 JSON 输出，复跑命令见 [diagnostics/README.md](diagnostics/README.md)）。

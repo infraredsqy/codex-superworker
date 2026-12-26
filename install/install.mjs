@@ -68,7 +68,7 @@ const BINDING_FILE = 'mcp/desktop-binding.json'
 export const MARKETPLACE = 'superworker-local'
 export const PLUGIN_ID = `codex-superworker@${MARKETPLACE}`
 /** The managed trees the sync manifest owns (mirrors scripts/lib/sync-core.mjs). */
-const MANAGED_DIRS = ['vendor/superworker-core', 'skills']
+const MANAGED_DIRS = ['vendor/superworker-core', 'skills', 'mcp/shared']
 /** Files/dirs a packed artifact must carry for this installer to accept it. */
 const REQUIRED_ARTIFACT_FILES = ['plugin.json', 'mcp.json', 'sync-manifest.json', '.agents/plugins/marketplace.json', 'launcher/desktop-launcher.mjs', 'install/install.mjs']
 const REQUIRED_ARTIFACT_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'launcher', 'install']

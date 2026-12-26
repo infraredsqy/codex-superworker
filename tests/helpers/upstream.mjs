@@ -1,4 +1,4 @@
-// Locate the read-only dsh-superworker checkout used by sync/comparison tests.
+// Locate the read-only DSH and Antigravity checkouts used by sync/comparison tests.
 import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,18 +11,26 @@ function looksLikeUpstream(dir) {
     && existsSync(join(dir, 'packages', 'superworker-core', 'plugins'))
 }
 
-export function findUpstream() {
+function findCheckout(name, variable, matches) {
   const candidates = []
-  if (process.env.SW_UPSTREAM_DIR) candidates.push(resolve(process.env.SW_UPSTREAM_DIR))
-  candidates.push(resolve(REPO_ROOT, '..', 'dsh-superworker'))
+  if (process.env[variable]) candidates.push(resolve(process.env[variable]))
+  candidates.push(resolve(REPO_ROOT, '..', name))
   // The execute worktree lives at <repo>/.superworker/worktrees/<id>; its main-tree sibling is four levels up.
-  candidates.push(resolve(REPO_ROOT, '..', '..', '..', '..', 'dsh-superworker'))
+  candidates.push(resolve(REPO_ROOT, '..', '..', '..', '..', name))
   for (const candidate of candidates) {
-    if (looksLikeUpstream(candidate)) return candidate
+    if (matches(candidate)) return candidate
   }
   throw new Error(
-    `cannot locate the read-only dsh-superworker upstream (looked in: ${candidates.join(', ')}). Set SW_UPSTREAM_DIR.`,
+    `cannot locate the read-only ${name} upstream (looked in: ${candidates.join(', ')}). Set ${variable}.`,
   )
+}
+
+export function findUpstream() {
+  return findCheckout('dsh-superworker', 'SW_UPSTREAM_DIR', looksLikeUpstream)
+}
+
+export function findMcpUpstream() {
+  return findCheckout('antigravity-superworker', 'SW_MCP_UPSTREAM_DIR', dir => existsSync(join(dir, 'mcp/shared/server.mjs')))
 }
 
 export function upstreamCoreDir(upstreamRoot = findUpstream()) {

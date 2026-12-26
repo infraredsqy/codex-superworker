@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { REPO_ROOT, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
+import { REPO_ROOT, findMcpUpstream, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
 
 const upstream = findUpstream()
 const coreDir = upstreamCoreDir(upstream)
@@ -14,6 +14,7 @@ const coreDir = upstreamCoreDir(upstream)
 function runNode(scriptRel, args) {
   return spawnSync(process.execPath, [join(REPO_ROOT, scriptRel), ...args], {
     cwd: REPO_ROOT,
+    env: { ...process.env, SW_MCP_UPSTREAM_DIR: findMcpUpstream() },
     encoding: 'utf8',
     windowsHide: true,
     timeout: 30000,

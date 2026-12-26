@@ -105,7 +105,9 @@ test('verifyArtifact: a clean artifact is accepted with its identity; non-artifa
   assert.equal(typeof good.digest, 'string')
   assert.ok(good.files['launcher/desktop-launcher.mjs'])
   assert.ok(good.files['install/install.mjs'])
-  assert.equal(good.managedFiles, 162)
+  assert.ok(good.files['mcp/shared/server.mjs'])
+  assert.equal(existsSync(join(artifact, '.agents/skills/sync-codex')), false)
+  assert.equal(good.managedFiles, JSON.parse(readFileSync(join(artifact, 'sync-manifest.json'), 'utf8')).files.length)
 
   // A directory that is not an artifact at all refuses with the missing entries named.
   const empty = mkdtempSync(join(tmpdir(), 'sw-inst-empty-'))

@@ -7,17 +7,19 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
-const dshRoot = resolve(import.meta.dirname, '../../../dsh-superworker')
-const agRoot = resolve(import.meta.dirname, '../../../antigravity-superworker/sidecars/superworker')
+import { findMcpUpstream, findUpstream } from '../helpers/upstream.mjs'
+
+const dshRoot = findUpstream()
+const agRoot = join(findMcpUpstream(), 'sidecars/superworker')
 const core = join(dshRoot, 'packages', 'superworker-core')
 const load = (...parts) => import(pathToFileURL(join(...parts)).href)
 const agModel = 'gemini-helium-high'
 const model = 'gpt-6-luna'
-const effort = 'low'
+const effort = 'high'
 const cycle = 'mixed'
 const targets = ['dsh', 'antigravity', 'codex', 'antigravity', 'dsh', 'codex']
 
@@ -191,6 +193,9 @@ try {
   let last = await codex.call('advance', ['--cycle', cycle])
   for (const [i, target] of targets.entries()) {
     const node = ids[i]
+    const { run } = await host.sessions.show(node)
+    assert.deepEqual(run.map(entry => entry.host), [target], `${previous} => ${target} run note`)
+    if (target === 'antigravity') assert.equal(run[0].session, 'ag-' + posts.length)
     if (node === fastNode) {
       assert.equal(existsSync(join(root, '.superworker', 'meta', 'launch', cycle, node, 'started')), false)
       assert.equal((await engine.readRelayFaults(root))[node], undefined)
@@ -218,7 +223,7 @@ try {
   assert.equal(codex.turns().length, 2)
   assert.equal(existsSync(join(root, '.superworker', 'meta', 'desktop-delivery')), false)
   for (const id of ids) assert.match(await cmd(['cycle', 'show', cycle, id]), /completed/)
-  console.log('PASS. Six directed routes and six settled nodes on one shared ledger.')
+  console.log('PASS. Six directed routes, six run notes and six settled nodes on one shared ledger.')
 } finally {
   codex?.door.close()
   await ac?.dispose()

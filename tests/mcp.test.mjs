@@ -59,6 +59,22 @@ test('tools/list exposes a clean symmetric tool schema without authorize or deli
   assert.equal(tool.inputSchema.properties.docs, undefined)
 })
 
+test('EXP3: joined and split command names resolve node plugin settings and instructions identically', async (t) => {
+  const { root: cwd, call } = await makeWorkspace(t)
+  const run = async (word, args) => {
+    const result = await call({ cwd, word, args })
+    assert.ok(!result.isError, result.content[0].text)
+    return result.content[0].text
+  }
+  await run('init', ['--no-own-repo'])
+  const node = /[0-9a-f-]{36}/.exec(await run('dag', ['add', 'EXP3 node']))[0]
+  const query = ['--node', node, 'code', 'test_tier', 'doc_sync']
+  const description = await run('config', ['describe', ...query])
+  for (const key of query.slice(2)) assert.ok(description.includes(key), description)
+  assert.equal(await run('config describe', query), description)
+  assert.equal(await run('instruction list', []), await run('instruction', ['list']))
+})
+
 test('MCP forwards full Core command surface with no allowlist, no authorize, and no implicit relay on settle', async (t) => {
   const fx = await makeWorkspace(t)
   // init

@@ -5,8 +5,14 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "b07405e44ee03dacc8c82ecf072bc46722b677bc",
+    "commit": "2155740e0f06aa0d99f84166ec15acbcf68c8672",
     "corePath": "packages/superworker-core"
+  },
+  "mcpUpstream": {
+    "package": "antigravity-superworker",
+    "version": "0.2.0-alpha.1",
+    "commit": "25448d20ab05319af3ade97de7231bd428925535",
+    "path": "mcp/shared"
   },
   "skills": [
     {
@@ -56,6 +62,13 @@
     }
   ],
   "files": [
+    {
+      "path": "mcp/shared/server.mjs",
+      "bytes": 7495,
+      "sha256": "46470b53702a56166650fd4bf107fda26d6b1db8c2190ece08286cc73e7eb95d",
+      "kind": "mcp",
+      "origin": "mcp/shared/server.mjs"
+    },
     {
       "path": "skills/shared/subagents.md",
       "bytes": 1331,

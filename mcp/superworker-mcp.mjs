@@ -2,123 +2,23 @@
 /**
  * The Codex SuperWorker plugin's only MCP server: one stdio tool named `superworker`.
  *
- * A thin shell mirroring `antigravity-superworker/mcp/superworker-mcp.mjs`: every Core word is
- * forwarded straight to `engine.answer(argv, io)` with Codex's unified host executor (`codex`,
- * `dsh`, `antigravity`).
+ * The shared MCP module comes from Antigravity. Codex owns workspace resolution,
+ * its local host probe and the executor used by Core.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { createInterface } from 'node:readline'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { createHostExecutor } from './cycle-advance.mjs'
 import { gitMainRootOf } from './desktop/executor.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
+import { createToolHandler, engineResult, runStdio, toolError } from './shared/server.mjs'
+export { argvOf, isHelpOnly, toolError, validateToolArguments } from './shared/server.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(MODULE_DIR, '..')
 const DEFAULT_VENDOR_ROOT = join(PLUGIN_ROOT, 'vendor', 'superworker-core')
-const PROTOCOL_VERSION = '2025-03-26'
-const TOOL_NAME = 'superworker'
-const HELP_WORDS = new Set(['help', '--help', '-h'])
-const CWD_FREE_WORDS = new Set(['hosts', 'roster', 'version', 'help'])
-
-const INPUT_SCHEMA = {
-  type: 'object',
-  properties: {
-    word: {
-      type: 'string',
-      description: 'The SuperWorker word to answer or run ("help" answers the index).',
-    },
-    args: {
-      type: 'array',
-      items: { type: 'string' },
-      description: 'The rest of the word line.',
-    },
-    help: {
-      type: 'boolean',
-      description: 'true: answer the index (no word), that word\'s own page (word only), or that exact call\'s page (word plus args), instead of running it.',
-    },
-    cwd: {
-      type: 'string',
-      description: 'Absolute path to the active workspace root (required for workspace-scoped commands).',
-    },
-  },
-  additionalProperties: false,
-}
-
-function objectOf(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
-}
-
-function jsonRpcResult(id, result) {
-  return { jsonrpc: '2.0', id, result }
-}
-
-function jsonRpcError(id, code, message) {
-  return { jsonrpc: '2.0', id, error: { code, message } }
-}
-
-export function toolError(text) {
-  return { content: [{ type: 'text', text }], isError: true }
-}
-
-export function validateToolArguments(raw) {
-  if (raw === undefined || raw === null) return { ok: true, value: {} }
-  const value = objectOf(raw)
-  if (value === null) return { ok: false, error: 'superworker arguments must be a JSON object' }
-  for (const key of Object.keys(value)) {
-    if (!['word', 'args', 'help', 'cwd'].includes(key)) {
-      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd)` }
-    }
-  }
-  const out = {}
-  if (value.word !== undefined) {
-    if (typeof value.word !== 'string' || value.word.trim() === '') {
-      return { ok: false, error: 'word must be a non-empty string' }
-    }
-    out.word = value.word
-  }
-  if (value.args !== undefined) {
-    if (!Array.isArray(value.args) || value.args.some((item) => typeof item !== 'string')) {
-      return { ok: false, error: 'args must be an array of strings' }
-    }
-    out.args = [...value.args]
-  }
-  if (value.help !== undefined) {
-    if (typeof value.help !== 'boolean') return { ok: false, error: 'help must be true or false' }
-    out.help = value.help
-  }
-  if (value.cwd !== undefined) {
-    if (typeof value.cwd !== 'string') return { ok: false, error: 'cwd must be a string containing an absolute directory path' }
-    out.cwd = value.cwd
-  }
-  if (out.args !== undefined && out.args.length > 0 && out.word === undefined) {
-    return { ok: false, error: 'args were given without word' }
-  }
-  return { ok: true, value: out }
-}
-
-export function argvOf(args = {}) {
-  const word = typeof args.word === 'string' && args.word !== '' ? args.word : undefined
-  const rest = Array.isArray(args.args) ? args.args.filter((item) => typeof item === 'string') : []
-  if (args.help === true) {
-    if (word === undefined) return ['help']
-    const last = rest[rest.length - 1]
-    return last === '--help' || last === '-h' ? [word, ...rest] : [word, ...rest, '--help']
-  }
-  if (word === undefined) return ['help']
-  return [word, ...rest]
-}
-
-export function isHelpOnly(args = {}, argv = []) {
-  if (args.help === true) return true
-  const word = argv[0]
-  if (word === undefined || HELP_WORDS.has(word)) return true
-  const last = argv[argv.length - 1]
-  return last === '--help' || last === '-h'
-}
 
 export function hostGitRunner() {
   return {
@@ -153,7 +53,7 @@ export function hostGitRunner() {
   }
 }
 
-async function readPluginMetadata() {
+function readPluginMetadata() {
   let version = '0.1.5'
   let language = 'zh'
   try {
@@ -190,21 +90,6 @@ function validateAbsoluteDirectory(raw) {
   return { ok: true, path: resolve(raw) }
 }
 
-function engineResult(outcome, engine, argv) {
-  let stdout = outcome.stdout ?? ''
-  if (typeof engine?.longResultPointerOf === 'function') {
-    const wordKey = argv.length >= 2 ? `${argv[0]} ${argv[1]}` : (argv[0] ?? '')
-    const pointer = engine.longResultPointerOf(stdout, wordKey)
-    if (pointer !== null && pointer !== undefined) stdout = `${stdout}\n(${pointer})\n`
-  }
-  const stderr = outcome.stderr ?? ''
-  const text = `${stdout}${stderr}${outcome.code === 0 ? '' : `\n(exit code ${outcome.code})`}`
-  return {
-    content: [{ type: 'text', text }],
-    ...(outcome.code === 0 ? {} : { isError: true }),
-  }
-}
-
 export function createMcpHandler({
   vendorRoot = DEFAULT_VENDOR_ROOT,
   homeDir,
@@ -216,30 +101,16 @@ export function createMcpHandler({
   dshTimeouts,
   desktop,
 } = {}) {
-  let enginePromise
-  const getEngine = () => {
-    if (enginePromise === undefined) {
-      enginePromise = import(pathToFileURL(join(vendorRoot, 'dist', 'index.mjs')).href)
-    }
-    return enginePromise
-  }
   const pluginsDir = join(vendorRoot, 'plugins')
-  const metadataPromise = readPluginMetadata()
+  const metadata = readPluginMetadata()
+  const serverInfo = { name: 'codex-superworker', version: metadata.version }
+  return createToolHandler({ serverInfo, vendorRoot, callTool })
 
-  async function callTool(rawArgs) {
-    const parsed = validateToolArguments(rawArgs)
-    if (!parsed.ok) return toolError(parsed.error)
-    const args = parsed.value
-    const argv = argvOf(args)
-    const helpOnly = isHelpOnly(args, argv)
-    const metadata = await metadataPromise
-    const chosenLanguage = language ?? metadata.language
-
-    const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
+  async function callTool({ engine, argv, cwd, noCwdNeeded }) {
     let threadCwd
     let root
-    if (args.cwd !== undefined && args.cwd.trim() !== '') {
-      const dir = validateAbsoluteDirectory(args.cwd)
+    if (cwd !== undefined && cwd.trim() !== '') {
+      const dir = validateAbsoluteDirectory(cwd)
       if (!dir.ok) return toolError(dir.error)
       threadCwd = dir.path
       root = resolveLedgerRoot(dir.path)
@@ -250,7 +121,6 @@ export function createMcpHandler({
       threadCwd = root
     }
 
-    const engine = await getEngine()
     const probe = hostsProbe ?? createHostsProbe({
       engine,
       vendorRoot,
@@ -276,7 +146,7 @@ export function createMcpHandler({
       pluginsDir,
       packageRoot: vendorRoot,
       drivingHost: 'codex',
-      language: chosenLanguage,
+      language: language ?? metadata.language,
       executor,
       openerAvailable: true,
       hostsProbe: probe,
@@ -286,51 +156,6 @@ export function createMcpHandler({
       ...(homeDir === undefined ? {} : { homeDir }),
     })
     return engineResult(outcome, engine, argv)
-  }
-
-  return async function handleMessage(message) {
-    const object = objectOf(message)
-    if (object === null) return jsonRpcError(null, -32600, 'Invalid Request')
-    const hasId = Object.prototype.hasOwnProperty.call(object, 'id')
-    const id = hasId ? object.id : null
-    const method = object.method
-    const params = objectOf(object.params) ?? {}
-    if (!hasId) return null
-    if (method === 'initialize') {
-      const protocolVersion = typeof params.protocolVersion === 'string' && params.protocolVersion.length > 0
-        ? params.protocolVersion
-        : PROTOCOL_VERSION
-      const metadata = await metadataPromise
-      return jsonRpcResult(id, {
-        protocolVersion,
-        capabilities: { tools: {} },
-        serverInfo: { name: 'codex-superworker', version: metadata.version },
-      })
-    }
-    if (method === 'ping') return jsonRpcResult(id, {})
-    if (method === 'tools/list') {
-      const engine = await getEngine()
-      const index = engine.describe()
-      const what = (index.shape.split('\n')[0] ?? 'superworker — the pipeline words').trim()
-      return jsonRpcResult(id, {
-        tools: [{
-          name: TOOL_NAME,
-          description: `${what}. Use cwd for the workspace. help:true gives the index or help for the supplied word and args. Omit help to run the word.`,
-          inputSchema: INPUT_SCHEMA,
-        }],
-      })
-    }
-    if (method === 'tools/call') {
-      if (params.name !== TOOL_NAME) {
-        return jsonRpcResult(id, toolError(`Unknown tool: ${String(params.name ?? '')}`))
-      }
-      try {
-        return jsonRpcResult(id, await callTool(params.arguments))
-      } catch (error) {
-        return jsonRpcResult(id, toolError(error instanceof Error ? error.message : String(error)))
-      }
-    }
-    return jsonRpcError(id, -32601, `Method not found: ${String(method ?? '')}`)
   }
 }
 
@@ -343,28 +168,5 @@ function isMainModule() {
 }
 
 if (isMainModule()) {
-  const vendorRoot = process.env.SW_MCP_VENDOR_ROOT || DEFAULT_VENDOR_ROOT
-  const handle = createMcpHandler({ vendorRoot })
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
-  let queue = Promise.resolve()
-  const write = (payload) => {
-    try { process.stdout.write(`${JSON.stringify(payload)}\n`) } catch { /* closed pipe */ }
-  }
-  rl.on('line', (line) => {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) return
-    queue = queue.then(async () => {
-      let message
-      try {
-        message = JSON.parse(trimmed)
-      } catch {
-        write(jsonRpcError(null, -32700, 'Parse error'))
-        return
-      }
-      const response = await handle(message)
-      if (response !== null) write(response)
-    }).catch((error) => {
-      process.stderr.write(`[codex-superworker-mcp] ${error instanceof Error ? error.stack || error.message : String(error)}\n`)
-    })
-  })
+  runStdio(createMcpHandler({ vendorRoot: process.env.SW_MCP_VENDOR_ROOT || DEFAULT_VENDOR_ROOT }))
 }

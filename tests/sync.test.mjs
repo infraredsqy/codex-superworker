@@ -7,21 +7,16 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
-import { REPO_ROOT, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
+import { REPO_ROOT, findMcpUpstream, findUpstream, upstreamCoreDir } from './helpers/upstream.mjs'
 
 function runNode(scriptRel, args) {
-  return spawnSync(process.execPath, [join(REPO_ROOT, scriptRel), ...args], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    windowsHide: true,
-    timeout: 30000,
-    maxBuffer: 32 * 1024 * 1024,
-  })
+  return runNodeIn(REPO_ROOT, scriptRel, args)
 }
 
 function runNodeIn(root, scriptRel, args) {
   return spawnSync(process.execPath, [join(root, scriptRel), ...args], {
     cwd: root,
+    env: { ...process.env, SW_MCP_UPSTREAM_DIR: mcpUpstream },
     encoding: 'utf8',
     windowsHide: true,
     timeout: 30000,
@@ -47,6 +42,7 @@ function snapshot(dir) {
 }
 
 const upstream = findUpstream()
+const mcpUpstream = findMcpUpstream()
 const coreDir = upstreamCoreDir(upstream)
 
 test('sync is deterministic, traced, verify catches missing/changed/extra, check detects drift', (t) => {
@@ -74,6 +70,8 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   assert.equal(manifest.language, 'zh')
   assert.equal(manifest.upstream.package, pkg.name)
   assert.equal(manifest.upstream.version, pkg.version)
+  assert.equal(manifest.mcpUpstream.package, 'antigravity-superworker')
+  assert.deepEqual(summary.mcpUpstream, manifest.mcpUpstream)
   assert.equal(manifest.files.length, summary.files)
   assert.deepEqual(manifest.skills.map((skill) => skill.method).sort(), [
     'sw-conduct', 'sw-instruct', 'sw-issue-discuss', 'sw-issue-repair', 'sw-issue-scan',
@@ -84,14 +82,17 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   assert.ok(methods.has('sw-route') && methods.has('sw-conduct'))
 
   const byPath = new Map(manifest.files.map((entry) => [entry.path, entry]))
+  assert.equal(byPath.get('mcp/shared/server.mjs').kind, 'mcp')
   for (const entry of manifest.files) {
-    assert.match(entry.path.startsWith('vendor/superworker-core/') ? 'vendor' : entry.path.startsWith('skills/') ? 'skills' : 'other', /^(vendor|skills)$/)
-    assert.equal(entry.origin.startsWith('packages/superworker-core/'), true, `${entry.path} origin`)
+    const mcp = entry.kind === 'mcp'
+    const source = mcp ? mcpUpstream : upstream
+    assert.match(entry.path, mcp ? /^mcp\/shared\// : /^(vendor\/superworker-core|skills)\//)
+    assert.ok(entry.origin.startsWith(mcp ? 'mcp/shared/' : 'packages/superworker-core/'), `${entry.path} origin`)
     assert.equal(entry.bytes, existsSync(join(target, entry.path)) ? statSync(join(target, entry.path)).size : -1)
     assert.equal(entry.sha256, snap1[entry.path])
-    assert.ok(existsSync(join(upstream, entry.origin)), `origin exists upstream: ${entry.origin}`)
-    if (entry.kind === 'vendored') {
-      assert.equal(entry.sha256, sha256(readFileSync(join(upstream, entry.origin))), `vendored file is verbatim: ${entry.path}`)
+    assert.ok(existsSync(join(source, entry.origin)), `origin exists upstream: ${entry.origin}`)
+    if (mcp || entry.kind === 'vendored') {
+      assert.equal(entry.sha256, sha256(readFileSync(join(source, entry.origin))), `vendored file is verbatim: ${entry.path}`)
       assert.equal(entry.adaptations, undefined)
     }
   }
@@ -152,6 +153,37 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   const repaired = runNode('scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', target, '--json'])
   assert.equal(repaired.status, 0, repaired.stderr)
   assert.deepEqual(snapshot(target), snap1, 're-sync restores identical managed output')
+})
+
+test('an MCP-only upstream change is detected, copied and verified independently of the host entrypoint', (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'sw-dual-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const ag = join(base, 'AG source')
+  const root = join(base, 'Codex target')
+  const module = 'mcp/shared/server.mjs'
+  cpSync(join(mcpUpstream, 'mcp/shared'), join(ag, 'mcp/shared'), { recursive: true })
+  cpSync(join(mcpUpstream, 'plugin.json'), join(ag, 'plugin.json'))
+  const args = ['--upstream', upstream, '--mcp-upstream', ag, '--root', root, '--json']
+  const sync = (...flags) => runNode('scripts/sync.mjs', [...args, ...flags])
+  const first = sync()
+  assert.equal(first.status, 0, first.stderr)
+  const entry = join(root, 'mcp/superworker-mcp.mjs')
+  writeFileSync(entry, 'local host')
+  appendFileSync(join(ag, module), '\n// upstream edit\n')
+  const drift = sync('--check')
+  assert.equal(drift.status, 1)
+  assert.deepEqual(JSON.parse(drift.stdout).changed, [module, 'sync-manifest.json'])
+  assert.equal(runNode('scripts/verify.mjs', ['--root', root]).status, 0, 'the existing local snapshot is intact')
+  assert.equal(sync().status, 0)
+  assert.deepEqual(readFileSync(join(root, module)), readFileSync(join(ag, module)))
+  assert.equal(readFileSync(entry, 'utf8'), 'local host')
+  assert.equal(sync('--check').status, 0)
+  appendFileSync(join(root, module), '// local drift')
+  writeFileSync(join(root, 'mcp/shared/extra.mjs'), 'unmanaged')
+  const result = runNode('scripts/verify.mjs', ['--root', root, '--json'])
+  assert.equal(result.status, 1)
+  assert.deepEqual(JSON.parse(result.stdout).changed, [module])
+  assert.deepEqual(JSON.parse(result.stdout).extra, ['mcp/shared/extra.mjs'])
 })
 
 test('sync and pack refuse misaimed roots and unrelated content, preserving the original files', (t) => {

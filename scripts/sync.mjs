@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * Sync the DSH superworker-core engine bundle, plugins and selected-language skills into the
- * Codex plugin. Reads upstream only; never builds or writes it. Repeated syncs from the same
- * upstream are byte-identical (no timestamps, no absolute upstream path in managed files).
+ * Sync DSH Core, plugins and skills plus Antigravity's shared MCP into the Codex plugin.
+ * Both upstreams are read-only. The same inputs produce byte-identical output.
  *
- *   node scripts/sync.mjs --upstream C:/path/to/dsh-superworker [--lang zh|en] [--root <dir>]
+ *   node scripts/sync.mjs --upstream <dsh> --mcp-upstream <ag> [--lang zh|en] [--root <dir>]
  *   node scripts/sync.mjs --upstream ... --check      # report missing / changed / extra only
  */
 import { resolve } from 'node:path'
@@ -13,6 +12,7 @@ import { REPO_ROOT, SUPPORTED_LANGS, buildSyncPlan, diffPlan, writePlan } from '
 function parseArgs(argv) {
   const out = {
     upstream: process.env.SW_UPSTREAM_DIR,
+    mcpUpstream: process.env.SW_MCP_UPSTREAM_DIR,
     lang: 'zh',
     root: REPO_ROOT,
     check: false,
@@ -30,6 +30,8 @@ function parseArgs(argv) {
     else if (arg === '--help' || arg === '-h') out.help = true
     else if (arg === '--upstream') out.upstream = take(i++, arg)
     else if (arg.startsWith('--upstream=')) out.upstream = arg.slice('--upstream='.length)
+    else if (arg === '--mcp-upstream') out.mcpUpstream = take(i++, arg)
+    else if (arg.startsWith('--mcp-upstream=')) out.mcpUpstream = arg.slice('--mcp-upstream='.length)
     else if (arg === '--lang') out.lang = take(i++, arg)
     else if (arg.startsWith('--lang=')) out.lang = arg.slice('--lang='.length)
     else if (arg === '--root') out.root = take(i++, arg)
@@ -39,6 +41,7 @@ function parseArgs(argv) {
   if (typeof out.upstream !== 'string' || out.upstream.trim() === '') {
     out.upstream = resolve(REPO_ROOT, '..', 'dsh-superworker')
   }
+  if (!out.mcpUpstream?.trim()) out.mcpUpstream = resolve(REPO_ROOT, '..', 'antigravity-superworker')
   if (!SUPPORTED_LANGS.includes(out.lang)) {
     throw new Error(`unsupported language: ${out.lang} (expected ${SUPPORTED_LANGS.join(' or ')})`)
   }
@@ -48,13 +51,15 @@ function parseArgs(argv) {
 async function main() {
   const options = parseArgs(process.argv.slice(2))
   if (options.help) {
-    console.log('usage: node scripts/sync.mjs [--upstream <dsh-superworker root>] [--lang zh|en] [--root <plugin root>] [--check] [--json]')
-    console.log('defaults: --upstream <repo>/../dsh-superworker  --lang zh  --root <repo>')
+    console.log('usage: node scripts/sync.mjs [--upstream <dsh>] [--mcp-upstream <ag>] [--lang zh|en] [--root <plugin root>] [--check] [--json]')
+    console.log('defaults: --upstream <repo>/../dsh-superworker  --mcp-upstream <repo>/../antigravity-superworker  --lang zh  --root <repo>')
     return
   }
   const targetRoot = resolve(options.root)
-  const plan = buildSyncPlan({ targetRoot, upstreamRoot: options.upstream, lang: options.lang })
+  const plan = buildSyncPlan({ upstreamRoot: options.upstream, mcpUpstreamRoot: options.mcpUpstream, lang: options.lang })
   const managedCount = plan.manifest.files.length
+  const { upstream, mcpUpstream } = plan.manifest
+  const sources = `${upstream.package} ${upstream.version} + ${mcpUpstream.package} MCP ${mcpUpstream.version}`
 
   if (options.check) {
     const diff = diffPlan(plan.files, targetRoot)
@@ -63,7 +68,7 @@ async function main() {
       mode: 'check',
       target: targetRoot,
       language: options.lang,
-      upstream: { package: plan.manifest.upstream.package, version: plan.upstream.version, commit: plan.upstream.commit },
+      upstream, mcpUpstream,
       files: managedCount,
       missing: diff.missing,
       changed: diff.changed,
@@ -71,7 +76,7 @@ async function main() {
     }
     if (options.json) console.log(JSON.stringify(summary, null, 2))
     else {
-      console.log(`[sync] check ${diff.ok ? 'OK' : 'DRIFT'}: ${managedCount} managed files from ${plan.manifest.upstream.package} ${plan.upstream.version} (lang=${options.lang})`)
+      console.log(`[sync] check ${diff.ok ? 'OK' : 'DRIFT'}: ${managedCount} managed files from ${sources} (lang=${options.lang})`)
       for (const path of diff.missing) console.log(`  MISSING ${path}`)
       for (const path of diff.changed) console.log(`  CHANGED ${path}`)
       for (const path of diff.extra) console.log(`  EXTRA   ${path}`)
@@ -86,13 +91,13 @@ async function main() {
     mode: 'write',
     target: targetRoot,
     language: options.lang,
-    upstream: { package: plan.manifest.upstream.package, version: plan.upstream.version, commit: plan.upstream.commit },
+    upstream, mcpUpstream,
     files: managedCount,
     skills: plan.chosen.map((entry) => entry.method),
   }
   if (options.json) console.log(JSON.stringify(summary, null, 2))
   else {
-    console.log(`[sync] wrote ${managedCount} managed files (vendored superworker-core ${plan.upstream.version}, ${plan.chosen.length} ${options.lang} skills) -> ${targetRoot}`)
+    console.log(`[sync] wrote ${managedCount} managed files (${sources}, ${plan.chosen.length} ${options.lang} skills) -> ${targetRoot}`)
   }
 }
 

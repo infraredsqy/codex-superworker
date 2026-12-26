@@ -1,7 +1,7 @@
 /**
  * The deterministic sync core: read the chosen DSH superworker-core inputs (read-only), copy the
  * engine bundle and plugins, flatten the selected-language skills into Codex plugin `skills/`,
- * rewrite cross-skill links, and return every managed file with a provenance manifest. No
+ * rewrite cross-skill links, copy the Antigravity shared MCP tree, and record both sources. No
  * timestamps or absolute upstream paths enter the output.
  */
 import { createHash } from 'node:crypto'
@@ -172,7 +172,7 @@ function rewriteSkillLinks(vendorFiles, chosen, files, originOf) {
  * Build everything the sync owns for one target root. The returned Map has every expected managed
  * output path (relative to targetRoot) mapped to its bytes, including `sync-manifest.json`.
  */
-export function buildSyncPlan({ targetRoot, upstreamRoot, lang }) {
+export function buildSyncPlan({ upstreamRoot, mcpUpstreamRoot, lang }) {
   if (!SUPPORTED_LANGS.includes(lang)) throw new Error(`unsupported language: ${lang} (expected ${SUPPORTED_LANGS.join(' or ')})`)
   const upstreamAbs = resolve(upstreamRoot)
   const coreDir = join(upstreamAbs, 'packages', 'superworker-core')
@@ -208,9 +208,20 @@ export function buildSyncPlan({ targetRoot, upstreamRoot, lang }) {
   }
   rewriteSkillLinks(vendorFiles, chosen, files, originOf)
 
+  const mcpRoot = resolve(mcpUpstreamRoot)
+  const mcpDir = join(mcpRoot, 'mcp', 'shared')
+  const plugin = JSON.parse(readFileSync(join(mcpRoot, 'plugin.json'), 'utf8'))
+  if (plugin.name !== 'antigravity-superworker' || !existsSync(join(mcpDir, 'server.mjs'))) {
+    throw new Error(`expected antigravity-superworker with mcp/shared/server.mjs under ${mcpRoot}`)
+  }
+  for (const rel of walkFiles(mcpDir)) {
+    const dest = `mcp/shared/${rel}`
+    files.set(dest, readFileSync(join(mcpDir, rel)))
+    originOf.set(dest, { origin: dest, kind: 'mcp' })
+  }
+
   const entries = []
   for (const destKey of [...files.keys()].sort(byCodepoint)) {
-    if (!destKey.startsWith('vendor/superworker-core/') && !destKey.startsWith('skills/')) continue
     const bytes = files.get(destKey)
     const source = originOf.get(destKey)
     entries.push({ path: destKey, bytes: bytes.length, sha256: sha256(bytes), kind: source.kind, origin: source.origin })
@@ -226,16 +237,22 @@ export function buildSyncPlan({ targetRoot, upstreamRoot, lang }) {
       commit: upstreamCommit(upstreamAbs),
       corePath: 'packages/superworker-core',
     },
+    mcpUpstream: {
+      package: plugin.name,
+      version: plugin.version,
+      commit: upstreamCommit(mcpRoot),
+      path: 'mcp/shared',
+    },
     skills: chosen.map((entry) => ({ method: entry.method, plugin: entry.plugin, lang: entry.lang })),
     files: entries,
   }
   files.set('sync-manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'))
-  return { files, manifest, upstream: { root: upstreamAbs, coreDir, version: manifest.upstream.version, commit: manifest.upstream.commit }, chosen }
+  return { files, manifest, chosen }
 }
 
 function scanManaged(root) {
   const out = []
-  for (const dirName of ['vendor/superworker-core', 'skills']) {
+  for (const dirName of MANAGED_DIRS) {
     const dir = join(root, dirName)
     for (const rel of walkFiles(dir)) out.push(`${dirName}/${rel}`)
   }
@@ -243,7 +260,7 @@ function scanManaged(root) {
 }
 
 /** The managed output directories the sync owns (and the only ones it ever clears). */
-const MANAGED_DIRS = ['vendor/superworker-core', 'skills']
+const MANAGED_DIRS = ['vendor/superworker-core', 'skills', 'mcp/shared']
 
 /** Whether two paths name the same directory, case-insensitively where the platform does. */
 function samePath(left, right) {
@@ -321,9 +338,8 @@ export function diffPlan(expected, targetRoot) {
     const actual = readFileSync(full)
     if (actual.length !== bytes.length || sha256(actual) !== sha256(bytes)) changed.push(rel)
   }
-  const expectedManaged = new Set([...expected.keys()].filter((rel) => rel.startsWith('vendor/superworker-core/') || rel.startsWith('skills/')))
   const actualManaged = scanManaged(targetRoot)
-  const extra = actualManaged.filter((rel) => !expectedManaged.has(rel))
+  const extra = actualManaged.filter((rel) => !expected.has(rel))
   return { ok: missing.length === 0 && changed.length === 0 && extra.length === 0, missing, changed, extra }
 }
 

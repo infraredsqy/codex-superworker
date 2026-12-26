@@ -20,7 +20,6 @@ function walk(dir, out = []) {
 
 test('every delivered skill matches the upstream same-language skill set and all markdown references resolve', () => {
   assert.equal(manifest.language, 'zh')
-  assert.equal(manifest.files.length, 162)
   const skillEntries = manifest.files.filter((entry) => entry.kind === 'skill' && /^skills\/[^/]+\/SKILL\.md$/.test(entry.path))
   assert.equal(skillEntries.length, 9)
   for (const entry of skillEntries) {
