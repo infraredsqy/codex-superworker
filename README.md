@@ -1,6 +1,29 @@
 # Codex SuperWorker
 
-SuperWorker 的 Codex 本地插件。它把 DSH 的引擎与插件（`vendor/superworker-core/`）、整理好的技能（`skills/`）和一个 Node stdio 单工具 MCP（工具名 `superworker`）打在一起；运行时不依赖 Python、Antigravity、DSH 服务或开发机上的其他工程。
+SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superworker-core/`）、适配后的技能（`skills/`）、单工具 MCP（工具名 `superworker`）、随桌面启停的共享启动器（`launcher/`）、用户级可逆安装器（`install/`）与只读环境诊断（`diagnostics/`）打在一起；运行时不依赖 Python、Antigravity、DSH 服务或开发机上的其他工程。
+
+> **想直接安装、诊断或卸载？** 无需了解开发细节，直接看唯一详细指南 [INSTALL.md](INSTALL.md)（Agent 入口路标见 [AGENTS.md](AGENTS.md)）。
+
+## 用户速览（安装前先看这 5 件事）
+
+1. **能做什么**：在 Codex 里做规划查询与规划写入（建线、建点、连边、节点文档、选型）、认领选中任务，并在你明确授权后一次派发一个节点（`dsh` 路线交本机 DSH，`codex` 路线在你确认可见后往共享桌面聊天发唯一一轮）；不自动起跑、不自动接力、不自动重发。
+2. **要改变哪个启动入口**：安装器**不会修改或删除你原来的 Codex 桌面入口**，只对原入口做只读校验，然后在用户目录下新建一个专属的共享入口（Windows 为开始菜单 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH 和桌面原生 `codex_app` 工具；需要从 Codex 桌面派单时，从自建的共享入口打开。
+3. **何时需要本人在场**：
+   - 安装/升级/卸载前，确认预览列出的安装路径、权限影响、现有入口引用与任何阻断原因（以及是否同意 `--purge-drift` 清理用户改动）；
+   - 桌面派发前，在侧栏亲眼确认新聊天已经出现（**可见确认**，然后才同意加 `--visible` 发送唯一一轮）；
+   - 运行期间出现工作区审批弹窗时，由你亲自决定接受或拒绝（**执行审批**，Agent 绝不代批）；
+   - 遇到身份不匹配、轮次搁浅、版本变化、原入口变化或异常退出时，决定重开、恢复或人工处理。
+4. **完整退出有什么影响**：最小化、关窗留在托盘、连接暂断、派发端退出或 MCP 重启都**不会**结束本次共享服务。只有桌面主进程**真正退出**时，启动器才回收本次专属服务与连接桥——这**可能打断正在执行的任务**，重新打开后只能按可用历史核对，不能保证任务仍在运行。升级、卸载和恢复原入口必须等桌面完全退出后再进行。
+5. **怎样用一句话委托 Agent 安装**（复制下面这句话发给没有开发背景的 Agent）：
+
+> 请只使用当前发布件目录，先阅读 `AGENTS.md` 和 `INSTALL.md`；跑一次诊断样例冒烟和 `install/install.mjs preview --json`，把将创建的文件/入口、权限影响、原入口校验和所有阻断原因发给我，等我确认后再安装。全程不要修改原桌面入口、不要静默提权、不要强杀桌面，也不要替我确认侧栏可见或审批任何命令。
+
+## 平台与当前验证边界
+
+- **Windows**：已完成模拟与隔离 CLI 实测（共享启动器、私有 ACL 与中继、用户级安装/升级/中断恢复/卸载、只读诊断）；**真实日常桌面 GUI 的双击启动链、托盘、侧栏可见确认与审批弹窗仍待现场验收**。共享模式下桌面原生 `codex_app` 工具不可用，普通入口保留该能力。
+- **macOS / Linux**：仅完成公共层/样例形态的模拟与单元测试（WSL2 仅验证公共层与服务协议）；**未完成原生桌面验收，且尚未交付硬杀启动器时的作业对象等价物**。
+
+完整平台矩阵、已知限制、实测诊断输出与恢复步骤见 [INSTALL.md](INSTALL.md)。
 
 ## 当前能做什么、不能做什么（规划面）
 
@@ -13,6 +36,8 @@ SuperWorker 的 Codex 本地插件。它把 DSH 的引擎与插件（`vendor/sup
 - 技能里的起跑、接力、派 subagent、执行循环、提交与推送说明已按规划面边界脚本化改写：`sw-route`、`sw-conduct` 的 `SKILL.md` 与其他 15 份直接引用的动作/参考文档中，命中动作规则（起跑/派发/执行循环/提交推送等命令词与祈使句，规则见差异文档）的行就地标记为上游语义；规划面写入（建线、建点、连边、节点规格、选型）在 `sw-route` 文档中改为「经唯一工具执行」的现行说明。两份 `SKILL.md` 另有顶部边界与锚点补丁；其他 15 份文档在标题后带全文限定说明，无论该行是否带标记——sw-route 的三份参考文档写明只有规划面（只读查询与预演 + 规划写入）经唯一工具执行、其余上游指令一律不得执行，其余 12 份仍规定全文所有上游写入（含报告落盘）、建点/改图、派 subagent、执行循环与提交推送一律不得执行；不得用原生 subagent、git 提交或推送代跑。上游只读事实保留，`vendor/` 下的完整激活指南逐字节保留。差异清单见 [docs/host-differences.md](docs/host-differences.md)。
 
 ## 安装与在 Codex 中显式引用 `sw-route`
+
+> **完整安装、诊断、升级、回滚与卸载步骤**（含预检、原入口保护、权限与路径约束、实测诊断输出和平台限制）请统一以 [INSTALL.md](INSTALL.md) 为准。下方仅列纯插件注册与显式调用技能的速查。
 
 要求：Node.js 26+（实测 `v26.15.0`）；支持本地插件的 Codex CLI（实测 `codex-cli 0.180.0-alpha.5.1`）。仓库根（或在源码检出里用 `scripts/pack.mjs --out <目录>` 打出的独立目录）本身既是插件根，也是本地 marketplace 根。
 
@@ -69,20 +94,25 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 
 `npm test` 不启动 Codex、不联网、不改用户配置；测试样本都在系统临时目录生成并在结束时清理。上游不在默认同级位置时设 `SW_UPSTREAM_DIR`。`test:codex` 可用 `SW_CODEX_EXE` 指定 Codex 可执行文件、`SW_ISOLATION_ROOT` 指定隔离父目录、`--evidence <file>` 导出完整证据 JSON。验收不依赖本机登录态（插件/技能/MCP 清单与 `mcpServer/tool/call` 均无需登录）；实际模型对话中的技能激活仍属独立桌面/账号验证范围。实测命令、计数与耗时见节点报告。
 
-桌面共享启动器（`launcher/`）的快档与全档专项不在 `npm test` 内，单独复跑；命令与平台实测覆盖见 [docs/desktop-launcher.md](docs/desktop-launcher.md)。
+桌面共享启动器（`launcher/`）、安装器全档（`install/`）与环境诊断（`diagnostics/`）的专项不在 `npm test` 内（安装器快档已纳入 `npm test`），单独复跑命令与实测覆盖见 [docs/desktop-launcher.md](docs/desktop-launcher.md)、[docs/install.md](docs/install.md) 与 [diagnostics/README.md](diagnostics/README.md)。
 
 ## 目录
 
-`scripts/pack.mjs` 产物（发布件）包含安装与运行时需要的文件：
+`scripts/pack.mjs` 产物（发布件）目前携带以下安装与运行时文件：
 
 - `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
 - `mcp/superworker-mcp.mjs`：Node stdio MCP 服务器（规划入口：读回与规划写白名单、授权派发按宿主词路由、桌面交付两步门与交付凭据收尾、拒绝策略）；`mcp/dsh/`：DSH 本机派单适配器（门牌记录、环回请求缝、`createDshDispatch`/`createDshExecutor`，见 [docs/dsh-dispatch.md](docs/dsh-dispatch.md)）；`mcp/desktop/`：桌面共享会话库与交付执行器（最小 RFC6455 客户端、stdio/proxy 传输、钉死 codexHome 的会话客户端、派发协议与 guard、`createDesktopExecutor` 两步桌面交付，见 [docs/desktop-session.md](docs/desktop-session.md)）；`mcp/planning-writes.mjs`：`node docs` 辅助词的实现（校验 `docs` 载荷、按节点 id 写节点文档并提供插件帮助页）；`mcp/hosts-probe.mjs`：宿主门牌扫描、定向模型目录与本机 Codex 目录读取（供 `hosts`、`cycle preflight`、预演路由与桌面交付的生产连接缝使用）。
 - `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件、整理后的技能、溯源清单）。
-- `docs/host-differences.md`：与上游同语言技能的逐项差异说明；`README.md`：本说明。
+- `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门与 `describeLaunch`/`verifySameLaunch`、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
+- `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover` 与三平台入口适配，见 [docs/install.md](docs/install.md)）。
+- `docs/`：专题工程说明（含 `host-differences.md`、`desktop-session.md`、`dsh-dispatch.md`、`desktop-launcher.md`、`install.md`、`diagnostics.md`）；`README.md`：本说明。
+
+待打包入口接入项（当前 `scripts/pack.mjs` 尚未列入，随本轮交付交接打包验收节点纳入）：
+
+- `AGENTS.md`（Agent 入口路标）、`INSTALL.md`（唯一详细安装与恢复指南）、`diagnostics/`（只读环境诊断 CLI 与样例，见 [diagnostics/README.md](diagnostics/README.md)）。
 
 以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
 
 - `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/host-adaptation.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包与宿主适配规则；`overlays/<lang>/` 是整份宿主动作文档来源。
 - `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:codex` 脚本。
-- `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门与 `describeLaunch`/`verifySameLaunch`、跨平台公共件与 Windows/macOS/Linux 平台适配）；独立交付，公共入口尚未接线，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)。
-- `experiments/`：Codex 桌面可见执行验证的实验区（实验规程、证据与实验脚本）；不随发布件分发，不构成第一阶段开放能力。
+- `design/`、`experiments/`：工程设计与兼容性探针实验区（含原生工具与审批探测），不随发布件分发。
