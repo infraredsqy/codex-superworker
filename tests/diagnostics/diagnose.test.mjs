@@ -243,8 +243,8 @@ test('native tools (m2): a codex_app entry without runtimeStatus=connected names
   assert.equal(/连接层未满足/.test(connected.detail), false, 'a connected entry keeps the original, accurate wording')
 })
 
-test('turn scan (C1/⑦ #3): stranded / all-clear / unknown readings, ids and status words only', () => {
-  // 搁浅读数: an inProgress turn is the identifiable ⑦ approver-strand state.
+test('turn scan: single inProgress stays conservative; verified evidence splits running / awaiting-approval / suspected-stall', () => {
+  // Single inProgress snapshot (the field counterexample): no corroborating signals.
   const reading = {
     threadCount: 2, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
     threads: [
@@ -252,50 +252,178 @@ test('turn scan (C1/⑦ #3): stranded / all-clear / unknown readings, ids and st
       { id: 'thread-b', statusType: 'idle', turnCount: 1, inProgressTurns: 0, statuses: ['completed'] },
     ],
   }
-  const stranded = classifyTurnScan(reading)
-  assert.equal(stranded.status, 'identity-mismatch', 'the approval-binding break rides the 权限不匹配 state')
-  assert.equal(stranded.known, true)
-  assert.match(stranded.detail, /1 turn\(s\) sit inProgress across 1 thread\(s\)/)
-  assert.match(stranded.detail, /never re-delivered/)
-  assert.match(stranded.advice, /thread\/resume 认领/)
-  assert.match(stranded.advice, /人工停止/)
-  assert.equal(stranded.advice.includes('绝不'), true, 'the advice names the read-only red line')
+  const active = classifyTurnScan(reading)
+  assert.equal(active.status, 'unverified', 'single inProgress must not trigger identity-mismatch')
+  assert.equal(active.known, false)
+  assert.equal(active.evidence.classification.kind, 'insufficient-evidence')
+  assert.deepEqual(active.evidence.classification.missingSignals, ['progress-change', 'approval-state', 'approver-online'])
+  assert.equal(active.evidence.classification.incompleteCoverage, false)
+  assert.equal(active.advice, '检测到进行中的轮次。单次快照无法区分正常推进、等待审批与已停滞。请先回到原 Codex 聊天确认是否仍有进展或待处理审批；确认前请勿中断。')
+  assert.match(active.detail, /1 turn\(s\) inProgress across 1 thread\(s\)/)
+  assert.match(active.detail, /progress-change/)
+  assert.match(active.detail, /approval-state/)
+  assert.match(active.detail, /approver-online/)
+  for (const forbidden of ['identity-mismatch', '搁浅', 'stranded', 'thread/resume', '认领', '接管', 'takeover', '打断']) {
+    assert.equal(active.detail.includes(forbidden), false, `detail must not contain ${forbidden}`)
+    assert.equal(active.advice.includes(forbidden), false, `advice must not contain ${forbidden}`)
+  }
   assert.deepEqual(
-    Object.keys(stranded.evidence.threads[0]).sort(),
+    Object.keys(active.evidence.threads[0]).sort(),
     ['id', 'inProgressTurns', 'statusType', 'statuses', 'turnCount'],
     'the evidence carries ids/status words/counts only — no title, preview, cwd or turn input',
   )
 
-  // The stranded reading outranks a healthy connection in the overall verdict: a stuck chat
-  // headlines with the strand advice, while the connection stays visible as its own check.
-  const stuck = summarize({
+  // Healthy connection stays shared-service-available when turns only saw a single inProgress.
+  const healthy = summarize({
     entry: checkResult('shared-service-available', { detail: 'x' }),
+    version: checkResult('shared-service-available', { detail: 'x' }),
     connection: checkResult('shared-service-available', { detail: 'x' }),
-    turns: stranded,
+    turns: active,
+    visibility: classifyVisibility(),
+    nativeTools: checkResult('native-tools-limited', { detail: 'x' }),
   })
-  assert.equal(stuck.overall.status, 'identity-mismatch')
-  assert.equal(stuck.overall.advice.includes('thread/resume 认领'), true, 'the overall advice is the strand advice')
+  assert.equal(healthy.overall.status, 'shared-service-available')
+  assert.deepEqual(healthy.unverifiedChecks, ['turns', 'visibility'])
 
-  // 无轮次读数: a fully covered page with no running turn clears the strand shape.
+  // Real identity conflict still blocks even alongside an active turn reading.
+  const conflict = summarize({
+    entry: checkResult('shared-service-available', { detail: 'x' }),
+    connection: checkResult('identity-mismatch', { detail: 'pid mismatch' }),
+    turns: active,
+  })
+  assert.equal(conflict.overall.status, 'identity-mismatch')
+
+  // Correlated evidence #1: normal execution (advancing progress).
+  const running = classifyTurnScan({
+    threadCount: 1, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+    threads: [{
+      id: 'thread-run', statusType: 'active', turnCount: 2, inProgressTurns: 1, statuses: ['completed', 'inProgress'],
+      signals: { progress: { verified: true, state: 'advancing', hasNewProgress: true } },
+    }],
+  })
+  assert.equal(running.status, 'shared-service-available')
+  assert.equal(running.known, true)
+  assert.equal(running.evidence.classification.kind, 'running')
+  assert.equal(running.evidence.classification.title, '正在执行')
+  assert.match(running.advice, /无需操作，继续在原聊天查看进展，不要中断/)
+
+  // Correlated evidence #2: waiting for approval (must correlate to active thread & turn).
+  const waiting = classifyTurnScan({
+    threadCount: 1, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+    threads: [{
+      id: 'thread-wait', statusType: 'active', turnCount: 2, inProgressTurns: 1, inProgressTurnIds: ['turn-2'], statuses: ['completed', 'inProgress'],
+      signals: {
+        approval: { verified: true, pending: true, requestId: 'req-1', threadId: 'thread-wait', turnId: 'turn-2' },
+      },
+    }],
+  })
+  assert.equal(waiting.status, 'shared-service-available')
+  assert.equal(waiting.known, true)
+  assert.equal(waiting.evidence.classification.kind, 'awaiting-approval')
+  assert.equal(waiting.evidence.classification.title, '等待你的审批')
+  assert.match(waiting.advice, /请回到原聊天查看并处理待决审批/)
+
+  // Uncorrelated or incomplete approval evidence stays conservative.
+  const wrongThreadApproval = classifyTurnScan({
+    threadCount: 1, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+    threads: [{
+      id: 'thread-wait', statusType: 'active', turnCount: 2, inProgressTurns: 1, inProgressTurnIds: ['turn-2'], statuses: ['inProgress'],
+      signals: {
+        approval: { verified: true, pending: true, requestId: 'req-1', threadId: 'other-thread', turnId: 'turn-2' },
+      },
+    }],
+  })
+  assert.equal(wrongThreadApproval.status, 'unverified')
+  assert.equal(wrongThreadApproval.evidence.classification.kind, 'insufficient-evidence')
+
+  const wrongTurnApproval = classifyTurnScan({
+    threadCount: 1, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+    threads: [{
+      id: 'thread-wait', statusType: 'active', turnCount: 2, inProgressTurns: 1, inProgressTurnIds: ['turn-2'], statuses: ['inProgress'],
+      signals: {
+        approval: { verified: true, pending: true, requestId: 'req-1', threadId: 'thread-wait', turnId: 'turn-1' },
+      },
+    }],
+  })
+  assert.equal(wrongTurnApproval.status, 'unverified')
+  assert.equal(wrongTurnApproval.evidence.classification.kind, 'insufficient-evidence')
+
+  // Correlated evidence #3: suspected stall requires BOTH cross-interval no-progress AND unreachable approver.
+  const stalled = classifyTurnScan({
+    threadCount: 1, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+    threads: [{
+      id: 'thread-stall', statusType: 'active', turnCount: 2, inProgressTurns: 1, statuses: ['inProgress'],
+      signals: {
+        progress: { verified: true, state: 'no-progress', fromAt: '2026-12-26T00:00:00Z', toAt: '2026-12-26T00:01:00Z' },
+        approver: { verified: true, reachable: false },
+      },
+    }],
+  })
+  assert.equal(stalled.status, 'unverified', 'suspected stall does not masquerade as identity-mismatch')
+  assert.equal(stalled.known, false)
+  assert.equal(stalled.evidence.classification.kind, 'suspected-stall')
+  assert.equal(stalled.evidence.classification.title, '可能已停滞')
+  assert.match(stalled.advice, /先在原聊天核对是否仍有更新；确认卡住后再人工停止或由新客户端认领/)
+
+  // Reject single-timestamp or partial stall signals (never guess stall).
+  for (const signals of [
+    { progress: { verified: true, state: 'no-progress', fromAt: '2026-12-26T00:00:00Z', toAt: '2026-12-26T00:00:00Z' }, approver: { verified: true, reachable: false } },
+    { progress: { verified: true, state: 'no-progress', fromAt: '2026-12-26T00:00:00Z', toAt: '2026-12-26T00:01:00Z' } },
+    { progress: { verified: true, state: 'no-progress', fromAt: '2026-12-26T00:00:00Z', toAt: '2026-12-26T00:01:00Z' }, approver: { verified: true, reachable: true } },
+    { approver: { verified: true, reachable: false } },
+  ]) {
+    const partial = classifyTurnScan({
+      threadCount: 1, activeCount: 1, readActive: 1, truncated: false, openCursor: false,
+      threads: [{ id: 'thread-p', statusType: 'active', turnCount: 1, inProgressTurns: 1, statuses: ['inProgress'], signals }],
+    })
+    assert.equal(partial.status, 'unverified')
+    assert.equal(partial.evidence.classification.kind, 'insufficient-evidence')
+  }
+
+  // Incomplete coverage alongside an active turn preserves incompleteCoverage.
+  const activeIncomplete = classifyTurnScan({
+    threadCount: 6, activeCount: 6, readActive: 5, truncated: true, openCursor: false,
+    threads: [{ id: 'thread-a', statusType: 'active', turnCount: 1, inProgressTurns: 1, statuses: ['inProgress'] }],
+  })
+  assert.equal(activeIncomplete.status, 'unverified')
+  assert.equal(activeIncomplete.evidence.classification.kind, 'insufficient-evidence')
+  assert.equal(activeIncomplete.evidence.classification.incompleteCoverage, true)
+  assert.match(activeIncomplete.detail, /incomplete/)
+
+  // Priority across mixed active threads: suspected-stall > insufficient-evidence > awaiting-approval > running.
+  const mixed = classifyTurnScan({
+    threadCount: 2, activeCount: 2, readActive: 2, truncated: false, openCursor: false,
+    threads: [
+      { id: 't-run', statusType: 'active', turnCount: 1, inProgressTurns: 1, statuses: ['inProgress'], signals: { progress: { verified: true, state: 'advancing', hasNewProgress: true } } },
+      { id: 't-unk', statusType: 'active', turnCount: 1, inProgressTurns: 1, statuses: ['inProgress'] },
+    ],
+  })
+  assert.equal(mixed.evidence.classification.kind, 'insufficient-evidence')
+
+  // Zero activity: a fully covered page with no running turn keeps its independent idle semantic.
   const clear = classifyTurnScan({ threadCount: 0, activeCount: 0, readActive: 0, truncated: false, openCursor: false, threads: [] })
   assert.equal(clear.status, 'shared-service-available')
   assert.equal(clear.known, true)
+  assert.equal(clear.evidence.classification.kind, 'idle')
   assert.match(clear.detail, /no running turn visible/)
   const calm = summarize({ connection: checkResult('shared-service-available', { detail: 'x' }), turns: clear })
-  assert.equal(calm.overall.status, 'shared-service-available', 'the all-clear does not move the overall verdict')
+  assert.equal(calm.overall.status, 'shared-service-available')
 
-  // An incomplete scan never passes as all-clear.
+  // Incomplete coverage without observed active turns stays distinct unverified.
   const capped = classifyTurnScan({ threadCount: 9, activeCount: 7, readActive: 5, truncated: true, openCursor: false, threads: [] })
   assert.equal(capped.status, 'unverified')
   assert.equal(capped.known, false)
+  assert.equal(capped.evidence.classification.kind, 'incomplete-coverage')
   const paged = classifyTurnScan({ threadCount: 1, activeCount: 0, readActive: 0, truncated: false, openCursor: true, threads: [] })
   assert.equal(paged.status, 'unverified', 'unread listing pages block the all-clear')
+  assert.equal(paged.evidence.classification.kind, 'incomplete-coverage')
 
-  // 调用失败→unknown: a scan that cannot answer stays unknown, never guessed.
+  // Scan failure / skipped stays unknown with distinct semantic.
   const failed = classifyTurnScan({ error: 'the proxy bridge closed' })
   assert.equal(failed.status, 'unverified')
   assert.equal(failed.known, false)
-  assert.match(failed.detail, /whether a turn is stranded stays unknown/)
+  assert.equal(failed.evidence.classification.kind, 'scan-error')
+  assert.match(failed.detail, /active or stalled turns remain unknown/)
   const notRun = classifyTurnScan(null)
   assert.equal(notRun.status, 'unverified')
   assert.match(notRun.detail, /did not run/)

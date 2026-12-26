@@ -11,8 +11,11 @@
  * gate) and ⑦'s compatibility conclusions (experiments/native-compat/RESULTS.md — the three-layer
  * codex_app criteria, the approver-strand criterion and the version-bound retest trigger). Both
  * are read-only facts; this module never starts a service, never creates a session, never touches
- * configuration. ⑦'s approver-strand reading (criterion #3: "审批人掉线 + 轮次 inProgress 无进展")
- * is carried *inside* this fixed vocabulary — never as a tenth state.
+ * configuration. ⑦'s turn-scan reading (advisory snapshot) is carried *inside* this fixed
+ * vocabulary — never as a tenth state. A single `inProgress` snapshot only proves an active turn
+ * exists; it never triggers `identity-mismatch`, a stranded verdict, takeover or interrupt advice.
+ * Only verifiable correlated evidence can classify a turn as running, awaiting approval, or
+ * suspected stall.
  */
 
 export const DIAGNOSTIC_SCHEMA = 1
@@ -249,53 +252,198 @@ export function classifyConnection(facts) {
   return unknownResult('the connection attempt produced no known evidence shape')
 }
 
-/* ---------------------------------------------------- turn scan (轮次搁浅，建议性) */
+/* ---------------------------------------------- turn scan (进行中轮次快照，建议性) */
+
+const TURN_SCAN_MISSING_SIGNAL_ORDER = Object.freeze([
+  'progress-change',
+  'approval-state',
+  'approver-online',
+])
+
+const TURN_SCAN_MISSING_SIGNAL_LABELS = Object.freeze({
+  'progress-change': 'progress-change (no cross-interval progress reading)',
+  'approval-state': 'approval-state (no correlated pending approval reading)',
+  'approver-online': 'approver-online (no client reachability reading)',
+})
+
+const TURN_SCAN_ACTIVE_PRIORITY = Object.freeze([
+  'suspected-stall',
+  'insufficient-evidence',
+  'awaiting-approval',
+  'running',
+])
+
+const TURN_SCAN_ACTIVE_META = Object.freeze({
+  running: {
+    status: 'shared-service-available',
+    known: true,
+    title: '正在执行',
+    advice: '正在执行：无需操作，继续在原聊天查看进展，不要中断。',
+  },
+  'awaiting-approval': {
+    status: 'shared-service-available',
+    known: true,
+    title: '等待你的审批',
+    advice: '等待你的审批：请回到原聊天查看并处理待决审批，不要让诊断代为处理。',
+  },
+  'suspected-stall': {
+    status: 'unverified',
+    known: false,
+    title: '可能已停滞',
+    advice: '可能已停滞：先在原聊天核对是否仍有更新；确认卡住后再人工停止或由新客户端认领。',
+  },
+  'insufficient-evidence': {
+    status: 'unverified',
+    known: false,
+    title: '进行中（证据不足）',
+    advice: '检测到进行中的轮次。单次快照无法区分正常推进、等待审批与已停滞。请先回到原 Codex 聊天确认是否仍有进展或待处理审批；确认前请勿中断。',
+  },
+})
+
+function parseValidTimestamp(value) {
+  if (typeof value !== 'string' || value.length === 0) return Number.NaN
+  return Date.parse(value)
+}
+
+function hasOrderedInterval(progress) {
+  const fromMs = parseValidTimestamp(progress?.fromAt)
+  const toMs = parseValidTimestamp(progress?.toAt)
+  return Number.isFinite(fromMs) && Number.isFinite(toMs) && toMs > fromMs
+}
+
+function assessActiveTurn(thread) {
+  const signals = thread?.signals !== null && typeof thread?.signals === 'object' ? thread.signals : {}
+  const progress = signals.progress !== null && typeof signals.progress === 'object' ? signals.progress : null
+  const approval = signals.approval !== null && typeof signals.approval === 'object' ? signals.approval : null
+  const approver = signals.approver !== null && typeof signals.approver === 'object' ? signals.approver : null
+
+  const progressVerified = progress?.verified === true && (progress.state === 'advancing' || progress.state === 'no-progress')
+  const progressAdvancing = progressVerified && progress.state === 'advancing' && (progress.hasNewProgress === true || hasOrderedInterval(progress))
+  const progressNoProgress = progressVerified && progress.state === 'no-progress' && hasOrderedInterval(progress)
+
+  const approvalTurnMatches = Array.isArray(thread?.inProgressTurnIds)
+    ? thread.inProgressTurnIds.includes(approval?.turnId)
+    : approval?.turnStatus === 'inProgress'
+  const approvalPending = approval?.verified === true
+    && approval.pending === true
+    && typeof approval.requestId === 'string' && approval.requestId.length > 0
+    && typeof approval.turnId === 'string' && approval.turnId.length > 0
+    && typeof thread?.id === 'string' && thread.id.length > 0
+    && approval.threadId === thread.id
+    && approvalTurnMatches
+  const approvalClear = approval?.verified === true && approval.pending === false
+  const approvalVerified = approvalPending || approvalClear
+
+  const approverUnreachable = approver?.verified === true && approver.reachable === false
+  const approverReachable = approver?.verified === true && approver.reachable === true
+  const approverVerified = approverUnreachable || approverReachable
+
+  const missingSignals = []
+  if (!progressAdvancing && !progressNoProgress) missingSignals.push('progress-change')
+  if (!approvalVerified) missingSignals.push('approval-state')
+  if (!approverVerified) missingSignals.push('approver-online')
+
+  if (progressNoProgress && approverUnreachable) {
+    return { kind: 'suspected-stall', missingSignals }
+  }
+  if (approvalPending) {
+    return { kind: 'awaiting-approval', missingSignals }
+  }
+  if (progressAdvancing) {
+    return { kind: 'running', missingSignals }
+  }
+  return { kind: 'insufficient-evidence', missingSignals }
+}
+
+function collectMissingSignals(assessments) {
+  const present = new Set()
+  for (const assessment of assessments) {
+    for (const signal of assessment.missingSignals) present.add(signal)
+  }
+  return TURN_SCAN_MISSING_SIGNAL_ORDER.filter((signal) => present.has(signal))
+}
 
 /**
- * ⑦ criterion #3's identifiable reading: "审批人掉线 + 轮次 inProgress 无进展" — a turn left
- * inProgress strands forever, because a hung approval request is never re-delivered to another
- * client; recovery needs a new client to claim the thread (`thread/resume`) or a manual stop.
- * This diagnostic takes ONE read-only snapshot and never resumes or interrupts anything —
- * resuming would deliver the hung approval request to the diagnostic itself, whose session
- * library auto-answers server requests with -32601, i.e. it would cancel the user's approval.
+ * Advisory read-only turn scan (`thread/list` page + per-thread `thread/read`):
+ * `{ error?, threadCount, activeCount, readActive, truncated, openCursor?,
+ *    threads: [{ id, statusType, turnCount, inProgressTurns, statuses, inProgressTurnIds?, signals? }] }`.
  *
- * `reading` is the scan fact set diagnose.mjs gathered (thread/list page + per-thread
- * `thread/read`): { error?, threadCount, activeCount, readActive, truncated, openCursor?,
- * threads: [{ id, statusType, turnCount, inProgressTurns, statuses }] } — ids and turn-status
- * words only, never thread names, previews or turn input (no conversation content leaves the
- * service). `activeCount` counts listed threads not clearly idle; `readActive` counts those
- * actually turn-read. The reading rides inside the nine-state vocabulary: the approval-binding
- * break maps to 权限不匹配 (the connection is healthy but no approver can be bound to the hung
- * request — like an identity refusal, that turn cannot be dispatched to); the all-clear maps
- * to 共享服务可用; an unanswerable or incomplete scan stays 未检测.
+ * A single `inProgress` snapshot only shows an active turn exists. Without verifiable correlated
+ * evidence it MUST NOT trigger `identity-mismatch`, declare a stranded turn, or advise takeover
+ * or interruption — it answers `unverified` (`known: false`) with conservative guidance naming
+ * the missing signals (progress change, approval state, approver online state).
+ *
+ * Verifiable evidence rules (never guessed from timeouts, never sampled in the background):
+ * - `suspected-stall`: cross-interval verified `no-progress` (`fromAt < toAt`) AND verified
+ *   unreachable approver (`reachable === false`). Maps to `unverified` (`known: false`).
+ * - `awaiting-approval`: verified pending approval correlated to the active thread and turn.
+ *   Maps to `shared-service-available` (`known: true`).
+ * - `running`: verified advancing progress (`hasNewProgress === true` or ordered `fromAt < toAt`).
+ *   Maps to `shared-service-available` (`known: true`).
+ *
+ * Real identity conflicts (wrong codexHome / wrong service PID) remain solely in connection
+ * checks (`identity-mismatch`). Ids and turn-status words only — no conversation content leaves
+ * the service. This diagnostic never creates, resumes, claims, approves, or interrupts a turn.
  */
 export function classifyTurnScan(reading) {
   if (reading === null || typeof reading !== 'object') {
     return unknownResult('the advisory turn scan did not run (no verified connection or --skip-connect)')
   }
   if (typeof reading.error === 'string' && reading.error.length > 0) {
-    return unknownResult(`the read-only turn scan did not answer: ${reading.error.slice(0, 200)} — whether a turn is stranded stays unknown`, { evidence: reading })
-  }
-  const threads = Array.isArray(reading.threads) ? reading.threads : []
-  const scope = `listed ${reading.threadCount ?? threads.length} thread(s), ${reading.activeCount ?? 0} in a running state, turn-read ${reading.readActive ?? 0} of them${reading.truncated === true ? ' (scan capped)' : ''}`
-  const stranded = threads.filter((thread) => thread?.inProgressTurns > 0)
-  if (stranded.length > 0) {
-    const turns = stranded.reduce((sum, thread) => sum + thread.inProgressTurns, 0)
-    return checkResult('identity-mismatch', {
-      detail: `${turns} turn(s) sit inProgress across ${stranded.length} thread(s) (${scope}): per ⑦, an inProgress turn with no bound approver is stranded — the hung approval request is never re-delivered and the turn waits indefinitely (single snapshot; the no-progress observation is confirmed on site). This scan is read-only: it never resumes, claims or interrupts anything.`,
-      advice: '轮次搁浅（⑦判据#3，建议性读数）：悬起的审批请求不转投，轮次无限期挂起。恢复需新客户端 thread/resume 认领该线程，或人工停止该轮；诊断只读，绝不代替你 resume 或打断。',
-      evidence: reading,
+    return unknownResult(`the read-only turn scan did not answer: ${reading.error.slice(0, 200)} — active or stalled turns remain unknown`, {
+      evidence: { ...reading, classification: { kind: 'scan-error', title: '扫描失败', missingSignals: [], incompleteCoverage: true } },
     })
   }
+  const threads = Array.isArray(reading.threads) ? reading.threads : []
+  const scope = `listed ${reading.threadCount ?? threads.length} thread(s), ${reading.activeCount ?? 0} in a running state, turn-read ${reading.readActive ?? 0} of them${reading.truncated === true ? ' (scan capped)' : ''}${reading.openCursor === true ? ' (open cursor)' : ''}`
   const incomplete = reading.truncated === true
     || (reading.readActive ?? 0) < (reading.activeCount ?? 0)
     || (reading.openCursor ?? false) === true
+  const activeThreads = threads.filter((thread) => thread?.inProgressTurns > 0)
+  if (activeThreads.length > 0) {
+    const turns = activeThreads.reduce((sum, thread) => sum + thread.inProgressTurns, 0)
+    const assessments = activeThreads.map(assessActiveTurn)
+    const kind = TURN_SCAN_ACTIVE_PRIORITY.find((candidate) => assessments.some((item) => item.kind === candidate)) ?? 'insufficient-evidence'
+    const meta = TURN_SCAN_ACTIVE_META[kind]
+    const matching = assessments.filter((item) => item.kind === kind)
+    const missingSignals = collectMissingSignals(matching)
+    const missingText = missingSignals.length > 0
+      ? ` Missing signals: ${missingSignals.map((signal) => TURN_SCAN_MISSING_SIGNAL_LABELS[signal] ?? signal).join(', ')}.`
+      : ''
+    const coverageNote = incomplete ? ' Scan coverage is incomplete, so other listed threads may also be affected.' : ''
+    let detail
+    if (kind === 'suspected-stall') {
+      detail = `${turns} turn(s) inProgress across ${activeThreads.length} thread(s) (${scope}): verified cross-interval no-progress evidence and an unreachable approver indicate a suspected stall.${missingText}${coverageNote} Read-only: never creates, resumes, claims, approves, or interrupts anything.`
+    } else if (kind === 'awaiting-approval') {
+      detail = `${turns} turn(s) inProgress across ${activeThreads.length} thread(s) (${scope}): a verified pending approval request is correlated to an active turn.${missingText}${coverageNote} Read-only: never creates, resumes, claims, approves, or interrupts anything.`
+    } else if (kind === 'running') {
+      detail = `${turns} turn(s) inProgress across ${activeThreads.length} thread(s) (${scope}): verified progress evidence confirms the active turn is still advancing.${missingText}${coverageNote} Read-only: never creates, resumes, claims, approves, or interrupts anything.`
+    } else {
+      detail = `${turns} turn(s) inProgress across ${activeThreads.length} thread(s) (${scope}): a single snapshot only shows an active turn — it cannot establish an identity error, approval wait, or stall.${missingText}${coverageNote} Read-only: never creates, resumes, claims, approves, or interrupts anything.`
+    }
+    return checkResult(meta.status, {
+      known: meta.known,
+      detail,
+      advice: meta.advice,
+      evidence: {
+        ...reading,
+        classification: {
+          kind,
+          title: meta.title,
+          missingSignals,
+          incompleteCoverage: incomplete,
+        },
+      },
+    })
+  }
   if (incomplete) {
-    return unknownResult(`the turn scan could not cover every listed thread (${scope}) — whether a turn is stranded stays unknown`, { evidence: reading })
+    return unknownResult(`the turn scan could not cover every listed thread (${scope}) — active or stalled turns remain unknown`, {
+      evidence: { ...reading, classification: { kind: 'incomplete-coverage', title: '覆盖不足', missingSignals: [], incompleteCoverage: true } },
+    })
   }
   return checkResult('shared-service-available', {
-    detail: `no running turn visible on the recorded launch (${scope}): nothing stranded by the ⑦ approver-offline shape in this single snapshot (a stranded turn keeps its thread in a running state — exactly what this scan looks for)`,
-    evidence: reading,
+    detail: `no running turn visible on the recorded launch (${scope}): zero inProgress turns in this single snapshot`,
+    evidence: { ...reading, classification: { kind: 'idle', title: '无进行中轮次', missingSignals: [], incompleteCoverage: false } },
   })
 }
 
@@ -435,7 +583,7 @@ export function buildReport({ stateRoot, expectation, platform, checks, startedA
     },
     notes: [
       'read-only diagnosis: no daily service was started, no session or thread created, no quota consumed, no configuration changed',
-      'turn scan (advisory, ⑦ criterion #3): one read-only thread/list + thread/read snapshot; never thread/resume or turn/interrupt — a hung approval is never claimed or cancelled by the diagnostic',
+      'turn scan (advisory): one read-only thread/list + thread/read snapshot; a single inProgress snapshot cannot distinguish running, awaiting approval, or stalled turns — never creates, resumes, claims, approves, or interrupts a turn',
       'basis: ⑥ connection judgment (launcher/plugin-link) + ⑦ compatibility conclusions (experiments/native-compat/RESULTS.md)',
     ],
   }

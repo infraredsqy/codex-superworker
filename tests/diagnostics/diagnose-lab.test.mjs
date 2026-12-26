@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { once } from 'node:events'
+import http from 'node:http'
 import { buildServiceChildEnv, probeExeVersion, resolveCodexExe } from '../../launcher/platforms/common.mjs'
 import { applyPrivateAcl } from '../../launcher/platforms/win32.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
@@ -68,12 +69,12 @@ function writeHome(codexHome, mockPort) {
 }
 
 /** One launcher-independent real app-server on its own private socket and home (a "host"). */
-async function startIsolatedService(root, label) {
+async function startIsolatedService(root, label, mockPort = 1) {
   const dir = join(root, label)
   mkdirSync(dir, { recursive: true })
   if (process.platform === 'win32') applyPrivateAcl(dir)
   const codexHome = join(dir, 'home')
-  writeHome(codexHome, 1)
+  writeHome(codexHome, mockPort)
   const sockPath = join(dir, 'rpc.sock')
   const exe = resolveCodexExe({})
   const env = buildServiceChildEnv({ codexHome, overrides: { ...DEAD_PROXY } })
@@ -291,6 +292,86 @@ test('diagnostic vs isolated real services: connect, wrong identity, drift, stal
   } finally {
     try { await stopService(hostA) } catch { /* gone */ }
     try { await stopService(hostB) } catch { /* gone */ }
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      try { rmSync(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 }); break } catch { await sleep(250) }
+    }
+  }
+})
+
+test('diagnostic vs active inProgress turn: stays shared-service-available with conservative guidance', { timeout: 90000 }, async () => {
+  const root = makeLabRoot('active')
+  const openResponses = new Set()
+  let requestHitResolve = null
+  const requestHit = new Promise((resolveHit) => { requestHitResolve = resolveHit })
+  const mockServer = http.createServer((req, res) => {
+    req.resume()
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+    res.write('event: response.created\ndata: {"type":"response.created","response":{"id":"resp_hold","status":"in_progress","output":[]}}\n\n')
+    openResponses.add(res)
+    if (requestHitResolve !== null) { requestHitResolve(); requestHitResolve = null }
+    req.on('close', () => openResponses.delete(res))
+  })
+  let host = null
+  let driverSession = null
+  let driverTransport = null
+  let threadId = null
+  let turnId = null
+  try {
+    await new Promise((resolveListen) => mockServer.listen(0, '127.0.0.1', resolveListen))
+    const mockPort = mockServer.address().port
+    host = await startIsolatedService(root, 'act', mockPort)
+    const stateRoot = join(root, 'records')
+    writeRecordAt({ stateRoot, name: 'active', sockPath: host.sockPath, codexHome: host.codexHome, exe: host.exe, version: host.version, pid: host.pid, desktopPid: process.pid })
+
+    // Create an active turn using the test harness (NOT the diagnostic).
+    driverTransport = await createProxyTransport({ exe: host.exe, sock: host.sockPath, env: host.env, handshakeTimeoutMs: 3000 })
+    driverSession = await connectDesktopSession({
+      transport: driverTransport,
+      clientName: 'diag-lab-driver',
+      expectedCodexHome: host.codexHome,
+      grants: ['thread/start', 'turn/start', 'turn/interrupt'],
+      timeoutMs: 5000,
+    })
+    const started = await driverSession.call('thread/start', { cwd: root })
+    threadId = started?.thread?.id ?? null
+    assert.equal(typeof threadId, 'string', 'driver created a thread')
+    const turn = await driverSession.call('turn/start', {
+      threadId,
+      input: [{ type: 'text', text: 'SECRET_PROMPT_DO_NOT_LEAK' }],
+    })
+    turnId = turn?.turn?.id ?? null
+    assert.equal(typeof turnId, 'string', 'driver started a turn')
+    await Promise.race([requestHit, sleep(5000)])
+
+    const jsonPath = join(root, 'active-diagnosis.json')
+    const run = await runDiagnose(['--state-root', stateRoot, '--expect', 'shared', '--json', jsonPath])
+    assert.equal(run.code, 0, run.stderr)
+    const report = JSON.parse(readFileSync(jsonPath, 'utf8'))
+
+    assert.equal(report.overall.status, 'shared-service-available', 'single inProgress must not promote overall to identity-mismatch')
+    assert.equal(report.checks.connection.status, 'shared-service-available')
+    assert.equal(report.checks.turns.status, 'unverified')
+    assert.equal(report.checks.turns.known, false)
+    assert.equal(report.checks.turns.evidence.classification.kind, 'insufficient-evidence')
+    assert.deepEqual(report.checks.turns.evidence.classification.missingSignals, ['progress-change', 'approval-state', 'approver-online'])
+    assert.equal(report.checks.turns.advice, '检测到进行中的轮次。单次快照无法区分正常推进、等待审批与已停滞。请先回到原 Codex 聊天确认是否仍有进展或待处理审批；确认前请勿中断。')
+    assert.match(run.stdout, /turnsNote\s+: 进行中（证据不足）/)
+    assert.equal(run.stdout.includes('搁浅'), false)
+    assert.equal(run.stdout.includes('thread/resume'), false)
+
+    const turnsText = JSON.stringify(report.checks.turns)
+    assert.equal(turnsText.includes('SECRET_PROMPT_DO_NOT_LEAK'), false, 'prompt content never leaks')
+    assert.equal(turnsText.includes('preview'), false, 'no preview field in turn reading')
+    assert.equal(turnsText.includes('cwd'), false, 'no cwd field in turn reading')
+  } finally {
+    if (driverSession !== null && threadId !== null && turnId !== null) {
+      try { await driverSession.call('turn/interrupt', { threadId, turnId }, { timeoutMs: 3000 }) } catch { /* closing */ }
+    }
+    for (const res of openResponses) { try { res.end() } catch { /* gone */ } }
+    try { driverSession?.close() } catch { /* gone */ }
+    try { driverTransport?.close() } catch { /* gone */ }
+    try { await stopService(host) } catch { /* gone */ }
+    await new Promise((resolveClose) => mockServer.close(resolveClose))
     for (let attempt = 0; attempt < 10; attempt += 1) {
       try { rmSync(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 150 }); break } catch { await sleep(250) }
     }

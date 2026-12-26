@@ -15,7 +15,7 @@
 - `visibility` 聊天可见：固定未知，建议字段写明由用户现场确认。
 - `nativeTools` 原生工具可用：⑦三层判据（安装件在位、当前连接注册面出现已连接的 `codex_app`、线程上可列出并实际调用），三者缺一即「受限」，fail-closed；诊断不建线程，第三层结构性无法证明，理由如实写明。
 
-连接绑定通过后另有**一次只读轮次快照**（`turns`，建议性检查项，承载⑦判据#3）：`thread/list` 一页加对非 idle 线程的 `thread/read`，识别「审批人掉线、轮次 inProgress 无进展」的搁浅读数。搁浅**不新增状态**：与身份不符（连接应答的 codexHome 或服务 PID 与记录不符）同落 `identity-mismatch` 权限不匹配——搁浅时连接本身健康，但悬起审批请求没有可绑定的审批人、这一轮无法派发，专属建议覆盖默认文案（新客户端 `thread/resume` 认领或人工停止，诊断只读，绝不代做）；无搁浅且覆盖完整落 `shared-service-available`；扫描失败或覆盖不全固定 `unverified`。红线：诊断**绝不** `thread/resume` / `turn/interrupt`——resume 会把悬起审批请求投给诊断客户端，而会话库对服务端请求自动回 -32601，等于替用户取消审批。
+连接绑定通过后另有**一次只读轮次快照**（`turns`，建议性检查项）：`thread/list` 一页加对非 idle 线程的 `thread/read`。单次快照见到 `inProgress` **只说明存在进行中的轮次**，不得触发 `identity-mismatch`、搁浅结论、建议接管或中断——`identity-mismatch` 仅保留给真实的连接身份冲突（应答的 `codexHome` 或服务 PID 与记录不符）。无关联证据时 `turns` 落 `unverified`（`known: false`，`classification.kind='insufficient-evidence'`），明确列出缺少的三类信号（进展变化、审批状态、审批人在线状态）并输出保守提示（请先回原聊天确认进展或待处理审批，确认前请勿中断），正常连接下的 `overall` 保持 `shared-service-available`。只有可核验的关联证据才分别显示**正常执行**（`running`）、**等待你的审批**（`awaiting-approval`，需 `requestId`/`threadId`/`turnId` 关联到当前活跃轮次）或**可能已停滞**（`suspected-stall`，需跨时段有序区间 `fromAt < toAt` 的无进展证据**且**确认审批人不可达；保持 `unverified` 而非 `identity-mismatch`）。不增设超时猜测、后台采样或伪造审批状态；零活动且覆盖完整落 `shared-service-available`（`idle`），覆盖不全落 `unverified`（`incomplete-coverage`），扫描失败落 `unverified`（`scan-error`）。红线：诊断**绝不**创建、`thread/resume`、接管、审批或 `turn/interrupt`——resume 会把悬起审批请求投给诊断客户端，而会话库对服务端请求自动回 -32601，等于替用户取消审批。
 
 ## 只读红线（由构造保证）
 

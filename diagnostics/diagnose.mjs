@@ -11,10 +11,10 @@
  * created, no quota is consumed, no configuration is written, no global scope is touched. The
  * only child processes are the version probe (`<exe> --version`) and — only when the recorded
  * launch is open — the CLI's own per-client proxy bridge joining the *already running* shared
- * service, both hidden-window. The connection surface calls read-only methods only; its ⑦
- * turn scan (criterion #3) takes a single thread/list + thread/read snapshot and NEVER resumes,
- * claims or interrupts a turn — resuming would deliver a hung approval request to this client,
- * whose session library auto-answers with -32601 (i.e. cancelling the user's approval). Chat
+ * service, both hidden-window. The connection surface calls read-only methods only; its
+ * advisory turn scan takes a single thread/list + thread/read snapshot and NEVER creates, resumes,
+ * claims, approves, or interrupts a turn — resuming would deliver a hung approval request to this
+ * client, whose session library auto-answers with -32601 (i.e. cancelling the user's approval). Chat
  * visibility is never claimed: a probe cannot prove a GUI rendered, so that answer is always
  * "unknown, confirm on site".
  *
@@ -168,8 +168,8 @@ async function runConnectionCheck({ pointer, record: loaded, stateRoot, expectat
     } catch (error) {
       statusAnswer = { error: error instanceof Error ? error.message : String(error) }
     }
-    // ⑦ criterion #3: the advisory stalled-turn reading rides on the verified connection — one
-    // read-only thread/list + thread/read snapshot (scanTurns), never thread/resume.
+    // Advisory turn-activity snapshot on the verified connection — one read-only thread/list +
+    // thread/read snapshot (scanTurns); never creates, resumes, claims, approves, or interrupts.
     const turnsRun = await scanTurns(session)
     return {
       result: classifyConnection({ stage: 'established', servicePid: binding.pid, latencyMs: Date.now() - startedAt }),
@@ -183,12 +183,13 @@ async function runConnectionCheck({ pointer, record: loaded, stateRoot, expectat
 }
 
 /**
- * ⑦ criterion #3's advisory snapshot: does the recorded launch carry a turn stuck inProgress
- * (the approver-strand shape)? One `thread/list` page, then `thread/read {includeTurns}` for
- * the threads not clearly idle (bounded). READ-ONLY by construction: no resume, no interrupt,
- * no turn is ever started. Conversation content never leaves the server: list entries carry a
- * `preview` of the user's text, so every entry is projected to id + status word before anything
- * else happens; turn reads contribute counts and status words only.
+ * Advisory read-only snapshot: does the recorded launch currently have any `inProgress` turns?
+ * One `thread/list` page, then `thread/read {includeTurns}` for threads not clearly idle (bounded).
+ * READ-ONLY by construction: no create, no resume, no claim, no approve, no interrupt, no turn is
+ * ever started, and no background sampling or timeout guessing is added. Conversation content
+ * never leaves the server: list entries carry a `preview` of the user's text, so every entry is
+ * projected to id + status word before anything else happens; turn reads contribute counts and
+ * status words only.
  */
 function projectListedThread(entry) {
   const status = entry?.status
@@ -318,6 +319,10 @@ function printHuman(report, notes, { toStderr = false } = {}) {
   line('version', report.checks.version)
   line('connection', report.checks.connection)
   line('turns', report.checks.turns)
+  const turnKind = report.checks.turns?.evidence?.classification?.kind
+  if (['insufficient-evidence', 'awaiting-approval', 'suspected-stall', 'running'].includes(turnKind)) {
+    out(` turnsNote  : ${report.checks.turns.evidence.classification.title} — ${report.checks.turns.advice}`)
+  }
   line('visibility', report.checks.visibility)
   line('nativeTools', report.checks.nativeTools)
   if (report.coverage.unverified.length > 0) {
@@ -341,8 +346,8 @@ async function main(argv = process.argv.slice(2)) {
     console.log('                                     [--json <out.json>] [--json-stdout] [--skip-connect]')
     console.log('                                     [--app-tools-dir <dir>] [--sample win32|darwin|linux]')
     console.log('read-only diagnosis of the shared desktop launch: entry / connection / visibility / native')
-    console.log('tools are judged separately, plus an advisory turn scan (⑦ stalled-turn reading, never')
-    console.log('thread/resume); no service is started, no session is created, and nothing is written')
+    console.log('tools are judged separately, plus an advisory turn scan (read-only snapshot; never')
+    console.log('creates, resumes, claims, approves, or interrupts a turn); no service is started, no')
     console.log('except the optional --json report file (and the --sample temp copy, removed after).')
     return 0
   }
