@@ -1,13 +1,12 @@
 # 桌面共享启动器（launcher/，方案 A）
 
-启动器让桌面和 SuperWorker 接入**本次启动**的同一个 App Server。Windows 通过私有连接桥传输消息，并用作业对象管理服务的生命周期。安装和日常操作见[安装指南](../INSTALL.md)。
+从共享入口打开桌面后，SuperWorker 和 Codex 使用本次启动的同一 App Server。安装、升级与恢复见[安装指南](../INSTALL.md)。
 
 ## 组成
 
 | 文件 | 职责 |
 | --- | --- |
 | `desktop-launcher.mjs` | 启动器本体：入口校验 → 单实例锁 → 私有目录 → 桌面端点 → 原启动链（本次 WS URL 和已核对的配置目录）→ 对端校验（PID+可执行文件）→ 启动本次服务 → 真实连接确认服务身份（initialize 钉死 codexHome + server/diagnostics 比对 PID）→ 开放桥接；桌面主进程**真正退出**（进程句柄通知）才回收本次专属服务、桥、目录与锁。CLI 入口同文件（`--config`） |
-| `relay.mjs` | 桌面生命周期自动接力（⑥）：订阅启动器状态迁移与工作区权威记录变化，`preview → advance` 一波授权推进；停手语义见下文「桌面生命周期自动接力」。经 `config.relay` 选择加入，缺省时启动器行为与原先完全一致 |
 | `lock.mjs` | 单实例锁：O_EXCL 原子创建 + PID 存活判定；陈旧锁（持有者已死）原子接管；外来文件**不删不改**直接拒绝 |
 | `plugin-link.mjs` | 插件连接层：读受保护的本次启动记录 → 状态门（open 才可派单）→ 经既有 `mcp/desktop/transport+session` 加入共享服务 → `verifySameLaunch`（记录的 exe/版本/服务 PID 三重绑定）；正式入口在认领前验证本次服务，建档与首轮发送前再核对桌面连接。重连或重开后拒绝旧确认 |
 | `platforms/common.mjs` | 跨平台件：本次标识、启动链/服务子进程环境剥离（SW_/CODEX_/OPENAI_/PLUGIN_/CHATGPT_/ELECTRON_/NODE_OPTIONS）+ 显式 CODEX_HOME、端点路径守卫、CLI 解析、启动记录 schema |
@@ -22,52 +21,13 @@
 - 重复启动 → 拒绝（报持有者 PID），不创建第二个服务；桌面退出回收完成前的新启动同样拒绝。
 - Codex 从插件缓存读取安装时生成的绑定。缺失绑定、入口未开启、记录与安装身份不符或服务未通过握手时，禁止本机派单。普通入口仍可规划或派给 DSH。
 - 原启动链与共享服务共用安装时选定的配置目录。若 Windows 原脚本给桌面单独设置本地 HTTP 代理，使用 [安装指南](../INSTALL.md) 的 `--desktop-loopback-proxy`。Windows 上 Electron 的 Node 工具子进程可以持有管道连接。启动器只沿它的直接父子关系核验同用户、同会话、同一可执行文件的本次桌面主进程。代理设置和退出监控都以主进程为准。若管道由主进程直接连接，两者身份一致。无法证明身份时拒绝启动服务。
-- 连接参数只在本次进程树（启动链子进程的 `CODEX_APP_SERVER_WS_URL`）和用户私有启动记录里；不写全局环境、不扫描默认套接字、不开 TCP 端口。
+- 连接参数只在本次进程树（启动链子进程的 `CODEX_APP_SERVER_WS_URL`）和用户私有启动记录里；不写全局环境、不扫描默认套接字。App Server 仍走私有套接字。
 
-## 桌面生命周期自动接力（launcher/relay.mjs，节点⑥）
+## 接收同机任务
 
-启动器进程是接力的整个生命周期：随桌面启动而存在，桌面真正退出随本次回收一起停止——不新增常驻守护进程、第二条派单路线或跨平台改投；手动派单能力不变。授权推进只走 [cycle-advance 单一契约](cycle-advance-contract.md)。
+服务就绪后，启动器在用户私有目录发布仅限回环访问的 Codex 门牌。退出时只清理自己发布的那一份。接收和桌面共用生命周期，无需额外进程或逐条登记管线。
 
-### 触发与推进
-
-- 启动器接收桌面生命周期事件，同时监听工作区的计划、结算和本线授权变化。尚无授权时只待命。授权目录按需出现时会重新挂接监听，无须先在工作区写占位文件。
-- 每次触发先 `previewCycleAdvance` 重读权威计划，`canAdvance` 才 `advanceCycle`。同窗口内的重复、合并与乱序通知合并为一次尝试（默认 250ms 去抖，`relay.settleMs` 可调）；副作用只取决于权威状态，不取决于通知本身——回执、超时、文件出现或聊天消失都不能代替结算。
-- 接力固定使用 `desktop-launcher-relay`。安装版工具从本次启动的私有记录核对工作区、管线和启动身份，拒绝代替其他调度方推进。配置不能指定第三方引擎或借用手动调度方。
-- 向 DSH 和 Antigravity 整线派单时，所选宿主必须明确支持 `execute-only-v1`。缺少该能力就在首个写请求前停止并报告 `manual-handoff`。桌面节点只创建聊天，记录本次启动与连接身份，用户确认可见后才允许同一连接发送。
-- `status` 与日志只含 id、code、计数：无令牌、无代理值、无提示正文（提示正文在 cycle-advance 内只落 `promptSha256`）。
-
-### 停手语义
-
-| 结果 | 行为 |
-| --- | --- |
-| `pending-check`、`awaiting-visible`、`manual-handoff`、本次授权撤销/过期/损坏/篡改、`checkpoint-stop` / `shelved-stop`、`dispatcher-mismatch`、整线完成、watcher 失败 | **锁存停机**：关闭监听、保留真实状态；只有人工恢复（重开桌面）重新武装 |
-| 等待新授权、上次启动的授权、`paused`、`cycle-busy`、引擎门禁阻断（`engine-blocked` / `unauthorized-node` / 预算等）、`idle`、未出门的 `refused` | **待命**：继续监听、不派发；下一次权威状态变化如实重查 |
-
-- 桌面短暂掉线 → `desktop-lost` → 暂停新派单；同一次连接核验通过（复用启动器原有的仅原 PID + 启动时间重连校验）恢复 `open` 后才恢复推进。
-- 桌面退出 / 启动异常 → `stop`：监听立即关闭，无服务或监听遗留；已在途的推进不强停，其结果按可证明的事实记录（`relay.status.lastAction` 与日志）。
-- 接力从不清锁、清认领，不重试待核对记录，不自动重发。
-
-### 配置（CLI config.json 的可选 `relay` 块）
-
-```json
-{
-  "relay": {
-    "workspaceRoot": "C:\\path\\to\\pipeline-workspace",
-    "cycle": "demo",
-    "dispatcherId": "desktop-launcher-relay",
-    "settleMs": 250
-  }
-}
-```
-
-用户选择接力后，在自建共享入口的 `config/launcher.json` 中加入上面的 `relay` 块，保留现有字段。将 `workspaceRoot` 换成已有 `.superworker` 记录库的主工作区绝对路径，将 `cycle` 换成要监听的管线名。再次从共享入口启动后生效。配置本身不授权。只有本次启动正在监听的工作区和管线可以签发桌面授权，签发后可能立即使用目标宿主的配额。缺省保持手动模式。
-
-### 恢复后核对与重新授权（实测方法）
-
-1. **读接力结论**：启动器日志中的 `[relay]` 行（锁存原因带 code），或进程内 `relay.status`（`stoppedReason` / `lastAction` / `attempts` / `dispatches`）。
-2. **对照权威记录**：`<workspaceRoot>/.superworker/meta/cycle-advance/audit.jsonl`（派发事件与 `promptSha256`）、`claims/<cycle>/*.json`（在途 / 待核对认领）与引擎 relay-faults；对已外派的在途任务只认这些可证明事实，不强停。
-3. 核对已派任务后，用 `advance <cycle> --stop` 点名原调度方撤销旧授权。若监听已停止，先完全退出并重新打开共享入口。确认新启动正在监听，再明确授权，用 `cycle grant <cycle>` 点名 `desktop-launcher-relay` 和未完成节点，替换已撤销授权时提供 `supersedeRevoked: true`。旧授权文件即便显示 active，也不能跨启动恢复。
-4. 若遇到 `manual-handoff`，先核对本波已接单项。只有用户另行授权后，才可通过原单节点入口把后续调度交给外部宿主。不要并行启动两个调度方。
+其他宿主可以查询模型，把已由 Core 认领的节点交给当前桌面。入站会复核工作区、管线、认领和选型，只能创建待确认的聊天。发送第一轮和运行期审批分别由用户决定。桌面不监视其他宿主的结算。详见[接力约定](cycle-advance-contract.md)。
 
 ## 平台实测覆盖（勿以单测宣称原生 GUI 可用）
 
@@ -79,8 +39,6 @@
 ```sh
 # 快档（进程内假平台/假身份连接，~3.5s）
 node --test --test-force-exit tests/desktop/launcher.test.mjs
-# 接力快档（全替身，~1s）
-node --test --test-force-exit tests/desktop/relay.test.mjs
 # 全档（真实 App Server + 编译桥 + 桌面替身 + 独立对照服务，~9s）
 node --test --test-force-exit tests/desktop/launcher-lab.test.mjs
 ```

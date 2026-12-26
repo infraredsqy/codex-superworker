@@ -513,8 +513,7 @@ test('cycle preflight: reachability, explicit model gate, unknown model, unsuppo
   )
   assert.match(report.text, /\[warn\] model-effort-unknown[^\n]*ultra/, 'an effort the catalog does not list is a warn')
   assert.match(report.text, /\[ok\] host-reachable[^\n]*dsh/, 'a live door passes')
-  assert.match(report.text, /\[ok\] driving-host-catalog[^\n]*codex/, 'the driving host catalog answers')
-  assert.match(report.text, /\[warn\] model-unknown[^\n]*codex/, 'a model the complete driving-host catalog does not list is a warn')
+  assert.match(report.text, /\[block\] codex-desktop-unavailable/, 'a local catalog cannot stand in for a live desktop')
   assert.match(report.text, /\[warn\] model-unconfirmed[^\n]*future-harness/, 'a model an incomplete catalog cannot confirm is an explicit uncertainty')
   const json = await mcpCall({ word: 'cycle', args: ['preflight', 'demo', '--json'], cwd: ws.root })
   const parsed = leadingJson(json.text)
@@ -526,37 +525,18 @@ test('cycle preflight: reachability, explicit model gate, unknown model, unsuppo
   assert.equal(strictUnselected[0].summary.includes(strictDeltaId), true, 'the strict host names the node that resolves no model')
   assert.equal(hosts['future-harness'].checks.some((check) => check.check === 'model-effort-unknown'), true)
   assert.equal(hosts['future-harness'].checks.some((check) => check.check === 'model-unconfirmed' && check.severity === 'warn'), true)
-  assert.equal(hosts.codex.checks.some((check) => check.check === 'driving-host-catalog' && check.severity === 'ok'), true)
-  assert.equal(hosts.codex.checks.some((check) => check.check === 'model-unknown' && check.severity === 'warn'), true)
+  assert.ok(hosts.codex.checks.some(check => check.check === 'codex-desktop-unavailable' && check.severity === 'block'))
+  assert.ok(hosts.codex.checks.some(check => check.check === 'codex-selection-required' && check.severity === 'block'))
 })
 
-test('driving-host preflight: the same availability judgement as a door host, complete and incomplete catalogs', async () => {
-  // The driving-host branch judges configured models exactly like a door branch: a complete local
-  // catalog that does not list one is a named warning, an incomplete one cannot confirm, and a
-  // listed model raises nothing.
-  const missing = await probe.preflight({ host: 'codex', models: ['gpt-never-existed', 'gpt-6.2-sol'] })
-  assert.ok(missing.some((check) => check.check === 'driving-host-catalog' && check.severity === 'ok'), 'the catalog check itself stays ok')
-  assert.ok(missing.some((check) => check.check === 'model-unknown' && check.severity === 'warn' && check.summary.includes('gpt-never-existed')), 'an unlisted model on a complete catalog is a warn')
-  assert.equal(missing.some((check) => check.check === 'model-unknown' && check.summary.includes('gpt-6.2-sol')), false, 'a listed model is never named as missing')
-
-  const incompleteProbe = createHostsProbe({
-    env: fixtureEnv,
-    readCodexCwd: fakeCodexCwd,
-    readCodexCatalogImpl: async () => ({
-      host: 'codex',
-      supported: true,
-      defaultModel: { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
-      models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
-      complete: false,
-      modelFormat: null,
-      requireExplicitModel: null,
-    }),
-  })
-  const unconfirmed = await incompleteProbe.preflight({ host: 'codex', models: ['gpt-never-existed'] })
-  assert.ok(unconfirmed.some((check) => check.check === 'driving-host-catalog' && check.severity === 'ok'), 'the incomplete catalog still answers')
-  assert.ok(unconfirmed.some((check) => check.check === 'model-unconfirmed' && check.severity === 'warn'), 'an incomplete local catalog cannot confirm a model')
-  const listed = await incompleteProbe.preflight({ host: 'codex', models: ['gpt-6.2-sol'] })
-  assert.equal(listed.some((check) => check.severity === 'warn'), false, 'a model the incomplete catalog lists raises no warning')
+test('the local catalog is available for planning only, including for a node-less availability probe', async () => {
+  const catalog = await probe.fetchModels({ probeSource: 'codex-local' })
+  assert.ok(catalog.models.some(entry => entry.id === 'gpt-6.2-sol'))
+  const offline = await probe.preflight({ host: 'codex', nodeIds: [], models: [] })
+  assert.deepEqual(offline.map(item => item.check), ['codex-desktop-unavailable'])
+  const pair = { model: 'gpt-6.2-sol', effort: 'low' }
+  const configured = await probe.preflight({ host: 'codex', nodeIds: ['one'], models: [pair.model], selections: [pair] })
+  assert.deepEqual(configured.filter(item => item.severity === 'block').map(item => item.check), ['codex-desktop-unavailable'])
 })
 
 test('preflight names each unselected node one by one on a host that requires an explicit model', async () => {

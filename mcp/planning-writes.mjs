@@ -209,103 +209,10 @@ export function nodeHelpText(language = 'zh') {
   ].join('\n')
 }
 
-/** The plugin-authored usage page for the restricted whole-line advance faces (`advance`). */
 export function advanceHelpText(language = 'zh') {
-  if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return [
-      'usage: advance <cycle> [--preview] [--stop] [--json]',
-      'External waves require execute-only-v1. A manual-handoff refusal opens no session on that door.',
-      '',
-      'The restricted whole-line advance faces of this entry, built on the cycle-advance module',
-      '(docs/cycle-advance-contract.md). They are NOT the upstream engine\'s unlimited advance:',
-      'every wave runs only inside one explicit whole-line authorization ("cycle grant") that names',
-      'every node\'s host/model(/effort), a concurrency ceiling and stop semantics.',
-      '',
-      '  advance <cycle> --preview   strictly read-only: what one authorized wave would do right',
-      '                              now (scope, concurrency, budget, cost owner, the Codex human',
-      '                              gate, pending checks and every blocking reason). Writes nothing.',
-      '  advance <cycle>             run exactly one authorized wave: pin/dispatch the planned',
-      '                              nodes per dependencies and the grant. Needs an active grant',
-      '                              bound to this entry\'s dispatcher (codex-planning-entry);',
-      '                              receipts are acceptance only, a pending-check stops the line,',
-      '                              and nothing auto-continues — each wave is one explicit call.',
-      '  advance <cycle> --stop      revoke the whole-line authorization; the `grant` payload must',
-      '                              name its owning dispatcher ({ "dispatcherId": "...", "reason"? })',
-      '                              — only the owner can stop it, and relays latch on revocation.',
-      '',
-      'Nodes routed at the codex host stay two-step even here: a wave only creates the desktop chat',
-      '(no model request); your visible confirmation, the bare --visible send of the single turn and',
-      'the workspace approval prompts remain yours. The drill switch DSH_CONDUCT_SPAWN_DRY_RUN',
-      'refuses a real advance. A grant bound to another dispatcher (the desktop relay\'s, say) is',
-      'reported as dispatcher-mismatch, not adopted. The upstream engine help below describes the',
-      'unlimited upstream advance and is reference only.',
-    ].join('\n')
-  }
-  return [
-    'usage: advance <cycle> [--preview] [--stop] [--json]',
-    '整线外派要求目标门牌支持 execute-only-v1。遇到 manual-handoff 时，该门牌未开会话。',
-    '',
-    '本入口的受限整线推进面，构建在 cycle-advance 模块上（docs/cycle-advance-contract.md）。',
-    '它们不是上游引擎那份无限制的 advance：每一波都必须在一份显式整线授权（`cycle grant`）内',
-    '运行——授权逐节点点名 host/model(/effort)、并发上限与停手语义。',
-    '',
-    '  advance <cycle> --preview   严格只读：读回「现在推进一波会做什么」——执行范围、并发、',
-    '                              预算、费用归属、codex 人工门、待核对项与全部阻断原因。零写入。',
-    '  advance <cycle>             恰好推进一个授权波次：按依赖与授权认领/派发计划内节点。',
-    '                              需要一份绑定本入口调度方（codex-planning-entry）的有效授权；',
-    '                              回执只是接单回执，遇 pending-check 整线停手，绝不自动继续——',
-    '                              下一波永远是你下一次显式调用。',
-    '  advance <cycle> --stop      撤销整线授权；`grant` 载荷必须点名归属调度方',
-    '                              （{ "dispatcherId": "...", "reason"? }）——只有归属方可以停，',
-    '                              接力方遇撤销即锁存停机。',
-    '',
-    '路由在 codex 宿主的节点在这里也保持两步：一波只创建桌面聊天（尚无模型请求）；侧栏可见',
-    '确认、加 `--visible` 发送唯一一轮、工作区审批弹窗仍归你。演练开关 DSH_CONDUCT_SPAWN_DRY_RUN',
-    '开启时真实推进拒绝。绑定其他调度方（如桌面接力）的授权只报 dispatcher-mismatch，不会被',
-    '本入口冒用。下方上游引擎帮助描述的是无限制的上游 advance，仅作参照。',
-  ].join('\n')
-}
-
-/** The plugin-authored usage page for the whole-line authorization word (`cycle grant`). */
-export function cycleGrantHelpText(language = 'zh') {
-  if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return [
-      'usage: cycle grant <cycle> [--json]  (with the tool\'s `grant` field)',
-      '',
-      'Issue the ONE whole-line authorization of a line: the `grant` payload names the owning',
-      'scheduler, every unfinished cycle node\'s exact selection, the concurrency ceiling and the',
-      'stop semantics — { "dispatcherId": "...", "nodes": { "<node id>": { "host": "dsh|antigravity|codex",',
-      '"model": "<explicit id>", "effort"? } }, "maxConcurrent": <n>, "maxDispatches"?, "whenShelved"?:',
-      '"stop|continue", "expiresAt"?: "<ISO|null>", "supersedeRevoked"?: true }.',
-      '',
-      'Strictly distinct from a single-node dispatch authorization: no wildcard node keys, no empty',
-      'node map, no human-bypass fields (visible / autoApprove / token / proxy / ...), and every',
-      'unfinished cycle node must be covered exactly as the live engine resolves it — one drifted',
-      'selection refuses the whole issuance. An active grant refuses replacement; a revoked one',
-      'needs supersedeRevoked: true for a fresh grantId. The grant file lives under',
-      '.superworker/meta/cycle-advance/grants/<cycle>.json with an audit line; stop it with',
-      '`advance <cycle> --stop` naming the same dispatcher. This entry only runs waves bound to',
-      'codex-planning-entry; a grant naming the desktop relay\'s dispatcher is that relay\'s to run.',
-      'A desktop-launcher-relay grant requires this launch to be listening for the workspace and',
-      'cycle. It may start work immediately. After a full exit, revoke the old grant and authorize',
-      'again on the new launch. External waves require execute-only-v1 or stop for manual handoff.',
-    ].join('\n')
-  }
-  return [
-    'usage: cycle grant <cycle> [--json]（配合工具的 `grant` 字段使用）',
-    '',
-    '签发一条线的唯一整线授权：`grant` 载荷点名归属调度方、线内每个未完成节点的精确选型、',
-    '并发上限与停手语义——{ "dispatcherId": "...", "nodes": { "<节点 id>": { "host": "dsh|antigravity|codex",',
-    '"model": "<显式模型 id>", "effort"? } }, "maxConcurrent": <n>, "maxDispatches"?, "whenShelved"?:',
-    '"stop|continue", "expiresAt"?: "<ISO|null>", "supersedeRevoked"?: true }。',
-    '',
-    '与单节点派发授权严格分开：不许通配节点键、不许空 nodes、不许任何绕过人工门的字段',
-    '（visible / autoApprove / token / proxy / ...），且每个未完成线节点都必须按引擎实时解析',
-    '逐一显式覆盖——一处选型漂移即整体拒绝签发。已有 active 授权拒绝覆盖；已撤销的授权须显式',
-    '传 supersedeRevoked: true 才签发新 grantId。授权落在',
-    '.superworker/meta/cycle-advance/grants/<cycle>.json 并写审计行；随时用',
-    '`advance <cycle> --stop` 点名同一调度方撤销。本入口只运行绑定 codex-planning-entry 的',
-    '授权。desktop-launcher-relay 要求本次共享桌面已监听同一工作区和管线，授权后可能立即派单。',
-    '桌面完全退出后须撤销旧授权，在新启动中重新授权。外派缺少 execute-only-v1 时停在人工交接点。',
+  const usage = 'usage: advance <cycle> [--preview] [--json]  |  advance --cycle <cycle> [--preview] [--json]'
+  return [usage, language.startsWith('en')
+    ? 'Preview reads the Core plan only. With explicit user consent pass authorize { "cycle": "<cycle>" } to run Core advance once. The executing host settles its own node and passes work on. Desktop creation waits for visible confirmation. Use cycle pause or cycle resume with the same cycle authorization shape. A pause leaves active work alone.'
+    : '使用 --preview 只读查看共享计划。用户同意运行管线后，传 authorize { "cycle": "<cycle>" } 调用一次 Core advance。各宿主在自己的节点结算后接力。桌面聊天仍需本人确认可见。暂停或恢复用 cycle pause 或 cycle resume，并在本次请求中点名授权该线。暂停不会取消在途任务。'
   ].join('\n')
 }

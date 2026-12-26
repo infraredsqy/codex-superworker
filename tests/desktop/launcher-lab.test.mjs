@@ -98,7 +98,7 @@ async function bootLab(label) {
   }
   return {
     root, mock, codexHome, wsDir, controlInfo, config,
-    launcher: new DesktopLauncher({ stateRoot: root, config }),
+    launcher: new DesktopLauncher({ stateRoot: root, doorsDir: join(root, 'doors'), config }),
   }
 }
 
@@ -280,7 +280,7 @@ test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/rec
     assert.equal(JSON.stringify(lab.mock.requests[0].input).includes('[launcher-lab]'), true)
 
     // Double-click: refused with the holder named; the running launch keeps its one service.
-    const duplicate = new DesktopLauncher({ stateRoot: lab.root, config: lab.config })
+    const duplicate = new DesktopLauncher({ stateRoot: lab.root, doorsDir: join(lab.root, 'doors'), config: lab.config })
     await assert.rejects(() => duplicate.start(), (error) => error.code === 'lock-duplicate')
     const reread = readLaunchRecord({ stateRoot: lab.root, pointer: readLaunchPointer({ stateRoot: lab.root }).pointer })
     assert.equal(reread.ok, true)
@@ -321,7 +321,7 @@ test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/rec
     controlSession.close()
 
     // Reopen on the same root: a new launch, a new service, old confirmations do not carry.
-    reopened = new DesktopLauncher({ stateRoot: lab.root, config: lab.config })
+    reopened = new DesktopLauncher({ stateRoot: lab.root, doorsDir: join(lab.root, 'doors'), config: lab.config })
     const reopenedStart = reopened.start()
     reopenInfo = await readControlInfo(lab.controlInfo, { timeoutMs: 30000, controlIndex: 1 })
     await reopenedStart

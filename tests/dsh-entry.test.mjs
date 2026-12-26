@@ -175,6 +175,12 @@ test('one authorization delivers one held node to the isolated DSH door and read
   assert.equal(stateOf(root).cycles.find((cycle) => cycle.id === 'dshline').nodes.includes(nextId), true, 'the second node stays colored in the line subgraph')
 
   // 3. 预检与预演: same reading the real dispatch will be judged by.
+  const implicit = await call(handler, { word: 'cycle', args: ['preflight', 'dshline'], cwd: root })
+  assert.equal(implicit.isError, true)
+  assert.match(implicit.text, /codex-desktop-unavailable/)
+  assert.ok(implicit.text.includes(nextId))
+  await fixtureRun(['config', 'set', 'host', 'dsh', '--node', nextId], root, home)
+  await fixtureRun(['config', 'set', 'model', 'deepseek/deepseek-chat', '--host', 'dsh', '--effort', 'medium', '--node', nextId], root, home)
   const preflight = await call(handler, { word: 'cycle', args: ['preflight', 'dshline'], cwd: root })
   assert.equal(preflight.isError, false, preflight.text)
   assert.match(preflight.text, /PREFLIGHT: dshline \[ok\]/)

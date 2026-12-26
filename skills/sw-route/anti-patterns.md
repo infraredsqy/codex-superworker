@@ -1,8 +1,5 @@
 # sw-route 常见反模式
 
-> **Codex 规划入口限定（就地适用）**：本文是上游动作/流程参考。全文中只有规划面经唯一 `superworker` 工具开放——只读查询与预演，规划写入 `cycle create`（建线）、`dag add`（单点与 `--from-file` 批量，`--cycle` 出生染线）、`dag depend`（连边）、`config set`（本工作区项目/线/节点层）、`node docs`（节点 `intention.md`/`spec.md`）、`hold`（认领选中任务）、`cycle grant <cycle>`（整线授权，`grant` 载荷，与单节点 `authorize` 严格分开）与受限整线推进面 `advance <cycle> [--preview|--stop]`（只读预览、绑定 `codex-planning-entry` 的整线授权下的一波推进、停止），外加唯一一项授权交付：`dispatch <cycle>` 带 `authorize` 载荷点名恰好一个已认领节点，交所选的 DSH、Antigravity 或 Codex 宿主接单（只开一单；接单回执不是完成结算，结算归执行宿主；回执不明保持待核对，绝不自动重发、不轮询）。其余全部上游指令——`init`/`register`/`migrate`、`config unset` 与 `config set --global`、`dag update/rm/split/status/approve/revive/undepend`、`cycle start/add/pause/resume/rename/close/retry/rm`、`roster` 与 instruction/spark 写入、任何 `run.md`/报告落盘、起跑（含上游引擎自身的无限制 `advance`）、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送——无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询、规划写入、授权的单节点派发、受限整线推进面与如实向用户汇报仍可用。
-
-
 执行前对照检查。完整判据见 [`SKILL.md`](SKILL.md)，本文件仅列出症状、纠正信号与示例。
 
 ## `route-edits-project-files-directly` · 绕过管线直接修改项目文件
@@ -81,7 +78,7 @@
 
 **纠正信号**：用户反馈「会冲突就加依赖边，不要降并行度」「别拿 parallel 凑合」。
 
-## `route-writes-node-before-requirements-settle` · 需求尚未收敛即落节点与 spec（上游语义；Codex 第一阶段不执行/不开放）
+## `route-writes-node-before-requirements-settle` · 需求尚未收敛即落节点与 spec
 
 **症状**：用户还在讨论设计、关键取舍尚未敲定，Agent 未先摆出方案确认，就直接将讨论压缩成结论并建节点、写 spec。
 
@@ -95,12 +92,12 @@
 
 ## `route-reads-a-landed-line-as-a-started-node` · 将已落盘的 cycle 误报为节点已在运行
 
-**症状**：执行 `cycle start` 或 `hold` 后，Agent 报告「cycle 已开启」「第一枚节点已就绪」，把 `cycle current` 中的 `Node:` 行当成正在执行的信号；但实际并未拉起任何执行会话，用户「启动这个节点」的要求只完成了一半。（上游语义；Codex 第一阶段不执行/不开放）
+**症状**：执行 `cycle start` 或 `hold` 后，Agent 报告「cycle 已开启」「第一枚节点已就绪」，把 `cycle current` 中的 `Node:` 行当成正在执行的信号；但实际并未拉起任何执行会话，用户「启动这个节点」的要求只完成了一半。
 
 **纠正信号**：用户追问「它跑起来了吗」「现在谁在跑」。
 
 ## `route-hands-over-a-command-without-pipeline` · 交接启动命令时遗漏 `[pipeline]`
 
-**症状**：交付的启动命令写成 `/sw-conduct <node-id>`，漏掉了 `[pipeline]` 标记。用户执行后只跑完这一枚节点便停止，收尾、提交推送与下一枚推进均未接续，整条 cycle 停在原地。（上游语义；Codex 第一阶段不执行/不开放）
+**症状**：交付的启动命令写成 `/sw-conduct <node-id>`，漏掉了 `[pipeline]` 标记。用户执行后只跑完这一枚节点便停止，收尾、提交推送与下一枚推进均未接续，整条 cycle 停在原地。
 
 **纠正信号**：该会话做完一枚节点即结束，`cycle current` 显示管线仍停在原处。

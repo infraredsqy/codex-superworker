@@ -1,8 +1,5 @@
 # 节点规格编写指南（`intention.md` / `spec.md` / `method:`）
 
-> **Codex 规划入口限定（就地适用）**：本文是上游动作/流程参考。全文中只有规划面经唯一 `superworker` 工具开放——只读查询与预演，规划写入 `cycle create`（建线）、`dag add`（单点与 `--from-file` 批量，`--cycle` 出生染线）、`dag depend`（连边）、`config set`（本工作区项目/线/节点层）、`node docs`（节点 `intention.md`/`spec.md`）、`hold`（认领选中任务）、`cycle grant <cycle>`（整线授权，`grant` 载荷，与单节点 `authorize` 严格分开）与受限整线推进面 `advance <cycle> [--preview|--stop]`（只读预览、绑定 `codex-planning-entry` 的整线授权下的一波推进、停止），外加唯一一项授权交付：`dispatch <cycle>` 带 `authorize` 载荷点名恰好一个已认领节点，交所选的 DSH、Antigravity 或 Codex 宿主接单（只开一单；接单回执不是完成结算，结算归执行宿主；回执不明保持待核对，绝不自动重发、不轮询）。其余全部上游指令——`init`/`register`/`migrate`、`config unset` 与 `config set --global`、`dag update/rm/split/status/approve/revive/undepend`、`cycle start/add/pause/resume/rename/close/retry/rm`、`roster` 与 instruction/spark 写入、任何 `run.md`/报告落盘、起跑（含上游引擎自身的无限制 `advance`）、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送——无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询、规划写入、授权的单节点派发、受限整线推进面与如实向用户汇报仍可用。
-
-
 > 何时读本文件：准备落笔创建节点的 `intention.md` 与 `spec.md`，或需要创建 `method:` 清债节点时。
 
 ## `intention.md` 与 `spec.md` 的分工
@@ -33,7 +30,7 @@
 - **易变的量不锁死点值**：字数、页数、行数、测试数、耗时等会随正常修改自然起伏的量，写入判据前先问**用户在乎这个值吗**——
   - **在乎（有外部硬顶或明确预算）**：写成**区间或单侧上限**并**标出处**（如「不超过规约上限」「落在用户拍板的字数区间内」「低于项目耗时预算」），严禁写无修饰的裸点值（**不写**「砍到 X 行」「删到 Y 字」——下游会把裸数字当精确等号，为微小出入反复空转）。协议固定长度、枚举项数等定义本身的不变量不在此列。
   - **不在乎**：不写入判据。现状快照（当前行数、用例数）只用来标明盘面、过期即刷，不作完成条件；若本意是「少扰动」，写成**范围边界**（如「仅润色措辞，不增删论点」「不动无关既有测试」），不对副产物立数量不变承诺（如「字数与原文一致」「测试数不变」）。
-- **刷新而不膨胀**：执行侧若发现现状已变导致快照过期，只更新现值（改动随节点提交进入 `git diff`），**不写历史流水账**（不要写「原来是 A，现在改成 B，因为……」）。（上游语义；Codex 第一阶段不执行/不开放）
+- **刷新而不膨胀**：执行侧若发现现状已变导致快照过期，只更新现值（改动随节点提交进入 `git diff`），**不写历史流水账**（不要写「原来是 A，现在改成 B，因为……」）。
 - **spec 全绿不等于 intention 达成**：若判据已覆盖不到 `intention.md` 的原则，仍算交付缺陷。
 - **老节点兼容**：没有 `intention.md` 的历史节点，将整份 `spec.md` 视同 `intention.md`（严格只读）。
 
@@ -46,19 +43,15 @@
 
 ## 清债节点（`method:`）
 
-> **Codex 第一阶段清债节点限定**：`doctor` 查询可用；清债节点的建点与 `method:` 规格写入（`node docs`）可经唯一 `superworker` 工具执行；`cycle add` 把它染入已有线是上游语义，本阶段不执行/不开放。
-
 当节点用于清理某类记录中的一批债时，**不要自己手写清债步骤**：
 
 1. 先运行一次 `doctor`，查看已安装的插件、每个插件声明的**方法名**（方法名同时是它的去重身份）。
 2. 在 `spec.md` 中写入一行 `method: <方法名>`（原样照抄 `doctor` 输出的方法名）。这行指令表示「由指挥者按该技能直接执行」，优先级高于 `weight`（见 [`../../sw-conduct/SKILL.md`](../../sw-conduct/SKILL.md) 的「方法」）。
-3. 把节点染进所属 cycle 的子图（`dag add <标题> --cycle <cycle>` 或 `cycle add <cycle> <node>`），该线才挑得到它；未染色的节点读作 `unassigned`，没有线会调度它。（上游语义；Codex 第一阶段不执行/不开放）
+3. 把节点染进所属 cycle 的子图（`dag add <标题> --cycle <cycle>` 或 `cycle add <cycle> <node>`），该线才挑得到它；未染色的节点读作 `unassigned`，没有线会调度它。
 4. 在 `spec.md` 中写清范围（一个度量，或一批同域的债）与完成判定（读数回到阈值以下，或该批条目全部进入终态）。
 5. 若 `doctor` 清单中没有识别该类债的插件（或插件未安装），则按普通节点编写，**禁止自行编造方法名**。普通节点不写 `method:`。
 
 ## 节点落地规范（标题、建点与连边）
-
-> **Codex 规划入口落地限定**：建点（`dag add` 单点与 `--from-file` 批量，`--cycle` 出生染线）、连边（`dag depend`）、写 `intention.md`/`spec.md`（`node docs`：`dag add` 返回各节点 ID 后，用工具的 `docs` 载荷按 id 写入各自文档）都可经唯一 `superworker` 工具执行；起跑、把节点染入已有线（`cycle add`）与提交推送是上游语义，本阶段不执行/不开放。标题与规格写法按本节规范执行。（上游语义；Codex 第一阶段不执行/不开放）
 
 - **标题自描述**：脱离文档也能看懂，禁用「方向 X」「第 X 部分」等内部编号。
 - **范围唯一**：`spec.md` 点名的落点在项目中必须只有唯一指代；存在歧义时先查清再落笔。

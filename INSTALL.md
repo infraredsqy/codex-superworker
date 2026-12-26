@@ -12,8 +12,7 @@
 2. **保留原入口**：安装器**只读校验**用户原有的 Codex 桌面入口，**绝不修改或删除它**；它只在用户目录下新建一个本安装自建的共享入口（如开始菜单快捷方式 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH、Antigravity 和桌面原生 `codex_app` 工具（`dsh` 与 `antigravity` 派单走各自的本机门牌，不经共享桌面启动器）。
 3. **配额与费用归属**：
    - `preview`、`--dry-run`、样例冒烟与只读诊断**不发起模型请求、不消耗配额**。
-   - 授权单节点派发会消耗**节点所选宿主**的配额（`dsh` / `antigravity` / `codex`）。其中 `codex` 路线第一步只建聊天、**零模型请求**；你确认侧栏可见并同意加 `--visible` 后才发出唯一一轮。整线推进（先 `cycle grant <cycle>` 签发整线授权、再 `advance <cycle>` 每次调用推进一波）同样按授权点名的宿主逐节点消耗配额，`advance <cycle> --preview` 与 `dispatch <cycle> --dry-run` 只读预览、零配额。
-   - 若用户选择[桌面接力](docs/desktop-launcher.md)，先打开监听该工作区和管线的共享入口，再给 `desktop-launcher-relay` 授权。签发后可能立即派单，退出后须重新授权。整线外派遇 `manual-handoff` 表示外部宿主未声明 `execute-only-v1`，须停下核对，禁止自动改投。
+   - 运行会消耗各节点所选宿主的配额。`advance <cycle> --preview` 只读。用户批准管线后，`advance <cycle>` 附 `authorize: {cycle}` 推进一波，后续各宿主独立接力。共享入口会发布仅限本机的 Codex 接收服务，其他宿主派来的任务也必须由用户确认可见后才发送首轮，建聊天不发模型请求。
    - 接单回执不是完成结算；回执不明时保持待核对，**绝不自动重发**，避免重复消耗配额。
 
 ### 区分两类人工决定：可见确认 vs 执行审批
@@ -136,7 +135,7 @@ node install/install.mjs preview `
   1. 启动器状态目录（安装后为 `<root>/state`）会在首次启动时用 `icacls` 锁定为当前用户独占、关闭继承（真实 Codex CLI 会拒绝非独占 ACL 的 `CODEX_HOME` 或 socket 路径）。
   2. 私有 socket 路径长度**必须严格小于 88 个 UTF-8 字节**（实测 88 字节可行、91 字节 .NET `AF_UNIX` 连接报 `ArgumentOutOfRangeException`；产品默认布局约 71 字节）。自定义 `--root` 请使用短路径且避免过长中文/深层目录。
   3. 状态目录**不得位于系统临时目录（`TMP`/`TEMP`）内**，否则启动器守卫直接拒绝（真实服务拒绝此类路径）。
-- **隔离配置原则**：每次冷启动只向本次启动链子进程树传递连接参数（如 `CODEX_APP_SERVER_WS_URL`）并写入受保护的本次启动记录，**不写全局环境、不扫描默认套接字、不开 TCP 端口**。
+- **隔离配置原则**：每次冷启动只向本次启动链子进程树传递连接参数（如 `CODEX_APP_SERVER_WS_URL`）并写入受保护的本次启动记录，**不写全局环境、不扫描默认套接字**。App Server 保留私有套接字。跨宿主接单独立使用带凭据的本机回环 HTTP 端口，共享启动器退出时回收自己的门牌。
 
 ## 6. 执行安装
 
@@ -289,10 +288,10 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
 5. **聊天可见**：诊断 `visibility` **永远是 `unverified`**；必须由用户在桌面侧栏亲眼确认，才算通过。
 6. **原生工具可用**：诊断 `nativeTools` 按三层判据给出，当前共享形态预期为 `native-tools-limited`。
 7. **派单接单 vs 交单结算**：
-   - `superworker` 工具授权派发返回回执（`dispatch <cycle>` 带 `authorize: { node }`）仅表示**接单回执**，不代表任务已完成；整线推进（`advance <cycle>`，需先 `cycle grant` 签发整线授权）的波次回执同理——每次调用推进一波，完成与否以执行侧结算为准；
+   - `superworker` 工具授权派发返回回执（`dispatch <cycle>` 带 `authorize: { node }`）仅表示**接单回执**，不代表任务已完成；
    - `dsh` 与 `antigravity` 路线各自交本机门牌，不使用 `--visible`（详见 [docs/dsh-dispatch.md](docs/dsh-dispatch.md)、[docs/antigravity-dispatch.md](docs/antigravity-dispatch.md)）；
-   - `codex` 桌面派发必须分两步：第一步建会话并等待侧栏广播（零模型请求）→ 用户确认侧栏可见 → 第二步加裸旗标 `--visible` 发送唯一一轮；整线推进里的 codex 节点同样只走到第一步（`create-only`），可见确认仍归用户；
-   - 任务完成以执行侧结算为准（桌面派发凭 `delivery: { token }` 调用 `handoff` 与 `settle`）；回执不明时保持待核对（查看 `.superworker/meta/desktop-delivery/`、`.superworker/meta/dsh-dispatch-audit.jsonl` 或 `.superworker/meta/antigravity-dispatch-audit.jsonl`、整线推进的 `.superworker/meta/cycle-advance/` 认领与审计，以及 `plan` 的 `last_relay_fault`），**绝不自动重发**；想随时停下一条已授权的线，用 `advance <cycle> --stop` 点名归属调度方撤销授权（桌面接力遇撤销即停机）。
+   - `codex` 桌面派发必须分两步：第一步建会话并等待侧栏广播（零模型请求）→ 用户确认侧栏可见 → 第二步加裸旗标 `--visible` 发送唯一一轮；
+   - 任务是否完成看执行侧结算。桌面聊天凭 `delivery: {token}` 调用 `handoff` 和 `settle`，管线节点成功结算后由本宿主接力。回执不明时查 `plan` 的 `last_relay_fault`、目标宿主会话和工作区审计记录，**绝不自动重发**。参见[接力约定](docs/cycle-advance-contract.md)。
 
 > 在 Codex 中显式调用规划技能时，使用完整命名空间名称 `$codex-superworker:sw-route`（不要用上游 DSH 的裸斜杠 `/sw-route`）。
 

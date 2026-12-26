@@ -1,8 +1,5 @@
 # Execute / Fix Subagent 常见反模式
 
-> **Codex 第一阶段只读限定（就地适用）**：本文是上游动作/流程参考。全文所有上游写入（配置、台账、review/fix/run/report 等任何落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送指令，无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询与如实向用户汇报仍可用。
-
-
 执行 spec 前先对照检查。完整判据见 [`../subagent-prompts/execute.md`](../subagent-prompts/execute.md)，本文件仅列出症状与纠正信号。
 
 ## `conduct-execute-modifies-spec` · 执行侧修改 `intention.md` 或 `spec.md`
@@ -31,7 +28,7 @@
 
 ## `conduct-execute-runs-irreversible-operations` · 执行不可逆操作
 
-**症状**：以「修复问题」为由执行破坏性操作——批量删除文件或目录、`git reset --hard`、大范围覆盖或删除 `.git`。（上游语义；Codex 第一阶段不执行/不开放）
+**症状**：以「修复问题」为由执行破坏性操作——批量删除文件或目录、`git reset --hard`、大范围覆盖或删除 `.git`。
 
 **纠正信号**：动手前答不出「这一步如何回退」。
 
@@ -65,11 +62,11 @@
 
 **纠正信号**：同一份报告中同一指标出现多个数值，且旧值标注为「历史」。
 
-## `conduct-execute-dispatches-on-conductor-instructions` · 依指挥者说明继续派发 subagent（上游语义；Codex 第一阶段不执行/不开放）
+## `conduct-execute-dispatches-on-conductor-instructions` · 依指挥者说明继续派发 subagent
 
-**症状**：看到 spec 或方法技能中写着「按改动域分批，每批派 Fix / Review，通过即提交」，便在执行侧自行派发 subagent，造成多层嵌套派发。（上游语义；Codex 第一阶段不执行/不开放）
+**症状**：看到 spec 或方法技能中写着「按改动域分批，每批派 Fix / Review，通过即提交」，便在执行侧自行派发 subagent，造成多层嵌套派发。
 
-**纠正信号**：执行步骤中出现了派发动作，而你的 prompt 并未授予该职责。（上游语义；Codex 第一阶段不执行/不开放）
+**纠正信号**：执行步骤中出现了派发动作，而你的 prompt 并未授予该职责。
 
 ## `conduct-execute-defers-as-delivery` · 以「已知未解决」替代实际交付
 

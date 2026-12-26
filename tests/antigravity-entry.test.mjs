@@ -8,15 +8,12 @@ import { createSampleWorkspace, loadEngine } from './helpers/sample.mjs'
 import { VENDOR_ROOT } from './helpers/upstream.mjs'
 import { createHostsProbe } from '../mcp/hosts-probe.mjs'
 import { createMcpHandler } from '../mcp/superworker-mcp.mjs'
-import { createAntigravityExecutor } from '../mcp/antigravity-dispatch.mjs'
-import { createRelayExecutor } from '../mcp/relay-executor.mjs'
-import { CycleAdvanceError } from '../mcp/cycle-advance.mjs'
 
 const model = 'gemini-helium-high'
 const token = 'local-fixture-private-credential'
 const host = 'antigravity'
 
-async function rig(t, mode = 'ok', capabilities = ['models']) {
+async function rig(t, mode = 'ok') {
   const home = mkdtempSync(join(tmpdir(), 'sw-ag-'))
   const root = join(home, 'sample 项目')
   const doors = join(home, 'doors')
@@ -32,7 +29,7 @@ async function rig(t, mode = 'ok', capabilities = ['models']) {
     const server = createServer(async (req, res) => {
       assert.equal(req.headers.authorization, 'Bearer ' + token)
       const answer = (body) => res.end(JSON.stringify({ ok: true, protocolVersion: '1', ...body }))
-      if (req.url === '/health') return answer({ pid: process.pid, host, capabilities })
+      if (req.url === '/health') return answer({ pid: process.pid, host, capabilities: ['models'] })
       if (req.url === '/models') return answer({ host, complete: true, models: [{ id: model }] })
       let text = ''
       for await (const chunk of req) text += chunk
@@ -55,8 +52,7 @@ async function rig(t, mode = 'ok', capabilities = ['models']) {
   if (mode === 'ambiguous') await publish('two.json')
 
   const env = { HOME: home, USERPROFILE: home, SW_DOORS_DIR: doors }
-  const probe = createHostsProbe({ env, homeDir: home })
-  const connect = () => createMcpHandler({ homeDir: home, language: 'zh', hostsProbe: probe })
+  const connect = () => createMcpHandler({ homeDir: home, language: 'zh', hostsProbe: createHostsProbe({ env, homeDir: home }) })
   const handler = connect()
   const call = async (args, server = handler) => {
     const { result } = await server({ jsonrpc: '2.0', id: 1, method: 'tools/call',
@@ -73,11 +69,7 @@ async function rig(t, mode = 'ok', capabilities = ['models']) {
   const select = (...args) => set('model', ...args, '--host', host)
   const line = { word: 'dispatch', args: ['demo'], authorize: { node } }
   const audit = () => readFileSync(join(root, '.superworker', 'meta', 'antigravity-dispatch-audit.jsonl'), 'utf8')
-  const ag = createAntigravityExecutor({
-    probe, workspaceRoot: root, auditFile: join(home, 'relay.jsonl'),
-  })
-  const relay = createRelayExecutor({ antigravity: ag })
-  return { node, root, posts, call, line, connect, select, audit, relay, trail: ag.adapter.auditTrail }
+  return { node, root, posts, call, line, connect, select, audit }
 }
 
 test('Antigravity delivery requires a single authorization and an exact listed grade, and survives concurrent calls', async (t) => {
@@ -100,35 +92,9 @@ test('Antigravity delivery requires a single authorization and an exact listed g
   assert.deepEqual(posts[0], { path: '/projects/register', body: { path: root } })
   assert.equal(posts[1].body.model, model)
   assert.equal(posts[1].body.project, root)
-  assert.equal('executionMode' in posts[1].body, false)
   assert.ok(posts[1].body.prompt.includes(node))
   assert.equal(JSON.parse(audit()).sessionId, 'ag-session')
   assert.ok(!audit().includes(token) && !audit().includes(posts[1].body.prompt))
-})
-
-test('Antigravity stops before registration when the door cannot leave scheduling to Codex', async (t) => {
-  const { relay, posts, trail } = await rig(t)
-  await assert.rejects(relay.dispatch({ host, model, prompt: 'test node' }), { kind: 'refused', code: 'manual-handoff' })
-  assert.deepEqual(posts, [])
-  assert.equal(trail()[0].outcome, 'refused')
-})
-
-test('Antigravity checks each write and creates only in the advertised execute-only mode', async (t) => {
-  const { relay, posts, trail } = await rig(t, 'ok', ['models', 'execute-only-v1'])
-  const request = { host, model, prompt: 'test node' }
-  const stopped = new CycleAdvanceError('refused', 'dispatch-stopped', 'stop')
-  for (const after of [0, 1]) {
-    await assert.rejects(relay.dispatch({
-      ...request,
-      assertDispatchAllowed() { if (posts.length === after) throw stopped },
-    }), error => error === stopped)
-    assert.equal(posts.length, after)
-  }
-  assert.equal(posts[0].path, '/projects/register')
-  await relay.dispatch(request)
-  assert.deepEqual(posts.map(post => post.path), ['/projects/register', '/projects/register', '/sessions/create'])
-  assert.equal(posts[2].body.executionMode, 'execute-only-v1')
-  assert.deepEqual(trail().map(entry => entry.outcome), ['refused', 'refused', 'opened'])
 })
 
 for (const mode of ['v2', 'ambiguous', 'wrong-project', 'refused']) {

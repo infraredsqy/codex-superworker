@@ -8,9 +8,8 @@
  * carries (`pid`, `port`, `token`), never by its host name or kind, so a harness this file has
  * never heard of joins the scan unchanged.
  *
- * The driving host itself (`codex`, the harness this MCP answers inside) has no door record; it is
- * listed as the driving-host row when the local Codex executable resolves, and its model catalog is
- * read from the *same local Codex environment* by asking the real `codex app-server` for
+ * Codex dispatch preflight needs the shared desktop's live door and visible catalog.
+ * When it is offline, planning can still query the local executable for
  * `model/list` (initialize → initialized → model/list, stdio JSONL, bounded, cached briefly). The
  * query never starts a thread or a turn, never writes the pipeline, and never returns a credential.
  *
@@ -150,6 +149,9 @@ function doorCandidateOf(record, requireKind, fallbackHost) {
     token,
     address,
     namedHost: namedHost ?? fallbackHost,
+    codexV1: record.kind === 'superworker-door' && record.protocolVersion === '1' &&
+      record.host === 'codex' && record.address === '127.0.0.1' && token.trim().length >= 16 &&
+      Number.isFinite(Date.parse(record.startedAt)),
     // Reading catalogs is deliberately more permissive than writing to a sidecar.
     antigravityV1: record.protocolVersion === '1' && token.length >= 16 && (
       (record.kind === 'superworker-door' && record.host === AG_STYLE_DOOR_HOST && record.address === address) ||
@@ -295,6 +297,8 @@ async function probeDoorCandidate(candidate, timeoutMs) {
     // The door record's own declared host word (its convention name, not the runtime /health
     // body's): the only routing semantics a probe may key on a name.
     declaredDoorHost: candidate.namedHost,
+    codexV1: candidate.codexV1 && body.host === 'codex' && body.protocolVersion === '1' &&
+      body.requireExplicitModel === true && capabilities.includes('models'),
     antigravityV1: candidate.antigravityV1 && body.host === AG_STYLE_DOOR_HOST && body.protocolVersion === '1',
     probeSource: 'door',
   }
@@ -632,8 +636,7 @@ export function createHostsProbe({
       seen.add(key)
       out.push(entry)
     }
-    // The driving host row goes last; a door host that already names `codex` (a future native
-    // Codex door) wins and no synthetic row is added.
+    // A local catalog can aid planning while the shared desktop is offline.
     if (!out.some((entry) => entry.capability.host === 'codex')) {
       const driving = codexEntry()
       if (driving !== null) out.push(driving)
@@ -689,8 +692,11 @@ export function createHostsProbe({
     }
     if (!isRecordObject(parsed)) return degraded('GET /models returned a non-object body')
     if (parsed.ok !== true) return degraded('GET /models refused the query')
+    if (host.codexV1 && (parsed.host !== 'codex' || parsed.protocolVersion !== '1' || parsed.requireExplicitModel !== true)) {
+      return degraded('GET /models did not identify the shared Codex desktop')
+    }
     const models = Array.isArray(parsed.models) ? parsed.models.map((entry) => {
-      if (!isRecordObject(entry)) return null
+      if (!isRecordObject(entry) || (host.codexV1 && entry.hidden === true)) return null
       const id = nonEmptyString(entry.id)
       if (id === null) return null
       const group = nonEmptyString(entry.group)
@@ -705,6 +711,41 @@ export function createHostsProbe({
       modelFormat: capability.modelFormat,
       requireExplicitModel: capability.requireExplicitModel,
     }
+  }
+
+  async function codexPreflight(models, selections, unselected, hasTargets) {
+    const checks = []
+    const block = (check, summary, remediation) => checks.push({ check, severity: 'block', summary, remediation })
+    const choose = 'Save a visible Codex model and its reasoning effort on the node or cycle.'
+    for (const id of unselected) {
+      block('model-unselected', `host "codex" requires an explicit model, and node "${id}" resolves none: no layer of the settings chain states a model for this host`, choose)
+    }
+    if (hasTargets && ((!models.length && !unselected.length) || models.some(id => !selections.some(s => s.model === id)) ||
+        selections.some(s => !nonEmptyString(s.effort)))) {
+      block('codex-selection-required', 'Codex dispatch requires both an explicit model and effort.', choose)
+    }
+    const doors = (await discover()).filter(entry => entry.codexV1)
+    if (doors.length !== 1) {
+      block('codex-desktop-unavailable', 'Codex dispatch requires exactly one live shared desktop. A local catalog alone cannot open a chat.',
+        'Open Codex through the SuperWorker shared launcher and check its connection.')
+      return checks
+    }
+    const catalog = await fetchModels(doors[0])
+    if (!catalog.supported || !catalog.complete || !catalog.models.length) {
+      block('codex-catalog-unavailable', 'The shared Codex desktop did not return a complete model catalog.', 'Check the shared desktop connection.')
+      return checks
+    }
+    if (!hasTargets) return [{ check: 'host-reachable', severity: 'ok', summary: 'The shared Codex desktop is available.' }]
+    for (const { model, effort } of selections) {
+      if (!nonEmptyString(effort)) continue
+      const entries = catalog.models.filter(entry => entry.id === model)
+      if (entries.length !== 1 || !entries[0].efforts?.includes(effort)) {
+        block('codex-selection-unavailable', `The shared Codex desktop cannot confirm "${model}" with effort "${effort}".`, choose)
+      }
+    }
+    if (!checks.length) checks.push({ check: 'codex-pending-visible', severity: 'warn',
+      summary: 'The shared Codex desktop and selection are available. Confirm the new chat is visible before sending.' })
+    return checks
   }
 
   /**
@@ -728,6 +769,14 @@ export function createHostsProbe({
       ? input.selections.filter((item) => isRecordObject(item) && nonEmptyString(item.model) !== null)
       : []
     const checks = []
+    if (host === 'codex') {
+      const hasTargets = Array.isArray(input.nodeIds) ? input.nodeIds.length > 0 : Boolean(models.length || selections.length || unselected?.length)
+      try {
+        return await codexPreflight(models, selections, unselected ?? [], hasTargets)
+      } catch {
+        return [{ check: 'probe-error', severity: 'block', summary: 'Could not verify the shared Codex desktop and its model catalog.' }]
+      }
+    }
     const discovered = await discover()
     const target = discovered.find((entry) => entry.capability.host === host)
     if (target === null || target === undefined) {
@@ -737,29 +786,6 @@ export function createHostsProbe({
         summary: `host "${host}" has no live door on this machine; nothing would be able to open there from this planning view`,
         remediation: `Start the "${host}" harness with its superworker door, or route these nodes to a host that is online (see \`hosts\`).`,
       })
-      return checks
-    }
-    if (target.probeSource === 'codex-local') {
-      const reading = await fetchModels(target)
-      if (!reading.supported) {
-        checks.push({
-          check: 'driving-host-catalog-unavailable',
-          severity: 'warn',
-          summary: `driving host "${host}" is this session's own harness, but its local model catalog did not answer: ${reading.detail ?? 'no detail'}`,
-          remediation: 'Treat the Codex model selection as unconfirmed until the catalog answers.',
-        })
-        return checks
-      }
-      checks.push({
-        check: 'driving-host-catalog',
-        severity: 'ok',
-        summary: `driving host "${host}" answered its local model catalog (${reading.models.length} model(s), complete=${reading.complete}${reading.defaultModel === null ? '' : `, default ${reading.defaultModel.id}`})`,
-      })
-      // The driving host gets the same per-model availability judgement as a door host: a route
-      // word its complete catalog does not spell is an explicit warning, never a silent ok. The
-      // driving host has no provider-prefix rule, so the resolution is exact only.
-      const missing = models.filter((model) => resolveRouteOf(reading, model, null) === null)
-      if (missing.length > 0) checks.push(missingModelCheck(host, missing, reading.complete))
       return checks
     }
     checks.push({
@@ -778,7 +804,7 @@ export function createHostsProbe({
             remediation: `Set one for this node or its line (config set model <route> --host ${host} --node ${nodeId}), or name the model in the dispatch call itself.`,
           })
         }
-      } else if (models.length === 0) {
+      } else if (models.length === 0 && input.nodeIds?.length !== 0) {
         // A caller without the per-node list (an engine older than the `unselected` field) keeps
         // the group-level gate; the named form above is the real answer.
         checks.push({

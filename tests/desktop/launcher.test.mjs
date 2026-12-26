@@ -127,6 +127,7 @@ function makeLauncher(root, { shared = makeShared(), config = {}, chain = ALIVE_
   mkdirSync(join(root, 'home'), { recursive: true })
   return new DesktopLauncher({
     stateRoot: root,
+    doorsDir: join(root, 'doors'),
     config: {
       codexHome: join(root, 'home'),
       entry: { executablePath: process.execPath, chainCommand: chain },
@@ -649,6 +650,13 @@ test('state machine: cold start to open, duplicate refused with one service, dro
     assert.equal(launcher.record.state, 'open')
     assert.equal(launcher.record.service.pid, shared.servicePid)
     assert.equal(launcher.record.desktop.pid, 4242)
+    const doorPath = join(root, 'doors', `codex-${process.pid}.json`)
+    const door = JSON.parse(readFileSync(doorPath, 'utf8'))
+    const health = async () => (await fetch(`http://127.0.0.1:${door.port}/health`, {
+      headers: { Authorization: 'Bearer ' + door.token },
+    })).json()
+    assert.equal((await health()).ok, true)
+    assert.equal(JSON.stringify([launcher.record, launcher.events]).includes(door.token), false)
     assert.ok(shared.bridge.commands.includes('enable-backend'), 'the backend opens only after identity confirmation')
     assert.equal(shared.serviceArgs.length, 1)
     assert.match(shared.serviceArgs[0].args[2], /unix:\/\//)
@@ -681,14 +689,17 @@ test('state machine: cold start to open, duplicate refused with one service, dro
     shared.bridge.emit('disconnected 4242')
     await launcher.waitUntilState('desktop-lost')
     assert.equal(dispatchAvailability(launcher.record).code, 'desktop-lost')
+    assert.equal((await health()).code, 'desktop_unavailable')
     shared.bridge.emit('connected 4242')
     await launcher.waitUntilState('open')
     assert.deepEqual(dispatchAvailability(launcher.record).code, 'open')
+    assert.equal((await health()).ok, true)
 
     assert.notEqual(readLaunchEpoch({ stateRoot: root }).epoch, loaded.epoch)
     // True desktop exit: recycle everything of this launch, release the lock.
     shared.bridge.emit('desktop-exited 4242')
     await launcher.waitUntilState('closed')
+    assert.equal(existsSync(doorPath), false)
     assert.equal(existsSync(join(root, POINTER_NAME)), false)
     assert.equal(existsSync(join(root, LOCK_NAME)), false)
     assert.equal(existsSync(launcher.dir), false, 'the private launch dir is gone')
@@ -718,6 +729,7 @@ test('state machine: abnormal service death faults without restart; the desktop 
 
     shared.serviceChildren[0].kill()
     await launcher.waitUntilState('faulted')
+    assert.equal(existsSync(join(root, 'doors', `codex-${process.pid}.json`)), false)
     assert.match(launcher.stateReason, /service exited unexpectedly/)
     assert.equal(shared.serviceChildren.length, 1, 'no automatic restart')
     assert.equal(dispatchAvailability(launcher.record).code, 'faulted')

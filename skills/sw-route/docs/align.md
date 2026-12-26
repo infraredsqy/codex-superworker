@@ -1,8 +1,5 @@
 # 需求对齐（未收敛时读取）
 
-> **Codex 规划入口限定（就地适用）**：本文是上游动作/流程参考。全文中只有规划面经唯一 `superworker` 工具开放——只读查询与预演，规划写入 `cycle create`（建线）、`dag add`（单点与 `--from-file` 批量，`--cycle` 出生染线）、`dag depend`（连边）、`config set`（本工作区项目/线/节点层）、`node docs`（节点 `intention.md`/`spec.md`）、`hold`（认领选中任务）、`cycle grant <cycle>`（整线授权，`grant` 载荷，与单节点 `authorize` 严格分开）与受限整线推进面 `advance <cycle> [--preview|--stop]`（只读预览、绑定 `codex-planning-entry` 的整线授权下的一波推进、停止），外加唯一一项授权交付：`dispatch <cycle>` 带 `authorize` 载荷点名恰好一个已认领节点，交所选的 DSH、Antigravity 或 Codex 宿主接单（只开一单；接单回执不是完成结算，结算归执行宿主；回执不明保持待核对，绝不自动重发、不轮询）。其余全部上游指令——`init`/`register`/`migrate`、`config unset` 与 `config set --global`、`dag update/rm/split/status/approve/revive/undepend`、`cycle start/add/pause/resume/rename/close/retry/rm`、`roster` 与 instruction/spark 写入、任何 `run.md`/报告落盘、起跑（含上游引擎自身的无限制 `advance`）、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送——无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询、规划写入、授权的单节点派发、受限整线推进面与如实向用户汇报仍可用。
-
-
 > 触发条件：仅当用户需求尚未收敛、只给出模糊方向或零散方案时读取。前序对话已对齐清楚、或纯查图/改图时跳过本文件。
 > 沟通规范：遵守 [`../../shared/talking.md`](../../shared/talking.md)（先消化再开口、不甩内部坐标、语言层级按 `config get answer`）。
 
@@ -18,7 +15,7 @@
 
 - **追问阶段**：按 `talking.md` 一次只聚焦**最上游的一个主干分叉**，附具体选项与代价，不连珠炮甩问卷。
 - **中途改口**：若讨论中用户推翻了上游目标或核心形态，**先明说哪部分既有讨论作废**，再按新前提继续对齐，不把新旧分支混拼。
-- **脑洞停泊**：出现**尚未成型、暂不展开的灵感**时，可提议停泊进脑洞池，仅在用户提出或确认后执行 `spark add <一句话标题> --note <为什么值得留>`（轻记录，不进图、不排期）；本次明确排除的成型想法归入「明确不做什么」，不进脑洞池。（上游语义；Codex 第一阶段不执行/不开放）
+- **脑洞停泊**：出现**尚未成型、暂不展开的灵感**时，可提议停泊进脑洞池，仅在用户提出或确认后执行 `spark add <一句话标题> --note <为什么值得留>`（轻记录，不进图、不排期）；本次明确排除的成型想法归入「明确不做什么」，不进脑洞池。
 
 ## 收口确认（收敛判据）
 

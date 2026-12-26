@@ -109,47 +109,12 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   // Scripted adaptations are recorded against the files they touched.
   assert.deepEqual(byPath.get('skills/sw-route/SKILL.md').adaptations, [
     'banner:planning-entry',
-    'zh-route-step5-no-launch',
-    'zh-route-boundary-no-launch',
-    'zh-route-flow-phase1',
-    'zh-route-role-phase1',
-    'zh-route-init-not-executed',
-    'zh-route-crosshost-not-executed',
-    'zh-route-config-write-not-executed',
-    'zh-route-color-not-executed',
-    'zh-route-choose-override',
-    'zh-route-landing-override',
-    'zh-route-edit-not-executed',
-    'zh-route-query-phase1',
-    'qualify:phase1-action-lines',
+    'zh-route-step5', 'zh-route-init', 'zh-route-landing', 'zh-route-commit',
   ])
   assert.deepEqual(byPath.get('skills/sw-conduct/SKILL.md').adaptations, [
-    'banner:planning-entry',
-    'zh-conduct-redline-no-relay',
-    'zh-conduct-duty-no-relay',
-    'zh-conduct-mode-auto-no-relay',
-    'zh-conduct-close-override',
-    'zh-conduct-row6-not-executed',
-    'zh-conduct-row9-not-executed',
-    'zh-conduct-entry-override',
-    'zh-conduct-init-not-executed',
-    'zh-conduct-readall-override',
-    'zh-conduct-exec-override',
-    'zh-conduct-light-not-executed',
-    'zh-conduct-attach-not-executed',
-    'zh-conduct-report-override',
-    'zh-conduct-row1-not-executed',
-    'zh-conduct-row2-not-written',
-    'zh-conduct-row3-not-executed',
-    'zh-conduct-row4-readonly',
-    'zh-conduct-row5-readonly',
-    'zh-conduct-row7-not-executed',
-    'zh-conduct-row8-not-executed',
-    'zh-conduct-manual-not-executed',
-    'zh-conduct-refs-phase1',
-    'qualify:phase1-action-lines',
+    'banner:planning-entry', 'zh-conduct-relay', 'zh-conduct-close', 'zh-conduct-commit',
+    'zh-conduct-ticket', 'zh-conduct-record', 'zh-conduct-push', 'zh-conduct-result', 'zh-conduct-manual', 'zh-conduct-entry',
   ])
-  assert.deepEqual(byPath.get('skills/sw-conduct/docs/conduct-state.md').adaptations, ['qualify:phase1-action-lines'])
   assert.equal(manifest.overlays.replacements.length, 6)
   assert.equal(manifest.overlays.script.path, 'scripts/host-adaptation.mjs')
 
@@ -320,10 +285,12 @@ test('sync supports the English overlay set as well as Chinese', (t) => {
   const route = readFileSync(join(target, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(target, 'skills/sw-conduct/SKILL.md'), 'utf8')
   assert.match(route, /Codex planning-entry boundary/)
-  assert.match(route, /never auto-launches \(phase-1 boundary\)/)
-  assert.match(route, /The single-node delivery opens in phase 1 only on the user(?:\\u0027|')s explicit authorization/)
-  assert.match(route, /two-step desktop delivery/)
-  assert.match(conduct, /Not executed by the planning side/)
+  assert.match(route, /advance <cycle> --preview/)
+  assert.match(route, /authorize: \{cycle\}/)
+  assert.match(route, /two-step desktop delivery/i)
+  assert.match(conduct, /The tool relays a pipeline node once after successful settlement/)
+  assert.match(conduct, /Never advance again/)
+  assert.doesNotMatch(route + conduct, /execute-only-v1|cycle grant|phase-1 boundary/)
   assert.doesNotMatch(readFileSync(join(target, 'skills/sw-route/docs/cycle-launch.md'), 'utf8'), /```pwsh\n\s*advance --json/)
   assert.equal(runNode('scripts/verify.mjs', ['--root', target]).status, 0)
 })
@@ -353,7 +320,7 @@ test('anchor guards refuse a missing or duplicated upstream anchor with the patc
   const missingTarget = join(base, 'missing target')
   const missing = runNode('scripts/sync.mjs', ['--upstream', fixture, '--lang', 'zh', '--root', missingTarget, '--json'])
   assert.notEqual(missing.status, 0)
-  assert.match(missing.stderr, /zh-route-step5-no-launch/)
+  assert.match(missing.stderr, /zh-route-step5/)
   assert.match(missing.stderr, /anchor not found/)
   assert.equal(existsSync(missingTarget), false, 'missing anchor must not create the target root')
 
@@ -362,7 +329,7 @@ test('anchor guards refuse a missing or duplicated upstream anchor with the patc
   const duplicateTarget = join(base, 'duplicate target')
   const duplicate = runNode('scripts/sync.mjs', ['--upstream', fixture, '--lang', 'zh', '--root', duplicateTarget, '--json'])
   assert.notEqual(duplicate.status, 0)
-  assert.match(duplicate.stderr, /zh-route-step5-no-launch/)
+  assert.match(duplicate.stderr, /zh-route-step5/)
   assert.match(duplicate.stderr, /anchor occurs more than once/)
   assert.equal(existsSync(duplicateTarget), false, 'duplicated anchor must not create the target root')
 })

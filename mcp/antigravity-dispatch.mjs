@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname, isAbsolute, relative } from 'node:path'
-import { assertDoorWriteAllowed, doorRequest, executionModeFields, isConnectPhase } from './dsh/loopback-door.mjs'
+import { doorRequest, isConnectPhase } from './dsh/loopback-door.mjs'
 import { resolveRouteOf } from './hosts-probe.mjs'
 
 const HOST = 'antigravity'
@@ -47,7 +47,8 @@ async function post(door, path, payload) {
 
 export function createAntigravityExecutor({ probe, workspaceRoot, auditFile }) {
   const trail = []
-  let prepared
+  let door
+  let model
   return {
     adapter: { auditTrail: () => trail },
     async prepare(preview) {
@@ -62,11 +63,11 @@ export function createAntigravityExecutor({ probe, workspaceRoot, auditFile }) {
       if (!id || id.includes('/') || !catalog.models.some((entry) => entry.id === id)) {
         refuse('model-unconfirmed: use hosts --models antigravity')
       }
-      prepared = { door: live[0], model: id }
+      door = live[0]
+      model = id
     },
     async dispatch(request) {
-      if (!prepared || request.host !== HOST || request.dryRun) refuse('no prepared live route')
-      const { door, model } = prepared
+      if (!door || request.host !== HOST || request.dryRun) refuse('no prepared live route')
       const audit = {
         dispatchId: randomUUID(), at: new Date().toISOString(), host: HOST,
         node: request.node, cycle: request.cycle, model, cwd: workspaceRoot,
@@ -74,13 +75,11 @@ export function createAntigravityExecutor({ probe, workspaceRoot, auditFile }) {
         promptSha256: createHash('sha256').update(request.prompt).digest('hex'),
       }
       try {
-        const mode = executionModeFields(request.executeOnly, HOST, door.capability.capabilities)
-        assertDoorWriteAllowed(request.assertDispatchAllowed)
         const registered = await post(door, '/projects/register', { path: workspaceRoot })
         if (!sameProject(registered.project?.path, workspaceRoot)) refuse('project mismatch at registration')
-        assertDoorWriteAllowed(request.assertDispatchAllowed)
+        await request.assertDispatchAllowed?.()
         const { session } = await post(door, '/sessions/create', {
-          project: workspaceRoot, prompt: request.prompt, model, ...mode,
+          project: workspaceRoot, prompt: request.prompt, model,
         })
         if (!sameProject(session?.project, workspaceRoot) || typeof session.id !== 'string' ||
             !/^[a-zA-Z0-9_-]{1,128}$/.test(session.id) || session.id === request.node || session.id === door.token) {
@@ -90,7 +89,7 @@ export function createAntigravityExecutor({ probe, workspaceRoot, auditFile }) {
         audit.sessionId = session.id
         return { host: HOST, sessionId: session.id, model }
       } catch (error) {
-        audit.outcome = error.kind === 'refused' || error.message.startsWith('antigravity-dispatch-refused ') ? 'refused' : 'unknown'
+        audit.outcome = error.message.startsWith('antigravity-dispatch-refused ') ? 'refused' : 'unknown'
         throw error
       } finally {
         trail.push(audit)

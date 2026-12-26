@@ -8,7 +8,7 @@
  *   chain with only this tree's WS URL → validate the desktop peer (pid + executable) →
  *   start the launch's own service → confirm the service identity through a real connection
  *   (initialize codexHome pin + server/diagnostics pid, never a socket-file stat) → open the
- *   desktop relay → record state `open`.
+ *   desktop bridge → record state `open` → publish the local Codex door.
  *
  * Lifetime follows the desktop main process only: tray, window close, connection drops and
  * dispatcher exits never end the service. A true desktop exit (process-handle notification)
@@ -17,8 +17,8 @@
  * dispatch stops, nothing is restarted, the user is told to reopen the desktop.
  *
  * Duplicate starts are refused while a launcher lives; a stale lock from a dead launcher is
- * taken over atomically. Connection parameters exist only in this process tree and in the
- * user-private per-launch record — never in global scope.
+ * taken over atomically. The private discovery file contains only the door coordinates
+ * and credential. It never exposes the shared App Server endpoint.
  *
  * CLI: node launcher/desktop-launcher.mjs --config <config.json> [--state-root <dir>]
  * Library: new DesktopLauncher({ stateRoot, config, platform }).start()
@@ -33,7 +33,6 @@ import {
 } from './platforms/common.mjs'
 import { connectDesktopSession } from '../mcp/desktop/session.mjs'
 import { createProxyTransport } from '../mcp/desktop/transport.mjs'
-import { attachRelay, buildDesktopRelay } from './relay.mjs'
 
 export const POINTER_NAME = 'current-launch.json'
 export const RECORD_NAME = 'launch-record.json'
@@ -67,7 +66,7 @@ export class DesktopLauncher {
    * service identity; fast tests inject an in-process fake so the state machine can run
    * without a Codex executable — the real identity path is exercised by the launcher lab.
    */
-  constructor({ stateRoot, config, platform, connect = { createProxyTransport, connectDesktopSession }, log = () => {} } = {}) {
+  constructor({ stateRoot, config, platform, doorsDir, connect = { createProxyTransport, connectDesktopSession }, log = () => {} } = {}) {
     if (typeof stateRoot !== 'string' || stateRoot.trim() === '') throw new Error('DesktopLauncher: stateRoot is required')
     if (config === null || typeof config !== 'object') throw new Error('DesktopLauncher: config is required')
     this.stateRoot = resolve(stateRoot)
@@ -96,6 +95,8 @@ export class DesktopLauncher {
     this._linked = false
     this._faulted = false
     this._pointerWritten = false
+    this._doorsDir = doorsDir
+    this._door = null
   }
 
   onEvent(handler) {
@@ -115,6 +116,10 @@ export class DesktopLauncher {
     if (this.state === 'closed') return
     this.state = state
     this.stateReason = reason
+    if (state === 'draining' || state === 'faulted' || state === 'closed') {
+      this._door?.close()
+      this._door = null
+    }
     if (this.record !== null) {
       this.record = { ...this.record, ...recordPatch, state, stateReason: reason }
       atomicWrite(join(this.dir, RECORD_NAME), serializeRecord(this.record))
@@ -124,27 +129,6 @@ export class DesktopLauncher {
 
   get recordPath() {
     return this.dir === null ? null : join(this.dir, RECORD_NAME)
-  }
-
-  /**
-   * The relay uses the same verified client and pending-chat identity as the installed MCP.
-   * The desktop might disconnect after this snapshot, so the live gate still runs per call.
-   */
-  relayConnection() {
-    if (this._service === null || this._serviceEnv === null || this.record === null) return null
-    if (this.record.service?.pid === null || this.record.service?.pid === undefined) return null
-    const sockPath = this.record.endpoints?.sockPath
-    if (typeof sockPath !== 'string' || sockPath === '') return null
-    return { exe: this.record.service.exe, codexHome: this.record.codexHome }
-  }
-
-  /** Advertise the one listening workspace and cycle in the private record used by MCP. */
-  setRelayBinding(binding) {
-    if (!this.record || (binding === null && !this.record.relay)) return
-    if (binding !== null && this.state !== 'open') throw new Error('the desktop is no longer open')
-    const next = { ...this.record, relay: binding }
-    atomicWrite(this.recordPath, serializeRecord(next))
-    this.record = next
   }
 
   /** Bounded wait for a launcher state; rejects with the state reason on faulted. */
@@ -254,7 +238,7 @@ export class DesktopLauncher {
       await this.#startService(platform, { exe, codexHome, sockPath, proxy: desktop.proxy })
       await this.#confirmServiceIdentity({ exe, codexHome, sockPath, env: this._serviceEnv, timeoutMs: timeouts.serviceReadyMs })
 
-      // Identity confirmed: only now does the relay open toward the validated peer.
+      // The bridge opens toward the validated peer only after identity confirmation.
       this._bridge.command?.('enable-backend')
       await this.#awaitBackendLink(timeouts.backendLinkMs)
 
@@ -264,15 +248,23 @@ export class DesktopLauncher {
           desktop: { ...this.record.desktop, pid: this._desktopPid, peerPid: this._peerPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
         },
       })
-      // Opt in only after verifying this launch. A relay binding failure disables automatic
-      // scheduling without taking the desktop or manual dispatch down with it.
-      if (this.config.relay) {
-        const log = (line) => this.emit({ type: 'relay', payload: { line } })
+      // Advertise this verified desktop only. The caller's Core owns the workspace,
+      // holds and wave. Losing the desktop invalidates any outstanding request.
+      if (!this._closed && !this._faulted) {
         try {
-          const relay = await buildDesktopRelay({ config: this.config, launcher: this, log })
-          if (relay !== null) attachRelay(this, relay)
-        } catch (error) {
-          log(`disabled: ${error instanceof Error ? error.message : String(error)}`)
+          const { startCodexDoor } = await import('./inbound-door.mjs')
+          const door = await startCodexDoor({
+            installation: { stateRoot: this.stateRoot, codexHome, exe },
+            launchId: this.launchId, doorsDir: this._doorsDir,
+            epoch: () => this.state === 'open' ? this.record?.desktop?.connectionId : null,
+          })
+          if (this._closed || this._faulted) door.close()
+          else {
+            this._door = door
+            this.emit({ type: 'door-ready' })
+          }
+        } catch {
+          this.emit({ type: 'door-disabled', payload: { code: 'publish-failed' } })
         }
       }
       return this
@@ -574,7 +566,7 @@ export async function runCli(argv = process.argv.slice(2)) {
   const options = parseArgs(argv)
   if (options.help) {
     console.log('usage: node launcher/desktop-launcher.mjs --config <config.json> [--state-root <dir>]')
-    console.log('config: { "codexHome": "...", "platform": "win32|darwin|linux", "entry": { platform-specific }, "service": { "exe": "..." }, "relay": { "workspaceRoot": "...", "cycle": "..." } }')
+    console.log('config: { "codexHome": "...", "platform": "win32|darwin|linux", "entry": { platform-specific }, "service": { "exe": "..." } }')
     return 0
   }
   const config = JSON.parse(readFileSync(resolve(options.config), 'utf8'))
@@ -583,7 +575,7 @@ export async function runCli(argv = process.argv.slice(2)) {
     if (event.type === 'state') console.log(`[launcher] state ${event.payload.state}${event.payload.reason === null ? '' : `: ${event.payload.reason}`}`)
     if (event.type === 'desktop-peer') console.log(`[launcher] desktop peer pid ${event.payload.pid}`)
     if (event.type === 'start-failed') console.error(`[launcher] start failed: ${event.payload.reason}`)
-    if (event.type === 'relay') console.log(`[relay] ${event.payload.line}`)
+    if (event.type === 'door-disabled') console.warn('Could not publish the Codex door. Inbound dispatch is unavailable.')
   })
   const signalShutdown = () => { void launcher.shutdown({ reason: 'interrupted' }) }
   process.once('SIGINT', signalShutdown)

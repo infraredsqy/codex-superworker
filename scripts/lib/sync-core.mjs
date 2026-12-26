@@ -9,12 +9,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { spawnSync } from 'node:child_process'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import {
-  PHASE1_ACTION_DOCS,
   SUPPORTED_LANGS,
   bannerFor,
   insertAfterFrontmatter,
   patchesFor,
-  qualifyPhase1ActionDocs,
   readReplacements,
 } from '../host-adaptation.mjs'
 
@@ -218,9 +216,6 @@ function applyHostAdaptations({ repoRoot, lang, targetRoot, files, originOf }) {
     files.set(patch.file, Buffer.from(text.slice(0, first) + patch.replace + text.slice(first + patch.find.length), 'utf8'))
     note(patch.file, patch.id)
   }
-  // In-place phase-1 qualification of the remaining actionable lines and companion action docs.
-  qualifyPhase1ActionDocs(files, lang)
-  for (const rel of PHASE1_ACTION_DOCS) note(rel, 'qualify:phase1-action-lines')
   return { adaptations, replacements }
 }
 

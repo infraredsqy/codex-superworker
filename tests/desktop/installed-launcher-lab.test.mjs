@@ -146,7 +146,7 @@ async function withDesktop(lab, generation, exercise) {
     const normalize = value => value.replaceAll('\\', '/').toLowerCase()
     const version = await call('version', [])
     assert.ok(normalize(version).includes(normalize(join(lab.installedPath, 'vendor', 'superworker-core'))))
-    return await exercise({ session, connect, call, peer, stateRoot, launchId: launch.launchId, log: () => log })
+    return await exercise({ session, connect, call, peer, launcherPid: child.pid, stateRoot, launchId: launch.launchId, log: () => log })
   } catch (error) {
     error.message += '\n' + log
     throw error
@@ -183,34 +183,24 @@ async function prepare({ call, peer }, cycle) {
   return { cycle, node, authorize, threadId: created.thread_id, record: created.delivery.record }
 }
 
-// No injected engine, dispatch function, grant identity, watcher or notification.
-// The packed launcher must notice a grant issued after startup and subsequent
-// settlements even after the planning client disconnects. Only the host, model,
-// renderer and their delivery acknowledgments are stand-ins.
-test('installed relay carries an authorized chain after the planning client disconnects',
+// A remote Core advances into a packed Codex launcher. Only the receiving
+// chat's authenticated close-out may trigger the next wave.
+test('installed Codex accepts a peer claim and relays its own settlement without a planning client',
   { skip: process.platform !== 'win32' && 'Windows installer and desktop surrogate' }, async () => {
     const base = mkdtempSync(join(process.env.LOCALAPPDATA, 'sw-'))
     const mock = startMockModel()
-    const door = createDshDoorDouble({ capabilities: ['models', 'execute-only-v1'] })
+    const door = createDshDoorDouble()
     try {
       applyPrivateAcl(base)
       const lab = await install(base, mock)
       const { root, workspace, engine, packageRoot } = lab
       const cycle = 'installed-relay'
-      const dispatcherId = 'desktop-launcher-relay'
-      const configFile = join(root, 'config', 'launcher.json')
-      const config = readFileSync(configFile, 'utf8')
-      writeFileSync(configFile, JSON.stringify({
-        ...JSON.parse(config), relay: { workspaceRoot: workspace, cycle, settleMs: 50 },
-      }))
+      lab.env.SW_DOORS_DIR = join(base, '.superworker', 'doors')
       const doors = join(base, '.dsh', 'superworker', 'doors')
       const port = await door.listen()
       await writeDoorFile(doors, doorRecord({ pid: process.pid, port, token: door.token }))
       lab.env.SW_DSH_DOORS_DIR = doors
-      const host = engine.open(workspace, {
-        pluginsDir: join(packageRoot, 'plugins'), homeDir: base, drivingHost: 'dsh',
-      })
-      await withDesktop(lab, 0, async ({ session, connect, call, peer, launchId, log }) => {
+      await withDesktop(lab, 0, async ({ session, connect, call, peer, launchId, log, launcherPid }) => {
         const waitFor = async (fn, label) => {
           const end = Date.now() + 15000
           while (!await fn()) {
@@ -218,15 +208,11 @@ test('installed relay carries an authorized chain after the planning client disc
             await sleep(40)
           }
         }
-        // The ledger existed at startup, but the listener must also support
-        // lines created by this desktop after it started.
         await call('cycle', ['create', cycle, '--title', 'Installed relay'])
-        const nodes = {}
         const ids = []
         for (const selection of [
-          { host: 'dsh', model: 'deepseek/deepseek-chat' },
-          { host: 'dsh', model: 'deepseek/deepseek-chat' },
           { host: 'codex', model, effort },
+          { host: 'dsh', model: 'deepseek/deepseek-chat' },
         ]) {
           const text = await call('dag', ['add', 'Relay ' + ids.length, '--cycle', cycle, '--mode', 'auto'])
           const id = /Node created: ([0-9a-f-]{36})/.exec(text)?.[1]
@@ -236,38 +222,42 @@ test('installed relay carries an authorized chain after the planning client disc
           await call('config', ['set', 'model', selection.model, '--host', selection.host, '--node', id,
             ...(selection.effort ? ['--effort', selection.effort] : [])])
           ids.push(id)
-          nodes[id] = selection
         }
-        assert.equal(door.state.opens.length, 0)
-        const grant = { dispatcherId, nodes, maxConcurrent: 1 }
-        const wrong = await call('cycle', ['grant', 'unwatched'], { grant }, { refused: true })
-        assert.match(wrong, /relay-unavailable/)
-        const issued = JSON.parse(await call('cycle', ['grant', cycle, '--json'], { grant }))
-        assert.equal(issued.dispatcher_id, dispatcherId)
+        const file = join(lab.env.SW_DOORS_DIR, 'codex-' + launcherPid + '.json')
+        await waitFor(() => existsSync(file), 'Codex discovery')
+        const discovery = JSON.parse(readFileSync(file, 'utf8'))
+        const host = engine.open(workspace, {
+          pluginsDir: join(packageRoot, 'plugins'), homeDir: base, drivingHost: 'dsh',
+          executor: {
+            async dispatch({ cycle, node, model, effort, prompt }) {
+              const response = await fetch('http://127.0.0.1:' + discovery.port + '/open', {
+                method: 'POST',
+                headers: { authorization: 'Bearer ' + discovery.token, 'content-type': 'application/json' },
+                body: JSON.stringify({ cycle, node, model, effort, prompt, cwd: workspace }),
+              })
+              const body = await response.json()
+              assert.equal(body.pendingVisible, true, JSON.stringify(body))
+              return { host: 'codex', sessionId: body.sessionId }
+            },
+          },
+        })
         session.close()
-        for (const [index, node] of ids.slice(0, 2).entries()) {
-          await waitFor(async () => door.state.opens.length === index + 1 &&
-            (await host.conductor.startedHolding({ cycle })).includes(node), 'host receipt ' + index)
-          const opened = door.state.opens[index]
-          assert.equal(opened.executionMode, 'execute-only-v1')
-          assert.ok(opened.prompt.includes(node))
-          await host.conductor.handoff({ cycle, node, status: 'completed', summary: 'isolated host done' })
-          await host.conductor.settle({ cycle, node })
-        }
-        await waitFor(() => readDeliveryRecord(workspace, ids[2])?.broadcastObserved, 'desktop delivery')
-        const delivery = readDeliveryRecord(workspace, ids[2])
+        const first = await host.conductor.advance({ cycle })
+        assert.equal(first.dispatches.length, 1, JSON.stringify(first.failures))
+        const node = ids[0]
+        const delivery = readDeliveryRecord(workspace, node)
+        assert.equal(first.dispatches[0].receipt.session.sessionId, delivery.threadId)
+        assert.equal(delivery.pipeline, true)
         assert.equal(delivery.launch.launchId, launchId)
         assert.equal(delivery.status, 'created-pending-visible')
         assert.equal(await controlCommand(peer.port, 'saw ' + JSON.stringify({
           threadId: delivery.threadId, name: delivery.threadName,
         })), 'saw-yes')
-        await waitFor(() => log().includes('awaiting-visible'), 'human confirmation gate')
-        assert.equal(mock.requests.length, 0, 'the relay cannot accept a human confirmation')
-        assert.equal(door.state.opens.length, 2)
+        assert.equal(mock.requests.length, 0)
+        assert.equal(door.state.opens.length, 0)
         // Only the surrogate above confirmed visibility. Rejoin as a new client
         // and exercise the same explicit single-node send as a user would.
         const returning = await connect()
-        const node = ids[2]
         const authorize = { node }
         const visible = ['dispatch', [cycle, '--visible', '--json'], { authorize }]
         mock.setScript({ mode: 'hold' })
@@ -287,12 +277,25 @@ test('installed relay carries an authorized chain after the planning client disc
         const source = { from: delivery.threadId }
         await call('handoff', [cycle, node, 'completed', '-s', 'Delivered', '-o',
           '{"deliverable":"OK","acceptance":"one relay turn","touched":"none"}'], extra, source)
-        await call('settle', [node, '--json'], extra, source)
+        assert.equal(door.state.opens.length, 0)
+        const preview = await call('settle', [node, '--dry-run', '--json'], extra, source)
+        assert.match(preview, /"dry_run":\s*true/)
+        assert.equal(door.state.opens.length, 0)
+        assert.ok(!readDeliveryRecord(workspace, node).settled)
+        const settled = await call('settle', [node, '--json'], extra, source)
+        assert.equal(door.state.opens.length, 1, settled)
+        const duplicate = await call('settle', [node, '--json'], extra, { ...source, refused: true })
+        assert.match(duplicate, /nothing to settle/i)
+        assert.equal(door.state.opens.length, 1, 'a rejected second settlement cannot relay')
+        assert.ok(door.state.opens[0].prompt.includes(ids[1]))
+        assert.equal(door.state.opens[0].executionMode, undefined)
+        assert.deepEqual(await host.conductor.startedHolding({ cycle }), [ids[1]])
+        await host.conductor.handoff({ cycle, node: ids[1], status: 'completed', summary: 'isolated host done' })
+        await host.conductor.settle({ cycle, node: ids[1] })
         for (const id of ids) assert.match(await call('cycle', ['show', cycle, id]), /completed/)
         assert.equal(mock.requests.length, 1)
-        assert.equal(door.state.opens.length, 2)
+        assert.equal(door.state.opens.length, 1)
       })
-      writeFileSync(configFile, config)
       assert.equal(lab.cli('uninstall').registration.state, 'removed')
     } finally {
       await door.close()
@@ -318,6 +321,21 @@ test('installed plugin dispatches once through the launcher and rejects a previo
         assert.notEqual(launchId, old.launchId)
         const blocked = await call('dispatch', [old.cycle, '--visible'], { authorize: old.authorize }, { refused: true })
         assert.match(blocked, /desktop-dispatch-refused launch-changed/)
+        const release = async ({ cycle, node, authorize, threadId }) => {
+          const review = JSON.parse(await call('release-pending', [cycle, node, '--preview']))
+          assert.equal(review.reason, 'launch-changed')
+          assert.equal(review.threadId, threadId)
+          await call('cycle', ['pause', cycle], { authorize: { cycle } })
+          const released = JSON.parse(await call('release-pending', [cycle, node, review.dispatchId], { authorize }))
+          assert.equal(released.action, 'released_pending')
+          assert.equal(JSON.parse(readFileSync(released.archive, 'utf8')).threadId, threadId)
+          await call('cycle', ['resume', cycle], { authorize: { cycle } })
+          const fresh = JSON.parse(await call('dispatch', [cycle, '--json'], { authorize }))
+          assert.notEqual(fresh.thread_id, threadId)
+          assert.equal(fresh.delivery.status, 'created-pending-visible')
+          assert.match(await call('release-pending', [cycle, node, '--preview'], {}, { refused: true }), /still-current/)
+        }
+        await release(old)
         const paused = await prepare(desktop, 'paused')
         const confirmPaused = () => call('dispatch', [paused.cycle, '--visible'], { authorize: paused.authorize }, { refused: true })
         assert.equal(await controlCommand(desktop.peer.port, 'drop'), 'dropped')
@@ -327,6 +345,7 @@ test('installed plugin dispatches once through the launcher and rejects a previo
         const rejoined = await waitState(desktop.stateRoot, 'open')
         assert.equal(rejoined.launchId, launchId, 'the original process rejoined this service')
         assert.match(await confirmPaused(), /desktop-dispatch-refused launch-changed/)
+        await release(paused)
 
         const current = await prepare(desktop, 'fresh')
         assert.equal(mock.requests.length, 0, 'no model turn before confirmation on this launch')

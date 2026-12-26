@@ -195,6 +195,80 @@ test('create: strict parameters, broadcast observed, record on disk with a token
   assert.equal(countRequests(server, 'turn/start'), 0, 'still no model request without the confirmation')
 })
 
+test('release requires an exact unsent delivery, consent and a paused line, including after external retry --drop', async t => {
+  const { root, home, heldId: node, server, handler } = await rig(t, { name: 'release-pending' })
+  const cycle = 'demo'
+  const authorize = { node }
+  const run = (id, extra = {}) => call(handler, { word: 'release-pending', args: [cycle, node, id], cwd: root, ...extra })
+  const create = () => call(handler, { word: 'dispatch', args: [cycle, '--json'], cwd: root, authorize })
+  assert.equal((await create()).isError, false)
+  const path = deliveryRecordPathOf(root, node)
+  const record = { ...readDeliveryRecord(root, node), broadcastObserved: false }
+  const write = patch => writeFileSync(path, JSON.stringify({ ...record, ...patch }))
+  const { dispatchId } = record
+  write({})
+  assert.equal(verifyDeliveryToken(record, 'pending:' + dispatchId), false)
+  assert.equal((await run('--preview', { authorize })).isError, true)
+  assert.equal((await run(dispatchId)).isError, true)
+  assert.equal((await run(dispatchId, { authorize: { node: 'other' } })).isError, true)
+  assert.equal((await run(dispatchId, { authorize, help: true })).isError, true)
+  assert.match((await run(dispatchId, { authorize })).text, /pause this cycle/)
+  await fixtureRun(['cycle', 'pause', cycle], root, home)
+  assert.match((await run('desktop-0-aaaaaaaa', { authorize })).text, /delivery-changed/)
+  for (const patch of [{ status: 'sent' }, { status: 'unknown' }, { turnId: 'sent' }, { prompt: 'queued' },
+    { tokenHash: 'a'.repeat(64) }, { unknownAt: 'yesterday' }, { ticketFiledAt: 'today' }, { settled: true }]) {
+    write(patch)
+    assert.match((await run(dispatchId, { authorize })).text, /not-unsent/)
+    assert.deepEqual(readDeliveryRecord(root, node), { ...record, ...patch })
+  }
+  write({})
+  const handle = engine.open(root, { homeDir: home })
+  assert.deepEqual(await handle.conductor.startedHolding({ cycle }), [node])
+  await fixtureRun(['cycle', 'retry', cycle, node, '--drop'], root, home)
+  assert.deepEqual(await handle.conductor.startedHolding({ cycle }), [])
+  await engine.recordRelayFault(root, { cycle, node, code: 'dsh-dispatch-unknown', source: 'advance', host: 'dsh' })
+  assert.match((await run(dispatchId, { authorize })).text, /separate uncertain dispatch/)
+  assert.equal((await engine.readRelayFaults(root))[node].code, 'dsh-dispatch-unknown')
+  await engine.clearRelayFault(root, node)
+  const result = await run(dispatchId, { authorize })
+  assert.equal(result.isError, false, result.text)
+  assert.equal(readDeliveryRecord(root, node), null)
+  assert.deepEqual(JSON.parse(readFileSync(JSON.parse(result.text).archive, 'utf8')), record)
+  assert.equal((await handle.ledger.cycles.show(cycle)).paused, true)
+  await fixtureRun(['cycle', 'resume', cycle], root, home)
+  const obsolete = await call(handler, { word: 'dispatch', args: [cycle, '--visible'], cwd: root, authorize })
+  assert.equal(obsolete.isError, true)
+  assert.equal(countRequests(server, 'thread/start'), 1)
+  assert.equal((await create()).isError, false)
+  assert.equal(countRequests(server, 'thread/start'), 2)
+  assert.equal(countRequests(server, 'turn/start'), 0)
+  assert.match((await run(dispatchId, { authorize })).text, /delivery-changed/)
+})
+
+for (const conflict of ['dispatching', 'handoff']) {
+  test('release preserves an active ' + conflict + ' and the start marker', async t => {
+    const { root, home, heldId: node, handler } = await rig(t, { name: 'release-' + conflict })
+    const cycle = 'demo'
+    const authorize = { node }
+    assert.equal((await call(handler, { word: 'dispatch', args: [cycle], cwd: root, authorize })).isError, false)
+    const record = { ...readDeliveryRecord(root, node), broadcastObserved: false }
+    writeFileSync(deliveryRecordPathOf(root, node), JSON.stringify(record))
+    const marker = join(root, '.superworker', 'meta', 'launch', cycle, node, 'dispatching')
+    if (conflict === 'dispatching') writeFileSync(marker, 'in progress')
+    else await fixtureRun(['handoff', cycle, node, 'completed', '-s', 'already filed', '-o',
+      '{"deliverable":"fix","acceptance":"test passes","touched":"test file"}'], root, home)
+    await fixtureRun(['cycle', 'pause', cycle], root, home)
+    const released = await call(handler, { word: 'release-pending', args: [cycle, node, record.dispatchId], cwd: root, authorize })
+    assert.equal(released.isError, true, released.text)
+    assert.match(released.text, /no handoff or in-flight dispatch/)
+    const handle = engine.open(root, { homeDir: home })
+    assert.deepEqual(await handle.conductor.startedHolding({ cycle }), [node])
+    assert.deepEqual(readDeliveryRecord(root, node), record)
+    if (conflict === 'dispatching') assert.equal(readFileSync(marker, 'utf8'), 'in progress')
+    else assert.equal((await handle.ledger.cycles.standing(cycle, node)).signal.summary, 'already filed')
+  })
+}
+
 test('create refusals are provable: unselected model, workspace association, no desktop project', async (t) => {
   const { root, heldId, server, handler } = await rig(t, { name: 'create-refused', selectModel: false })
   const noSelection = await call(handler, { word: 'dispatch', args: ['demo'], cwd: root, authorize: { node: heldId } })
@@ -390,7 +464,9 @@ test('close-out: handoff and settle answer only behind the delivery credential o
   const settle = await call(handler, { word: 'settle', args: [heldId, '--json'], cwd: root, delivery: { token } })
   assert.equal(settle.isError, false, settle.text)
   assert.match(settle.text, /settle accepted for node/)
+  assert.doesNotMatch(settle.text, /"action":"advance"/, 'a single local dispatch ends after settlement')
   const record = JSON.parse(readFileSync(deliveryRecordPathOf(root, heldId), 'utf8'))
+  assert.equal(record.pipeline, false)
   assert.equal(record.settled, true)
   // The read-back: the node is completed on the graph; a second settlement is the engine's refusal.
   const readBack = await call(handler, { word: 'dag', args: ['info', heldId], cwd: root })
@@ -398,7 +474,7 @@ test('close-out: handoff and settle answer only behind the delivery credential o
   assert.match(readBack.text, /completed/)
   const doubleSettle = await call(handler, { word: 'settle', args: [heldId, '--json'], cwd: root, delivery: { token } })
   assert.equal(doubleSettle.isError, true)
-  assert.match(doubleSettle.text, /nothing_to_settle|nothing was changed/i)
+  assert.match(doubleSettle.text, /cycle "demo" is not holding .*nothing to settle/i)
 })
 
 test('delivery primitives: turn text carries the engine prompt verbatim; node ids are safe segments; git main root resolves', async (t) => {

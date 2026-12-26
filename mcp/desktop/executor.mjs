@@ -40,6 +40,7 @@ import { join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WORKSPACE_PERMISSIONS, DesktopDispatchError, buildTurnInput, confirmIdle, createDesktopThread, resolveModel, resolveProject, resolveSkill, verifyWorktreeAssociation } from './dispatch.mjs'
 import { inspectInstalledLaunch, openVerifiedDesktopClient, readDesktopBinding } from '../../launcher/plugin-link.mjs'
+import { sameFilePath } from './session.mjs'
 
 /** The host word this executor serves: the driving host — the current Codex desktop. */
 export const DESKTOP_HOST_WORD = 'codex'
@@ -107,7 +108,7 @@ function writeDeliveryRecord(projectRoot, record) {
 
 // Serialize only a node's read/change/replace, never a network call. A crashed writer's
 // lock is not a lease: its age alone cannot prove that another send is safe.
-async function updateDeliveryRecord(projectRoot, node, change) {
+async function withDeliveryLock(projectRoot, node, change) {
   const lock = deliveryRecordPathOf(projectRoot, node) + '.lock'
   for (let attempt = 0; ; attempt++) {
     try {
@@ -123,14 +124,20 @@ async function updateDeliveryRecord(projectRoot, node, change) {
   try {
     const record = readDeliveryRecord(projectRoot, node)
     if (record === null || record.node !== node) return null
+    return await change(record)
+  } finally {
+    rmdirSync(lock)
+  }
+}
+
+async function updateDeliveryRecord(projectRoot, node, change) {
+  return withDeliveryLock(projectRoot, node, record => {
     const patch = change(record)
     if (patch === null) return record
     const next = { ...record, ...patch }
     writeDeliveryRecord(projectRoot, next)
     return next
-  } finally {
-    rmdirSync(lock)
-  }
+  })
 }
 
 /** Merge the executing chat's close-out with any concurrent turn receipt. */
@@ -140,7 +147,8 @@ export function patchDeliveryRecord(projectRoot, node, patch) {
 
 /** Constant-time comparison of a presented token against the record's stored hash. */
 export function verifyDeliveryToken(record, token) {
-  if (record === null || typeof record.tokenHash !== 'string' || typeof token !== 'string' || token.length === 0) return false
+  if (record === null || record.status === 'created-pending-visible' || record.phase === 'create') return false
+  if (typeof record.tokenHash !== 'string' || typeof token !== 'string' || token.length === 0) return false
   const presented = createHash('sha256').update(token, 'utf8').digest()
   let stored
   try { stored = Buffer.from(record.tokenHash, 'hex') } catch { return false }
@@ -188,7 +196,7 @@ delivery token: ${token}
 Close this node out when the work is done, through this workspace's \`superworker\` tool only (cwd: ${resolve(workspaceRoot)}), in this order and nothing else:
 1. handoff — { "word": "handoff", "args": ["${cycle}", "${node}", "completed", "-s", "<one-line summary>", "-o", "{...ticket readings...}"], "cwd": "${resolve(workspaceRoot)}", "delivery": { "token": "<the delivery token above>" } }
 2. settle — { "word": "settle", "args": ["${node}", "--json"], "cwd": "${resolve(workspaceRoot)}", "delivery": { "token": "<the delivery token above>" } }
-The token authorizes the close-out of exactly this node; a missing or wrong token is refused by the entry. Never dispatch, never advance, never relay, never touch another node.
+The token authorizes the close-out of exactly this node; a missing or wrong token is refused by the entry. The tool relays pipeline work after settlement. Never dispatch, never advance, never relay, never touch another node.
 `
   return `${typeof prompt === 'string' ? prompt : ''}${body}`
 }
@@ -242,6 +250,50 @@ export function createDesktopExecutor(options = {}) {
   function checkPending(pending) {
     if (!connect) requireCurrent(inspectInstalledLaunch(bindingFor(pending), pending.launch))
   }
+
+  // Recovery shares the send lock. Once a send claims the record, even a lost
+  // turn/start receipt permanently rules out releasing it as an untouched chat.
+  function inspectPending(record, cycle, node) {
+    if (record?.status !== 'created-pending-visible' || record.version !== 1 ||
+        record.node !== node || record.cycle !== cycle || !sameFilePath(record.workspaceRoot, root) ||
+        !sameFilePath(record.threadCwd, chatCwd) || !/^desktop-[a-z0-9]+-[a-f0-9]{8}$/.test(record.dispatchId) ||
+        typeof record.threadId !== 'string' || !record.threadId.trim() || record.prompt !== null ||
+        ['phase', 'unknownAt', 'turnId', 'sentAt', 'ticketFiledAt', 'settled', 'settledAt'].some(k => k in record) ||
+        record.tokenHash !== createHash('sha256').update('pending:' + record.dispatchId).digest('hex')) {
+      throw refused('not-unsent', 'only a verified, untouched pending chat in this checkout can be released')
+    }
+    let reason = 'broadcast-unconfirmed'
+    if (record.broadcastObserved !== false) {
+      if (record.broadcastObserved !== true || ![record.launch?.launchId, record.launch?.epoch].every(id => /^[a-f0-9]{32}$/.test(id))) {
+        throw refused('unverified-launch', 'the pending chat has no verifiable launch identity')
+      }
+      const { identity } = requireCurrent(inspectInstalledLaunch(bindingFor(record)))
+      if (record.launch.launchId === identity.launchId && record.launch.epoch === identity.epoch) {
+        throw refused('still-current', 'the pending chat still belongs to the current desktop connection')
+      }
+      reason = 'launch-changed'
+    }
+    return { cycle, node, dispatchId: record.dispatchId, threadId: record.threadId, threadName: record.threadName, reason }
+  }
+  async function releasePending({ cycle, node, dispatchId, reconcile }) {
+    verifyTarget()
+    if (dispatchId === undefined) return inspectPending(readDeliveryRecord(root, node), cycle, node)
+    const result = await withDeliveryLock(root, node, async record => {
+      if (record.dispatchId !== dispatchId) throw refused('delivery-changed', 'preview this delivery again')
+      const details = inspectPending(record, cycle, node)
+      const dir = join(root, ...DELIVERY_DIR, 'released')
+      const archive = join(dir, node + '.' + dispatchId + '.json')
+      if (existsSync(archive)) throw refused('archive-exists', 'a release already exists for this delivery')
+      mkdirSync(dir, { recursive: true })
+      // Keep the active record in place if Core cannot drop the old claim.
+      // A retry after a partial failure will see the same unsent delivery.
+      await reconcile()
+      renameSync(deliveryRecordPathOf(root, node), archive)
+      return { ...details, archive }
+    })
+    if (!result) throw refused('delivery-changed', 'no pending chat remains for this node')
+    return result
+  }
   async function openClient(pending) {
     if (connect) return { session: await connect() }
     const binding = bindingFor(pending)
@@ -253,7 +305,7 @@ export function createDesktopExecutor(options = {}) {
     }))
     if (expectedLaunchId !== undefined && client.identity?.launchId !== expectedLaunchId) {
       client.session.close()
-      throw refused('launch-changed', 'the relay is no longer attached to the launch that authorized this wave')
+      throw refused('launch-changed', 'the shared desktop changed before delivery. Check the current launch and reconcile the pending chat.')
     }
     return client
   }
@@ -324,8 +376,16 @@ export function createDesktopExecutor(options = {}) {
         // a restarted entry re-sends the very same bytes.
         const launchPrompt = typeof request.prompt === 'string' && request.prompt !== '' ? request.prompt : `/sw-conduct ${node} [pipeline]\n`
         // From here on the create may have reached the service: an unknown, not a refusal.
+        await request.assertDispatchAllowed?.()
         checkCurrent(client)
-        request.assertDispatchAllowed?.()
+        // A host may lose the create receipt. Record the uncertainty before
+        // the write and never overwrite a concurrent or unreadable delivery.
+        const path = deliveryRecordPathOf(root, node)
+        mkdirSync(resolve(path, '..'), { recursive: true })
+        writeFileSync(path, JSON.stringify({
+          version: 1, dispatchId, at, node, cycle, workspaceRoot: root, threadCwd: chatCwd,
+          status: 'unknown', unknownAt: at, phase: 'create',
+        }), { flag: 'wx', mode: 0o600, flush: true })
         creationWritten = true
         const { threadId } = await createDesktopThread({
           session,
@@ -347,6 +407,7 @@ export function createDesktopExecutor(options = {}) {
           cycle,
           workspaceRoot: root,
           threadCwd: chatCwd,
+          pipeline: request.pipeline === true,
           projectId: target.projectId,
           projectName: target.projectName,
           threadId,
@@ -363,13 +424,18 @@ export function createDesktopExecutor(options = {}) {
           broadcastObserved: false,
           broadcastSeen: { started: false, named: false },
         }
-        writeDeliveryRecord(root, record)
+        // Preserve the thread id even if the launcher exits during the
+        // broadcast wait. Only the final observation is eligible for release.
+        writeDeliveryRecord(root, { ...record, status: 'unknown', phase: 'create', unknownAt: at })
         record.broadcastSeen.started = (await startedSeen) && startedEvent?.thread?.id === threadId
         record.broadcastSeen.named = (await namedSeen) && namedEvent?.threadId === threadId
           && (namedEvent?.threadName === name || namedEvent?.name === name)
         record.broadcastObserved = record.broadcastSeen.started && record.broadcastSeen.named
         if (record.broadcastObserved) record.broadcastAt = now()
         writeDeliveryRecord(root, record)
+        if (!record.broadcastObserved) {
+          throw unknownOut('broadcast-unconfirmed', 'the desktop did not confirm both broadcasts. Inspect the untouched chat with release-pending before retrying.')
+        }
         return {
           sessionId: threadId,
           host: DESKTOP_HOST_WORD,
@@ -516,6 +582,7 @@ export function createDesktopExecutor(options = {}) {
     threadCwd: chatCwd,
     prepare,
     release,
+    releasePending,
     checkPending,
     dispatch,
     sendDelivery,

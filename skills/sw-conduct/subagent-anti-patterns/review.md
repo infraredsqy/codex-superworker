@@ -1,8 +1,5 @@
 # Review Subagent 常见反模式
 
-> **Codex 第一阶段只读限定（就地适用）**：本文是上游动作/流程参考。全文所有上游写入（配置、台账、review/fix/run/report 等任何落盘）、建点/改图、派 subagent、执行循环（实施、核验、修复、复审或修复轮次）、提交或推送指令，无论是否带行尾标记「上游语义；Codex 第一阶段不执行/不开放」，在本阶段均不得执行；带标记的行只是就地重复同一限制。不得改用命令行、其他宿主、原生 subagent 工具、`git commit` 或 `git push` 代跑；只读查询与如实向用户汇报仍可用。
-
-
 开始复审前先对照检查。完整判据见 [`../subagent-prompts/review.md`](../subagent-prompts/review.md)，本文件仅列出症状与纠正信号。
 
 ## `conduct-review-fixes-code-itself` · 复审期间自行修改代码

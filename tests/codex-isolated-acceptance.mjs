@@ -619,12 +619,11 @@ try {
     throw new Error(`the pinned default model is not in the isolated reading's selectable list: ${JSON.stringify(isolatedReading.selectableModels)}`)
   }
 
-  // Selection preflight through Codex: the sample holds no explicit-model route on a reachable
-  // door-less machine, so the driving-host catalog check must pass read-only.
+  // The local catalog works, but this isolated profile has no shared desktop.
   const preflight = await codexCall('preflight', { word: 'cycle', args: ['preflight', 'demo'], cwd: workspace })
-  if (preflight.isError) throw new Error(`cycle preflight via Codex failed: ${preflight.text.slice(0, 400)}`)
-  if (!preflight.text.includes('PREFLIGHT: demo [ok]') || !preflight.text.includes('driving-host-catalog')) {
-    throw new Error(`cycle preflight via Codex did not answer a passing driving-host check: ${preflight.text.slice(0, 400)}`)
+  if (!preflight.isError || !preflight.text.includes('PREFLIGHT: demo [block]') ||
+      !preflight.text.includes('codex-desktop-unavailable') || !preflight.text.includes('model-unselected')) {
+    throw new Error(`cycle preflight via Codex missed the offline desktop or missing model: ${preflight.text.slice(0, 800)}`)
   }
 
   // Planning writes through Codex: the planning surface (line creation, batch node creation with
@@ -798,7 +797,7 @@ try {
     ['cycle add (coloring existing nodes)', { word: 'cycle', args: ['add', 'demo', ws.alphaId], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['node rm', { word: 'node', args: ['rm', ws.alphaId], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['docs smuggled onto a read', { word: 'dag', args: ['list'], cwd: workspace, docs: { x: { intention: 'no' } } }, 'smuggled write'],
-    ['grant payload smuggled onto a read', { word: 'plan', cwd: workspace, grant: { dispatcherId: 'codex-planning-entry', nodes: { x: { host: 'dsh', model: 'm' } }, maxConcurrent: 1 } }, 'smuggled whole-line authorization'],
+    ['grant payload smuggled onto a read', { word: 'plan', cwd: workspace, grant: { dispatcherId: 'codex-planning-entry', nodes: { x: { host: 'dsh', model: 'm' } }, maxConcurrent: 1 } }, 'unknown superworker argument'],
     ['settle dry-run', { word: 'settle', args: [ws.alphaId, '--dry-run'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
   ]
   for (const [label, args, expected] of refusals) {
@@ -810,7 +809,7 @@ try {
   // The restricted whole-line faces through real Codex: the preview reads honestly (no grant on
   // this line yet) and writes nothing; the word's help answers the plugin-authored page.
   const advancePreviewCodex = await codexCall('advance:preview', { word: 'advance', args: ['--cycle', 'demo', '--preview'], cwd: workspace })
-  if (advancePreviewCodex.isError || !advancePreviewCodex.text.includes('grant-missing')) {
+  if (advancePreviewCodex.isError || !advancePreviewCodex.text.includes('"preview"')) {
     throw new Error(`advance --preview via Codex did not read back honestly: ${advancePreviewCodex.text.slice(0, 300)}`)
   }
   const advanceHelpCodex = await codexCall('advance:help', { word: 'advance', help: true, cwd: workspace })
