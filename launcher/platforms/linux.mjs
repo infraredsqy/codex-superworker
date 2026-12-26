@@ -19,12 +19,28 @@ export const id = 'linux'
 export { createLaunchDir, defaultStateRoot, killTree }
 
 /**
- * Locate and validate the desktop entry from configuration. `config.entry.desktopFilePath`
- * must point at an existing `[Desktop Entry]` file carrying an Exec line; field codes are
- * stripped by the parser. A missing file, missing section or empty Exec refuses.
+ * Locate and validate the desktop entry from configuration. Two accepted shapes (mirroring the
+ * Windows adapter so a custom launch chain is first-class on every platform):
+ * - `config.entry.desktopFilePath` pointing at an existing `[Desktop Entry]` file with an Exec
+ *   line; field codes are stripped by the parser, and the executable is the parsed argv[0].
+ * - `config.entry.chainCommand` (a fully resolved bootstrap command) with the always-required
+ *   `config.entry.executablePath` (the desktop executable the peer check validates against).
+ * A missing file, missing section or empty Exec refuses.
  */
 export function locateEntry(config) {
   const entry = config?.entry ?? {}
+  const executablePath = typeof entry.executablePath === 'string' && entry.executablePath.trim() !== ''
+    ? resolve(entry.executablePath)
+    : null
+  if (Array.isArray(entry.chainCommand) && entry.chainCommand.length > 0) {
+    if (entry.chainCommand.some((part) => typeof part !== 'string' || part === '')) {
+      return { ok: false, reason: 'entry.chainCommand must be an array of non-empty argument strings' }
+    }
+    if (executablePath === null || !isAbsolute(executablePath) || !existsSync(executablePath) || !statSync(executablePath).isFile()) {
+      return { ok: false, reason: 'a custom launch chain must supply an existing executablePath for the desktop executable (used to validate the peer); refusing to guess' }
+    }
+    return { ok: true, executablePath, chainCommand: [...entry.chainCommand], workingDirectory: entry.workingDirectory ?? null }
+  }
   const desktopFilePath = typeof entry.desktopFilePath === 'string' && entry.desktopFilePath.trim() !== ''
     ? resolve(entry.desktopFilePath)
     : null

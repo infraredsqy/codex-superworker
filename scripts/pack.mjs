@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * Pack the runtime plugin artifact into a standalone directory: portable plugin.json, mcp.json,
- * local marketplace entry, the single-tool MCP server, vendored engine/plugins, synced skills and
- * the sync manifest. Development scripts, overlays and tests are intentionally excluded.
+ * local marketplace entry, the single-tool MCP server, vendored engine/plugins, synced skills,
+ * the sync manifest, the shared desktop launcher and the user-level installer. Development
+ * scripts, overlays and tests are intentionally excluded.
  *
  * The output directory is written safely: a fresh path is created, an empty one filled, and an
  * existing one accepted only when it is this plugin's own prior pack output (its sync-manifest.json
@@ -17,7 +18,7 @@ import { REPO_ROOT } from './host-adaptation.mjs'
 import { verifyManifest } from './lib/sync-core.mjs'
 
 const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md']
-const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'docs']
+const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'docs', 'launcher', 'install']
 /** The top-level entries a pack output owns (files and the roots of the copied trees). */
 const OUTPUT_OWNED_TOP = ['plugin.json', 'mcp.json', 'README.md', 'sync-manifest.json', '.agents', ...RUNTIME_DIRS]
 /** The top-level names those entries cover: their first path segment, directories included. */
@@ -91,7 +92,7 @@ function assertSafeOutputDirectory(out, root) {
   // (read from the checkout's own sources): a prior output may hold only those, the manifest's
   // managed files, and the runtime files — anything else inside is a stranger the pack refuses to
   // clear, naming it instead of deleting it.
-  for (const dirName of ['mcp', 'docs']) {
+  for (const dirName of ['mcp', 'docs', 'launcher', 'install']) {
     for (const rel of walkFiles(join(root, dirName))) ownedFiles.add(`${dirName}/${rel}`)
   }
   const manifestPath = join(out, 'sync-manifest.json')

@@ -11,7 +11,7 @@
 | `plugin-link.mjs` | 插件连接层：读受保护的本次启动记录 → 状态门（open 才可派单）→ 经既有 `mcp/desktop/transport+session` 加入共享服务 → `verifySameLaunch`（记录的 exe/版本/服务 PID 三重绑定）；`readLaunchEpoch` 供「建档 vs 发送」对比，桌面重开后旧确认作废。只复用既有节点操作，不新增 |
 | `platforms/common.mjs` | 跨平台件：本次标识、启动链/服务子进程环境剥离（SW_/CODEX_/OPENAI_/PLUGIN_/CHATGPT_/ELECTRON_/NODE_OPTIONS）+ 显式 CODEX_HOME、端点路径守卫、CLI 解析、启动记录 schema |
 | `platforms/win32.mjs` + `win32/DesktopLink.cs` | Windows 参考实现：私有目录 icacls 锁定当前用户（实测：CLI 拒绝非独占 ACL 的 CODEX_HOME/套接字路径）；命名管道（客户端 PID+可执行文件校验、首次对端锁定本次、仅原 PID 可重连）转私有 AF_UNIX；kill-on-close 作业对象托管服务（启动器/helper 硬死也回收）；进程句柄等待桌面退出 |
-| `platforms/darwin.mjs` / `linux.mjs` / `posix.mjs` | macOS/Linux 可测部分：应用包/.desktop 定位与 Exec 解析、直连私有 Unix 套接字端点、直接子进程的启动与退出通知。**未交付**：作业对象等价物（启动器被硬杀可能留下服务，优雅退出必回收）、原生桌面实机验收 |
+| `platforms/darwin.mjs` / `linux.mjs` / `posix.mjs` | macOS/Linux 可测部分：应用包/.desktop 定位与 Exec 解析、自定义启动链入口（与 Windows 适配器同形，两形态同权；自定义链须给桌面可执行文件路径供对端校验）、直连私有 Unix 套接字端点、直接子进程的启动与退出通知。**未交付**：作业对象等价物（启动器被硬杀可能留下服务，优雅退出必回收）、原生桌面实机验收 |
 
 ## 生命周期语义（与设计表一致）
 

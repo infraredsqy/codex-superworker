@@ -19,13 +19,29 @@ export const id = 'darwin'
 export { createLaunchDir, defaultStateRoot, killTree }
 
 /**
- * Locate and validate the desktop app bundle from configuration. `config.entry.appPath` is
- * required (never a baked-in path); the executable is the bundle's `Contents/MacOS/<name>`
- * unless an explicit `config.entry.executablePath` is given. Anything missing or outside the
- * bundle refuses — the launcher never guesses an app.
+ * Locate and validate the desktop app bundle from configuration. Two accepted shapes (mirroring
+ * the Windows adapter so a custom launch chain is first-class here too):
+ * - `config.entry.appPath` naming the .app bundle (never a baked-in path); the executable is
+ *   the bundle's `Contents/MacOS/<name>` unless an explicit `config.entry.executablePath` is
+ *   given. Anything missing or outside the bundle refuses.
+ * - `config.entry.chainCommand` (a fully resolved bootstrap command) with the always-required
+ *   `config.entry.executablePath`.
+ * The launcher never guesses an app.
  */
 export function locateEntry(config) {
   const entry = config?.entry ?? {}
+  const explicitExecutablePath = typeof entry.executablePath === 'string' && entry.executablePath.trim() !== ''
+    ? resolve(entry.executablePath)
+    : null
+  if (Array.isArray(entry.chainCommand) && entry.chainCommand.length > 0) {
+    if (entry.chainCommand.some((part) => typeof part !== 'string' || part === '')) {
+      return { ok: false, reason: 'entry.chainCommand must be an array of non-empty argument strings' }
+    }
+    if (explicitExecutablePath === null || !existsSync(explicitExecutablePath) || !statSync(explicitExecutablePath).isFile()) {
+      return { ok: false, reason: 'a custom launch chain must supply an existing executablePath for the desktop executable (used to validate the peer); refusing to guess' }
+    }
+    return { ok: true, executablePath: explicitExecutablePath, chainCommand: [...entry.chainCommand], workingDirectory: entry.workingDirectory ?? null, launchMode: 'direct' }
+  }
   const appPath = typeof entry.appPath === 'string' && entry.appPath.trim() !== '' ? resolve(entry.appPath) : null
   if (appPath === null || !isAbsolute(appPath)) {
     return { ok: false, reason: 'macOS entry configuration must supply an absolute appPath to the .app bundle; refusing to guess' }
@@ -33,9 +49,7 @@ export function locateEntry(config) {
   if (!existsSync(appPath) || !statSync(appPath).isDirectory() || !appPath.endsWith('.app')) {
     return { ok: false, reason: `the configured app bundle does not exist as a directory: ${appPath}` }
   }
-  const executablePath = typeof entry.executablePath === 'string' && entry.executablePath.trim() !== ''
-    ? resolve(entry.executablePath)
-    : join(appPath, 'Contents', 'MacOS', basename(appPath, '.app'))
+  const executablePath = explicitExecutablePath ?? join(appPath, 'Contents', 'MacOS', basename(appPath, '.app'))
   if (!existsSync(executablePath) || !statSync(executablePath).isFile()) {
     return { ok: false, reason: `the desktop executable was not found inside the bundle: ${executablePath}` }
   }
