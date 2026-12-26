@@ -5,7 +5,7 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "e07a7d6408baacc921ec939022d8d6d3e6643b31",
+    "commit": "8c3702027e4d28e5f5987963c4258144f935a6ff",
     "corePath": "packages/superworker-core"
   },
   "skills": [
