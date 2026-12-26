@@ -10,7 +10,7 @@
  * model on 127.0.0.1, no real inference, no user configuration touched.
  */
 import { execFile, spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createProxyTransport } from '../../mcp/desktop/transport.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
@@ -26,16 +26,21 @@ const EFFORT = 'low'
  * @returns {Promise<void>} throws on the first failed check
  */
 export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, userHome, packedEngine, evidence }) {
-  const lab = await startDesktopLab()
+  const lab = await startDesktopLab({ simulateLaunch: true })
   let surrogate = null
   let completionClient = null
   let reviewer = null
   try {
-    const facts = { startedAt: new Date().toISOString(), serverPid: lab.serverPid }
+    const facts = { startedAt: new Date().toISOString(), serverPid: lab.serverPid, simulatedLauncher: true }
+    const installed = join(lab.root, 'plugin')
+    cpSync(packed, installed, { recursive: true })
+    writeFileSync(join(installed, 'mcp', 'desktop-binding.json'), JSON.stringify({
+      stateRoot: lab.root, codexHome: lab.codexHome, exe: lab.exe,
+    }))
     // The packed plugin installed into the lab CODEX_HOME: the dispatched chat gets the plugin's
     // own MCP server, so its close-out runs through a second, independently spawned entry
     // process — the real two-process path.
-    const installMarketplace = spawnSync(exe, ['plugin', 'marketplace', 'add', packed, '--json'], { cwd: lab.workspace, env: lab.env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
+    const installMarketplace = spawnSync(exe, ['plugin', 'marketplace', 'add', installed, '--json'], { cwd: lab.workspace, env: lab.env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
     if (installMarketplace.status !== 0) throw new Error(`lab marketplace add failed: ${installMarketplace.stderr || installMarketplace.stdout}`)
     const installPlugin = spawnSync(exe, ['plugin', 'add', pluginId, '--json'], { cwd: lab.workspace, env: lab.env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
     if (installPlugin.status !== 0) throw new Error(`lab plugin add failed: ${installPlugin.stderr || installPlugin.stdout}`)
@@ -92,9 +97,9 @@ export async function runDesktopDeliveryAcceptance({ exe, packed, pluginId, user
 
     // Exercise the published stdio entry in a fresh process on each call.
     const desktopEntry = request => new Promise((resolve, reject) => {
-      const child = execFile(process.execPath, [join(packed, 'mcp', 'superworker-mcp.mjs')], {
+      const child = execFile(process.execPath, [join(installed, 'mcp', 'superworker-mcp.mjs')], {
         cwd: workspace, windowsHide: true, timeout: 30000,
-        env: { ...lab.env, SW_DESKTOP_SOCK: lab.sockPath, SW_CODEX_EXE: exe },
+        env: lab.env,
       }, (err, stdout) => {
         if (err) return reject(err)
         try { resolve(JSON.parse(stdout)) } catch (error) { reject(error) }

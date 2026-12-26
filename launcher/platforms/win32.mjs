@@ -54,6 +54,11 @@ export function currentUserSid() {
  * is given. Subdirectories created afterwards inherit the single ACE.
  */
 export function applyPrivateAcl(dir) {
+  // A newly created directory can belong to the Administrators group even
+  // with a user-only DACL. Only call this on a directory we just created.
+  const owner = spawnSync('icacls', [dir, '/setowner', '*' + currentUserSid()],
+    { encoding: 'utf8', windowsHide: true, timeout: 10000 })
+  if (owner.status !== 0) throw new Error('could not set the private launch directory owner to the current user')
   const acl = spawnSync('icacls', [dir, '/inheritance:r', '/grant:r', `*${currentUserSid()}:(OI)(CI)F`],
     { encoding: 'utf8', windowsHide: true, timeout: 10000 })
   if (acl.status !== 0) {
@@ -69,7 +74,7 @@ export function createLaunchDir(base, launchId) {
   // Short dir name: the socket path under it must fit the 104-char endpoint URL limit even
   // under the default state root; the full launchId lives in the record, not the path.
   const dir = join(base, `l-${launchId.slice(0, 8)}`)
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dir)
   applyPrivateAcl(dir)
   return dir
 }
@@ -251,7 +256,7 @@ export function splitQuotedArgs(tail) {
   return argv
 }
 
-function readShortcut(shortcutPath) {
+export function readShortcut(shortcutPath) {
   const query = `(New-Object -ComObject WScript.Shell).CreateShortcut('${shortcutPath.replace(/'/g, "''")}') | Select-Object TargetPath,Arguments,WorkingDirectory | ConvertTo-Json -Compress`
   const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
   if (result.status !== 0) {
@@ -304,8 +309,12 @@ export function locateEntry(config) {
   if (expected !== null && typeof expected === 'object') {
     for (const field of ['targetPath', 'arguments', 'workingDirectory']) {
       if (typeof expected[field] === 'string' && expected[field] !== link[field]) {
-        return { ok: false, reason: `the shortcut ${field} changed: ${JSON.stringify(link[field])} (expected ${JSON.stringify(expected[field])}); review before launching` }
+        return { ok: false, reason: `the shortcut ${field} changed; review the original entry before launching` }
       }
+    }
+    if (expected.argumentsSha256 !== undefined &&
+        createHash('sha256').update(link.arguments, 'utf8').digest('hex') !== String(expected.argumentsSha256).toLowerCase()) {
+      return { ok: false, reason: 'the shortcut arguments changed; review the original entry before launching' }
     }
     if (expected.fileHashes !== null && typeof expected.fileHashes === 'object') {
       for (const [path, wanted] of Object.entries(expected.fileHashes)) {
@@ -326,6 +335,36 @@ export function locateEntry(config) {
 
 export function buildLaunchChain({ entry, env }) {
   return { command: entry.chainCommand, workingDirectory: entry.workingDirectory ?? null, env }
+}
+
+// Opt-in only. The original bootstrap has already admitted this exact pipe peer.
+// Its command line remains local to the helper; only the single loopback endpoint
+// can leave the helper, and the value is never part of the launch record.
+export function desktopLoopbackProxy(pid) {
+  const fail = () => { throw new Error('cannot verify the desktop loopback proxy; no shared service was started') }
+  if (!Number.isSafeInteger(pid) || pid <= 0) fail()
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$cmd = (Get-CimInstance Win32_Process -Filter 'ProcessId=" + pid + "').CommandLine",
+    "if (!$cmd) { exit 1 }",
+    String.raw`$options = [regex]::Matches($cmd, '(?i)(?:^|\s)"?--proxy-server(?:=|\s+)"?([^"\s]+)"?(?=\s|$)')`,
+    "if ($options.Count -ne 1 -or [regex]::Matches($cmd, '(?i)--proxy-server').Count -ne 1) { exit 1 }",
+    "$endpoint = $options[0].Groups[1].Value",
+    "if ($endpoint -notmatch '^(?:http://)?(?:127[.]0[.]0[.]1|localhost):[0-9]{1,5}$') { exit 1 }",
+    "[Console]::Write($endpoint)",
+  ].join('\n')
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+    encoding: 'utf8', windowsHide: true, timeout: 10000,
+  })
+  if (result.status !== 0) fail()
+  return loopbackProxyEnv(result.stdout)
+}
+
+export function loopbackProxyEnv(endpoint) {
+  const match = /^(?:http:\/\/)?(127\.0\.0\.1|localhost):([1-9]\d{0,4})$/i.exec(endpoint)
+  if (!match || Number(match[2]) > 65535) throw new Error('expected one HTTP loopback proxy without credentials')
+  const proxy = 'http://' + match[1] + ':' + match[2]
+  return { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, ALL_PROXY: proxy, NO_PROXY: '127.0.0.1,localhost,::1' }
 }
 
 export const id = 'win32'

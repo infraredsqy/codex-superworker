@@ -21,8 +21,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { createConnection } from 'node:net'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -36,6 +35,7 @@ import {
   armDispatchGuard, buildTurnInput, createDesktopThread, dispatchOnce, readServiceIdentity,
 } from '../../mcp/desktop/dispatch.mjs'
 import { startMockModel } from './helpers/lab.mjs'
+import { controlCommand, readControlInfo, writeHome } from './helpers/launcher-control.mjs'
 
 const MODEL = 'gpt-6-luna'
 const EFFORT = 'low'
@@ -70,26 +70,6 @@ function cleanupRoot(root) {
   rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
 }
 
-/** The lab home: mock model provider pinned to the ephemeral port, offline-enforced. */
-function writeHome(codexHome, mockPort) {
-  mkdirSync(codexHome, { recursive: true })
-  writeFileSync(join(codexHome, 'config.toml'), [
-    'model = "gpt-6-luna"',
-    'model_provider = "mock"',
-    'model_reasoning_effort = "low"',
-    '[analytics]',
-    'enabled = false',
-    '[model_providers.mock]',
-    'name = "Local lab"',
-    `base_url = "http://127.0.0.1:${mockPort}/v1"`,
-    'wire_api = "responses"',
-    'request_max_retries = 0',
-    'stream_max_retries = 0',
-    'requires_openai_auth = false',
-    '',
-  ].join('\n'), 'utf8')
-}
-
 /**
  * Boot one launcher lab: temp launcher root, mock model, surrogate chain config. The launcher
  * itself uses the REAL platform adapter — on Windows that is the compiled pipe helper.
@@ -120,52 +100,6 @@ async function bootLab(label) {
     root, mock, codexHome, wsDir, controlInfo, config,
     launcher: new DesktopLauncher({ stateRoot: root, config }),
   }
-}
-
-/** The surrogate's control port + its own view of the service pid, read from its info file.
- * A reopen appends another CONTROL line: `controlIndex` selects the generation, and the READY
- * must be one written after it. */
-async function readControlInfo(infoPath, { timeoutMs = 20000, controlIndex = 0 } = {}) {
-  const startedAt = Date.now()
-  for (;;) {
-    if (existsSync(infoPath)) {
-      const text = readFileSync(infoPath, 'utf8')
-      const failure = /^DIAL-FAILED (.+)$/m.exec(text)
-      if (failure !== null) throw new Error(`the surrogate dial failed: ${failure[1]}`)
-      const badUrl = /^BAD-URL (.+)$/m.exec(text)
-      if (badUrl !== null) throw new Error(`the surrogate rejected the launch URL: ${badUrl[1]}`)
-      const controls = [...text.matchAll(/^CONTROL (\d+)$/gm)]
-      const readies = [...text.matchAll(/^READY (\d+)$/gm)]
-      if (controls.length > controlIndex) {
-        const control = controls[controlIndex]
-        const readyAfter = readies.find((ready) => ready.index > control.index)
-        if (readyAfter !== undefined) {
-          return { port: Number(control[1]), readyPid: Number(readyAfter[1]) }
-        }
-      }
-    }
-    if (Date.now() - startedAt > timeoutMs) throw new Error(`the surrogate control info never appeared: ${infoPath}`)
-    await sleep(100)
-  }
-}
-
-/** One command to the surrogate's control port; resolves its single reply line. */
-function controlCommand(port, command, { timeoutMs = 5000 } = {}) {
-  return new Promise((resolveCommand, rejectCommand) => {
-    const client = createConnection({ host: '127.0.0.1', port })
-    let buffer = ''
-    const timer = setTimeout(() => { client.destroy(); rejectCommand(new Error(`control command timed out: ${command}`)) }, timeoutMs)
-    client.on('data', (chunk) => {
-      buffer += chunk.toString('utf8')
-      if (buffer.includes('\n')) {
-        clearTimeout(timer)
-        client.destroy()
-        resolveCommand(buffer.split('\n')[0].trim())
-      }
-    })
-    client.on('error', (error) => { clearTimeout(timer); rejectCommand(error) })
-    client.on('connect', () => client.write(`${command}\n`))
-  })
 }
 
 /** A launcher-independent service (the isolation witness): direct spawn, real app-server. */
@@ -228,6 +162,11 @@ function killTree(pid) {
 
 test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/recover, true exit recycles, control service isolated', async () => {
   const lab = await bootLab('life')
+  if (process.platform === 'win32') {
+    // Simulate the endpoint chosen by a custom bootstrap after it admitted the desktop.
+    lab.config.entry.chainCommand.push('--proxy-server=127.0.0.1:2')
+    lab.config.service.desktopLoopbackProxy = true
+  }
   const sessions = []
   let control = null
   let reopened = null
@@ -248,6 +187,9 @@ test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/rec
     assert.equal(info.readyPid, record.service.pid, 'the surrogate confirmed this launchs service pid')
     assert.equal(typeof record.desktop.pid, 'number', 'the validated desktop peer pid is recorded')
     if (process.platform === 'win32') {
+      for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY']) assert.equal(launcher._serviceEnv[key], 'http://127.0.0.1:2')
+      assert.equal(launcher._serviceEnv.NO_PROXY, '127.0.0.1,localhost,::1')
+      assert.equal(JSON.stringify(record).includes('127.0.0.1:2'), false)
       assert.match(record.endpoints.pipeName, /^swd-[0-9a-f]{32}$/)
       assert.match(record.endpoints.desktopUrl, /^ws\+unix:\/\/localhost\/\/\.\\pipe\\swd-[0-9a-f]{32}:\/rpc$/)
     }
@@ -318,6 +260,7 @@ test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/rec
     await launcher.waitUntilState('open')
     const reverified = await openVerifiedDesktopClient({ stateRoot: lab.root, clientName: 'lab-reverified' })
     assert.equal(reverified.ok, true, reverified.reason)
+    assert.notEqual(reverified.epoch, dispatcher.epoch)
     const binding = await verifySameLaunch({ session: reverified.session, record: reverified.record })
     assert.equal(binding.ok, true, binding.reason)
     assert.equal(binding.pid, record.service.pid)

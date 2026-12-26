@@ -54,6 +54,10 @@
 
 如果缺少 `diagnostics/`、`AGENTS.md` 或 `INSTALL.md`，请停下来向提供发布件的人确认打包是否完整；不要从开发机或网上临时拼凑文件。
 
+原始发布件不得包含 `mcp/desktop-binding.json`。这份本机绑定由安装器生成，仅随安装副本和插件缓存使用。若预览发现包内已有绑定，请换回原始发布件。
+
+当前只有 Windows 可以进入共享桌面现场验收。macOS 和 Linux 的直连适配器尚未向启动器报告桌面对端到达，冷启动会超时。请勿把平台样例通过当作可用证明。
+
 ## 4. 预检（零写入）
 
 ### 4.1 检查基础运行环境
@@ -105,16 +109,17 @@ node install/install.mjs preview `
 - `--root <dir>`：自定义用户级产品根（不传则使用平台默认安装根）。
 - `--entry-workdir <dir>`：启动链的工作目录。
 - `--codex-exe <path>`：显式指定 Codex 可执行文件。
-- `--codex-home <dir>`：显式指定 Codex 配置目录（目录必须已存在；**当前请务必显式传入，不要省略**）。缺省只取 `CODEX_HOME` 环境变量，否则用用户主目录本身——**不会拼接 `.codex`**；若未设 `CODEX_HOME` 且省略此参数，会把整个用户主目录当作 `codexHome` 写入 `config/launcher.json` 并注册插件。在确认 `CODEX_HOME` 已指向正确目录之前，每次 `preview`/`install` 都应显式传入 `--codex-home`。
+- `--codex-home <dir>` 指定已有配置目录。省略时优先使用 `CODEX_HOME`，未设置则使用用户主目录下的 `.codex`。核对预览中的 `codex.codexHome` 和 `codex.exe` 与日常环境相符，安装、桌面和服务会共用这份配置。
+- `--desktop-loopback-proxy` 仅适用于 Windows。若原启动脚本单独给桌面传递本机 HTTP 代理，预览和安装命令都要加这个开关。安装器仅保存开关，启动时再核验桌面身份并读取它唯一的 `--proxy-server=127.0.0.1:<端口>` 或 `--proxy-server=localhost:<端口>`，允许显式 `http://` 前缀。只接受无凭据的本地 HTTP 代理。服务进程的 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY` 使用该地址，`NO_PROXY` 为 `127.0.0.1,localhost,::1`。缺失、重复、无法核验或形态不符时拒绝启动服务。
 
-> **小提示**：`install/install.mjs --help` 中的选项文案只写了 `.lnk`，但代码按平台将 `--entry-shortcut` 自动映射为：Windows → `shortcutPath`（`.lnk`）、macOS → `appPath`（`.app`）、Linux → `desktopFilePath`（`.desktop`）。
+默认情况下桌面启动链和服务继承共同父进程的代理环境。启动脚本在子进程内的改动无法传回父进程。无法确认原代理策略时停下核对，不要绕过网络检查，也不要把代理值或凭据写进 `--entry-chain`。
 
 ### 4.4 核对预览结果与保留原启动策略
 
 把 `preview --json` 的以下字段向用户汇报并请求确认：
 
 - `permissions`：将创建的产品根、首启时锁定的私有状态目录 `<root>/state`、新建的单个共享入口路径，以及将注册插件的 `codexHome`。
-- `entryValidation`：是否通过启动器自身的 `locateEntry` 校验。**原入口只读校验**——如果原入口有代理、网络检查脚本或启动参数，共享启动器会原样沿用原启动链，不会绕过或改写它们；如果原入口缺失、被修改或校验被拒绝，原因会原样出现在 `wouldRefuse` 中，**严禁绕过**。
+- `entryValidation` 显示原入口的只读校验结果。Windows 安装时记录快捷方式目标、工作目录、参数摘要和直接引用的已识别脚本摘要。之后预览、重装及启动会核对这些信息。若有变化，请先复核原入口。间接调用的脚本仍需单独核对。原有启动检查必须保留。
 - `currentReferences`：已扫描到的现有入口引用（按开始菜单 / 任务栏固定 / 用户自建分类）。
 - `recoveryPending`：如果为 `true`，说明存在上次中断的升级切换记录，按第 9 节先跑 `recover`，不要把它当成陌生文件。
 - `wouldRefuse`：**必须为空**才能继续安装。
@@ -145,6 +150,7 @@ node install/install.mjs install `
 
 ```text
 <root>/app/                    打包产物整树（插件市场源 + 启动器 + 安装器）
+<root>/app/mcp/desktop-binding.json  本机的状态目录、Codex 配置目录和 CLI 绝对路径
 <root>/config/launcher.json    启动器配置（platform、codexHome、入口信息）
 <root>/bin/                    入口辅助文件（Windows 下为隐藏启动的 open-desktop.vbs）
 <root>/state/                  启动器状态根（首启时由启动器建立私有目录并锁当前用户）
@@ -154,7 +160,7 @@ node install/install.mjs install `
 
 补充说明：
 
-- **幂等重装**：用相同摘要的发布件重复运行 `install`，只会校验 `app/` 树、修复缺失的自建入口、复验注册，绝不复制多个入口。若 `app/` 出现改动或根目录含陌生文件，重装始终拒绝且不读取 `--purge-drift`（需按第 1 节先确认是否执行 `uninstall --purge-drift`）。
+- **幂等重装**沿用原启动策略并校验 `app/` 树、修复缺失的自建入口和复验注册。更换配置目录、CLI 或代理模式请重新审阅安装方案，重装无法就地改绑。重装遇到用户改动或陌生文件时会拒绝，清理前先按第 1 节核对。
 - **不同版本**：如果 `<root>` 已装有另一份构建，`install` 会拒绝并提示改走 `upgrade`。
 - **插件注册状态检查**：运行 `codex plugin list --json`，确认 `codex-superworker@superworker-local` 为 `installed=true, enabled=true`。如果安装了自定义 `--codex-home`，查询时带上相同的 `CODEX_HOME`。
 
@@ -285,7 +291,7 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
      ```
 
    - 如果 `recover` 返回 `action: "refused"`（无法解释的文件系统状态）或警告存在无 journal 的陌生 `staging-*` / `app-backup-*`：立刻停手，原样交给用户人工检查，不要强删。**注意：`recover` 返回拒绝态（`ok: false, action: "refused"`）时 CLI 进程退出码仍为 `0`**，务必检查 `--json` 输出中的 `ok` 与 `action` 字段，切勿只看退出码 `0` 判断恢复成功。
-   - 如果换装已完成但插件注册刷新失败，台账会把注册标为 `pending`：修复 Codex CLI 可用性后，用**同一个新版发布件**重跑一次 `install` 以触发注册刷新；因 `install` 在进入同摘要幂等重装分支前仍会校验入口与配置参数，重跑时需同时带上原安装时的 `--root`（若自定义）、`--entry-shortcut`（或 `--entry-chain`）、`--entry-exe`，以及必要的 `--codex-home`（与用于通过前置校验的 `--codex-exe`）。**注意当前实作的两项限制**：① 同摘要重装分支调用 `refreshRegistration` 时**未传入本次 CLI 的 `--codex-exe`**，仅读取台账中既有的 `manifest.registration.codexExe ?? null`（若原记录为已失效的绝对路径，新传 `--codex-exe` 无法覆盖它；若原记录为裸名称 `"codex"`，会被 `resolve("codex")` 解析为相对当前目录的路径；仅当原记录为空时才回退 `SW_CODEX_EXE` / `PATH` / 安装目录探测）；② 即便 `refreshRegistration` 再次失败并保持 `state: "pending"`，该分支仍返回 `ok: true` 且退出码为 `0`。重跑后**务必核对输出中的 `registration.state === "registered"`**（或运行 `codex plugin list --json` 确认已安装且启用），切勿仅凭退出码 `0` 判断注册已修复。
+   - 如果换装完成但插件注册刷新失败，台账会把注册标为 `pending`。修复原 Codex CLI 后，使用同一个新版发布件和原安装参数重新运行 `install`，包括原有的 `--desktop-loopback-proxy` 选择。核对 `registration.state` 为 `registered`，再用 `codex plugin list --json` 确认插件已启用。重装即使仍为 `pending` 也可能返回退出码 `0`。
 3. 升级完成后，重新打开共享入口并按第 8 节重跑诊断（注意：若新版本变更了 `codex-cli` 或 `codex-app-tools` 版本，需按第 2 节重新核验兼容性）。
 
 ## 10. 卸载与恢复日常使用

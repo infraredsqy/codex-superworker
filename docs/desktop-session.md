@@ -53,11 +53,11 @@
 
 `mcp/desktop/executor.mjs` 把本库封装成管线执行器（`createDesktopExecutor`），由公共入口在授权派发时按节点路由的宿主词调用：路由在 `codex`（驱动宿主）的已认领节点走**两步桌面交付**；`dsh` 路由仍走 `mcp/dsh/`（见 [dsh-dispatch.md](dsh-dispatch.md)）。
 
-1. **Create（引擎认领内调用 `dispatch`）**：连接共享服务（proxy 传输，`codexHome` 钉死）→ 工作区关联核验（聊天目录=台账根本身或其正确关联工作树）→ 项目唯一命中 → 显式模型+档位（服务目录判定，不回退）→ 显式已安装指挥技能（`codex-superworker:sw-conduct`，插件归属与文件存在性核验）→ 严格参数建会话并命名（`SuperWorker - <标题或短id>`）→ **写交付记录**（`.superworker/meta/desktop-delivery/<节点>.json`：dispatchId、threadId、project、模型/档位/技能、状态）→ 在**自己这条同服务连接上**等待 `thread/started` + 命名广播（观察结果如实记录 `broadcastObserved`）。此步**不发任何模型请求**。
-2. **Send（入口在 `--visible` 时调用 `sendDelivery`）**：门序=记录状态 `created-pending-visible` → `--visible`（用户确认侧栏可见后的显式旗标）→ `broadcastObserved` 为真 → 技能文件仍在 → `confirmIdle`（idle、项目/cwd/模型/档位/名称未漂移、零轮次、零排队、无 goal）→ **铸造本轮有效交付令牌，恰好一次 `turn/start`**（文本=引擎启动材料原文+交付块[含令牌与收尾指令]，输入挂显式技能元素）→ 确认轮次 id 后按 `sent` 落记录。确认不了的提交是 `unknown`：记录带上在途令牌哈希与提示指纹，入口写 relay-fault，**绝不重发**。
+1. **Create** 在引擎认领前，入口先从安装副本读取绑定并核对共享服务。认领后复用同一条已验证的连接，依次完成工作区关联核验（聊天目录=台账根本身或其正确关联工作树）→ 项目唯一命中 → 显式模型+档位（服务目录判定，不回退）→ 显式已安装指挥技能（`codex-superworker:sw-conduct`，插件归属与文件存在性核验）→ 严格参数建会话并命名（`SuperWorker - <标题或短id>`）→ **写交付记录**（`.superworker/meta/desktop-delivery/<节点>.json`：dispatchId、threadId、project、模型/档位/技能、状态）→ 在**自己这条同服务连接上**等待 `thread/started` + 命名广播（观察结果如实记录 `broadcastObserved`）。此步**不发任何模型请求**。
+2. **Send（入口在 `--visible` 时调用 `sendDelivery`）**：门序=记录状态 `created-pending-visible` → `--visible`（用户确认侧栏可见后的显式旗标）→ `broadcastObserved` 为真 → 技能文件仍在 → 本次启动、桌面连接和服务身份仍与建档时相同 → `confirmIdle`（idle、项目/cwd/模型/档位/名称未漂移、零轮次、零排队、无 goal）→ **铸造本轮有效交付令牌，恰好一次 `turn/start`**（文本=引擎启动材料原文+交付块[含令牌与收尾指令]，输入挂显式技能元素）→ 确认轮次 id 后按 `sent` 落记录。确认不了的提交是 `unknown`：记录带上在途令牌哈希与提示指纹，入口写 relay-fault，**绝不重发**。
 3. **Close-out（执行宿主侧）**：被派聊天按提示里的令牌经唯一工具先 `handoff` 再 `settle` 自己那个节点；入口的 `handoff`/`settle` 词**只**在 `delivery: { token }` 与工作区交付记录的哈希匹配时放行——无令牌、错令牌、其他节点、其他工作区一律拒绝，引擎自身的二次结算拒绝保持原样。
 
-正式路径**不装**断线中断/退出杀服务逻辑：发送后桌面、派发连接或插件进程退出，仍在运行的宿主继续执行（spec 最新决定，取代节点③「断连即停」）；`armDispatchGuard` 等保护仍保留在库与实验室里作实验能力。请求 ID 不保证宿主去重——去重靠引擎按节点认领与 started 记号；服务退出留下的 `interrupted` 不能断言用户主动停止（记录只记 `sent`，不记「用户停止」）。
+派发客户端和插件退出不会停止已接单的任务。桌面主进程真正退出时，启动器会回收专属服务，进行中的任务可能中断。实验用的退出保护不参与正式派发。按节点认领和发送前的独占写入防止重复发送。仅凭服务退出后的 `interrupted` 无法判断是用户手停。
 
 ## 隔离实验室与测试（tests/desktop/）
 
@@ -79,10 +79,10 @@ node --test --test-force-exit tests/desktop/session.test.mjs tests/desktop/dispa
 
 环境：`SW_CODEX_EXE`（可选，缺省按 PATH 与 `%LOCALAPPDATA%\OpenAI\Codex\bin` 探测）；`SW_DESKTOP_ISOLATION_ROOT`（可选，隔离根须短路径——命名管道名上限 104 字符）。桌面专项测试独立运行。并发、发送中断和工作树回归纳入默认测试。
 
-## 现场验收前仍待验证（不要据本库宣称已证）
+## 实测范围与待验事项
 
 - **真实可见性**：替身确认是模拟门；入口生产门的组合是「用户 `--visible` 显式旗标 + 同服务广播观察」——真实桌面上新聊天是否进入侧栏、当前会话是否保持选中，仍须用户现场确认。
-- **共享服务套接字位置**：生产缺省已接线——`CODEX_HOME`（环境设了就用）否则 `<用户主目录>/.codex` 下的 `app-server-control/app-server-control.sock`（`SW_DESKTOP_SOCK` 可整路覆盖）；该缺省只是探测路径，真实桌面自启服务的实际套接字、握手与 `codexHome` 一致性待现场核验。
+- **安装与连接**。安装器在安装副本中生成 `mcp/desktop-binding.json`，由 Codex 随插件一起缓存。插件只使用其中指定的 CLI、配置目录和启动状态目录。每次冷启动的私有端点由启动器记录。桌面断连时暂停派发，重连或重开后拒绝旧确认，需要先核对原聊天与节点。无有效绑定时，规划和 DSH 仍可用。
 - **沙箱与审批**：真实桌面能否对派发线程自动 `resume` 并显示审批弹窗、用户可否同意或拒绝、拒绝后无越权执行——现场核验；审批协议面已探针核证（见「桌面派发的目录、权限与确认」）。
 - **手停语义**：用户亲手停止、停止后同轮中断、桌面回空闲、无续跑——现场双人核对；服务被杀后残留的 `interrupted` 状态只能算待核对。
 - **原生桌面工具兼容性**：共享服务下 `codex_app` 的注册、可列工具与实际调用已按三态判据核证为不可用（安装件在位；注册需桌面注入的管道环境变量且默认关闭），判据与复跑见 `experiments/native-compat/RESULTS.md`。本库不宣称兼容，也不为兼容引入第二条派发路径。

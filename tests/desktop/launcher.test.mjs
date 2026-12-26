@@ -19,7 +19,7 @@ import { EventEmitter, once } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { DesktopLauncher, POINTER_NAME, RECORD_NAME, LOCK_NAME } from '../../launcher/desktop-launcher.mjs'
 import {
-  describeLaunch, dispatchAvailability, epochChanged, readLaunchEpoch, readLaunchPointer,
+  describeLaunch, dispatchAvailability, epochChanged, inspectInstalledLaunch, readDesktopBinding, readLaunchEpoch, readLaunchPointer,
   readLaunchRecord, verifySameLaunch,
 } from '../../launcher/plugin-link.mjs'
 import { acquireLock } from '../../launcher/lock.mjs'
@@ -28,7 +28,7 @@ import {
   newLaunchId, probeExeVersion, serializeRecord, serviceCommand,
 } from '../../launcher/platforms/common.mjs'
 import {
-  createLaunchDir as win32CreateLaunchDir, locateEntry as win32LocateEntry,
+  desktopLoopbackProxy, loopbackProxyEnv, createLaunchDir as win32CreateLaunchDir, locateEntry as win32LocateEntry,
   openBridge as win32OpenBridge, splitQuotedArgs, watchHelperReady as win32WatchHelperReady,
 } from '../../launcher/platforms/win32.mjs'
 import { parseDesktopEntryFile, parseDesktopExec } from '../../launcher/platforms/posix.mjs'
@@ -453,6 +453,76 @@ if (process.platform === 'win32') {
   })
 }
 
+test('installation binding: refuse stale launches, changed desktops and path substitution before spawning a proxy', () => {
+  const root = makeRoot('bind')
+  try {
+    const path = join(root, 'binding.json')
+    const binding = { stateRoot: root, codexHome: root, exe: process.execPath }
+    assert.equal(readDesktopBinding(path).ok, false)
+    writeFileSync(path, JSON.stringify({ ...binding, exe: 'codex' }))
+    assert.equal(readDesktopBinding(path).ok, false)
+    writeFileSync(path, JSON.stringify(binding))
+    assert.deepEqual(readDesktopBinding(path).binding, binding)
+    assert.equal(inspectInstalledLaunch(binding).code, 'no-launcher')
+    const launchId = newLaunchId()
+    const dir = join(root, 'l-' + launchId.slice(0, 8))
+    mkdirSync(dir)
+    const pointer = { launchId, dir, pid: process.pid }
+    writeFileSync(join(root, POINTER_NAME), JSON.stringify({ ...pointer, dir: root }))
+    assert.equal(inspectInstalledLaunch(binding).code, 'bad-pointer')
+    writeFileSync(join(root, POINTER_NAME), JSON.stringify(pointer))
+    const record = initialLaunchRecord({
+      launchId, launcherPid: process.pid, platform: process.platform, codexHome: root,
+      sockPath: join(dir, 'rpc.sock'), service: { exe: process.execPath, version: 'v-test' },
+    })
+    record.state = 'open'
+    record.service.pid = process.pid
+    record.desktop = { pid: process.pid, connectionId: launchId }
+    const publish = patch => writeFileSync(join(dir, RECORD_NAME), serializeRecord({ ...record, ...patch }))
+    publish({})
+    const current = inspectInstalledLaunch(binding)
+    assert.equal(current.ok, true)
+    for (const patch of [
+      { endpoints: { sockPath: join(root, 'rpc.sock') } },
+      { codexHome: dir }, { launcherPid: -1 },
+      { desktop: { ...record.desktop, pid: -1 } },
+      { service: { ...record.service, exe: join(root, 'unknown') } },
+    ]) {
+      publish(patch)
+      assert.equal(inspectInstalledLaunch(binding).code, 'launch-mismatch')
+    }
+    publish({ state: 'desktop-lost' })
+    assert.equal(inspectInstalledLaunch(binding, current.identity).code, 'desktop-lost')
+    publish({ desktop: { ...record.desktop, connectionId: newLaunchId() } })
+    assert.equal(inspectInstalledLaunch(binding, current.identity).code, 'launch-changed')
+    assert.equal(inspectInstalledLaunch(binding).ok, true)
+  } finally { cleanupRoot(root) }
+})
+
+test('loopback proxy accepts a single HTTP local endpoint without credentials or path', () => {
+  for (const endpoint of ['http://localhost:80', '127.0.0.1:7777']) {
+    const env = loopbackProxyEnv(endpoint)
+    assert.equal(env.ALL_PROXY, env.HTTP_PROXY)
+    assert.equal(env.HTTPS_PROXY, env.HTTP_PROXY)
+    assert.equal(env.NO_PROXY, '127.0.0.1,localhost,::1')
+  }
+  for (const endpoint of ['localhost:65536', 'localhost:0', 'local.test:80', '127.0.0.1:80/', 'http://user:secret@localhost:80', 'https://localhost:80']) {
+    assert.throws(() => loopbackProxyEnv(endpoint), /expected one HTTP loopback/)
+  }
+})
+
+test('Windows loopback proxy is read only from the designated peer and errors omit argument values',
+  { skip: process.platform !== 'win32' }, async () => {
+    for (const args of [['--proxy-server=127.0.0.1:1'], ['--proxy-server=local.test:42'], ['--proxy-server=localhost:1', '--proxy-server=localhost:2']]) {
+      const peer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 20000)', '--', ...args], { windowsHide: true, stdio: 'ignore' })
+      try {
+        await once(peer, 'spawn')
+        if (args[0].endsWith('127.0.0.1:1')) assert.equal(desktopLoopbackProxy(peer.pid).HTTP_PROXY, 'http://127.0.0.1:1')
+        else assert.throws(() => desktopLoopbackProxy(peer.pid), error => /cannot verify/.test(error.message) && !error.message.includes('local.test'))
+      } finally { peer.kill() }
+    }
+  })
+
 test('plugin gate: pointer/record/epoch/availability refusals name the reason', () => {
   const root = makeRoot('gate')
   try {
@@ -564,9 +634,11 @@ test('state machine: cold start to open, duplicate refused with one service, dro
     assert.match(shared.serviceArgs[0].args[2], /unix:\/\//)
 
     // Connection parameters live only in this tree; global scope stays clean.
+    assert.equal(shared.chainEnv.CODEX_HOME, join(root, 'home'))
+    assert.equal(shared.chainEnv.CODEX_HOME, shared.serviceArgs[0].env.CODEX_HOME)
     assert.match(shared.chainEnv.CODEX_APP_SERVER_WS_URL, /^ws\+unix:\/\//)
     for (const key of Object.keys(shared.chainEnv)) {
-      if (key === 'CODEX_APP_SERVER_WS_URL') continue
+      if (key === 'CODEX_APP_SERVER_WS_URL' || key === 'CODEX_HOME') continue
       assert.match(key, /^(?!SW_|DSH_|SUPERWORKER_|OPENAI_|CODEX_|PLUGIN_|CHATGPT_|ELECTRON_|NODE_OPTIONS$)/i, `chain env must not carry ${key}`)
     }
     assert.equal(process.env.CODEX_APP_SERVER_WS_URL, undefined)
@@ -593,6 +665,7 @@ test('state machine: cold start to open, duplicate refused with one service, dro
     await launcher.waitUntilState('open')
     assert.deepEqual(dispatchAvailability(launcher.record).code, 'open')
 
+    assert.notEqual(readLaunchEpoch({ stateRoot: root }).epoch, loaded.epoch)
     // True desktop exit: recycle everything of this launch, release the lock.
     shared.bridge.emit('desktop-exited 4242')
     await launcher.waitUntilState('closed')

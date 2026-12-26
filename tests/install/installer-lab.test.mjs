@@ -26,26 +26,16 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveCodexExe } from '../../launcher/platforms/common.mjs'
+import { makeLabEnv } from '../desktop/helpers/lab.mjs'
 import { PLUGIN_ID } from '../../install/install.mjs'
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 /** Resolve the real Codex executable the way the product does (no guessing beyond it). */
 function resolveCodex() {
-  if (process.env.SW_CODEX_EXE) return process.env.SW_CODEX_EXE
-  const onPath = spawnSync('codex', ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
-  if (!onPath.error && onPath.status === 0) return 'codex'
-  const binRoot = join(process.env.LOCALAPPDATA ?? homedir(), 'OpenAI', 'Codex', 'bin')
-  if (existsSync(binRoot)) {
-    const candidates = []
-    for (const entry of readdirSync(binRoot, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const exe = join(binRoot, entry.name, 'codex.exe')
-      if (existsSync(exe)) candidates.push({ exe, mtime: 0 })
-    }
-    if (candidates.length > 0) return candidates[0].exe
-  }
-  return null
+  if (process.platform !== 'win32') return null
+  try { return resolveCodexExe() } catch { return null }
 }
 
 const codexExe = resolveCodex()
@@ -73,7 +63,10 @@ before(async () => {
   codexHome = join(base, 'codex-home')
   root = join(base, 'root')
   mkdirSync(codexHome, { recursive: true })
-  env = { ...process.env, APPDATA: join(base, 'appdata'), USERPROFILE: join(base, 'home'), HOME: join(base, 'home'), CODEX_HOME: codexHome }
+  env = makeLabEnv({ userHome: join(base, 'home'), codexHome })
+  env.SW_CODEX_EXE = codexExe
+  env.ALL_PROXY = env.HTTPS_PROXY
+  for (const dir of [env.HOME, env.LOCALAPPDATA]) mkdirSync(dir, { recursive: true })
   // The original entry: a REAL .lnk in the isolated Start Menu, targeting this node (never launched).
   originalEntry = join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Codex.lnk')
   createShortcut(originalEntry, process.execPath, '', base)
@@ -139,7 +132,16 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   plugin.version = '9.8.8-next'
   writeFileSync(pluginPath, `${JSON.stringify(plugin, null, 2)}\n`, 'utf8')
 
-  const installArgs = ['install', '--root', root, '--entry-shortcut', originalEntry, '--entry-exe', process.execPath, '--codex-home', codexHome]
+  const entryArgs = ['--root', root, '--entry-shortcut', originalEntry, '--entry-exe', process.execPath, '--codex-home', codexHome, '--desktop-loopback-proxy']
+  const installArgs = ['install', ...entryArgs]
+  const originalBefore = readFileSync(originalEntry)
+  // Failure during a crash probe used to write the shortcut before discovering
+  // the configured CLI did not exist. Check the menu and home in our own profile.
+  const bad = runCli([...installArgs, '--codex-exe', join(base, 'absent.exe')], { crashAfter: 'switch-new' })
+  assert.notEqual(bad.status, 0)
+  assert.match(bad.stderr + bad.stdout, /could not verify the configured Codex CLI version/)
+  assert.equal(existsSync(root), false)
+  assert.deepEqual(readdirSync(dirname(originalEntry)), ['Codex.lnk'])
   // 2. Real install: exit 0, manifest written, REAL Start-Menu shortcut on disk, plugin registered.
   const installed = runCli(installArgs)
   assert.equal(installed.status, 0, installed.stderr || installed.stdout)
@@ -149,6 +151,20 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   assert.equal(manifest.version, '0.1.0')
   assert.equal(manifest.registration.state, 'registered')
   assert.equal(manifest.registration.marketplaceOwned, true, 'this install added the marketplace itself')
+  const config = JSON.parse(readFileSync(installResult.launcherConfigPath, 'utf8'))
+  assert.equal(config.service.desktopLoopbackProxy, true)
+  assert.equal(config.service.exe, manifest.registration.codexExe)
+  assert.equal(config.entry.expected.targetPath.toLowerCase(), process.execPath.toLowerCase())
+  assert.match(config.entry.expected.argumentsSha256, /^[0-9a-f]{64}$/)
+  assert.equal(config.entry.expected.arguments, undefined)
+  assert.equal(manifest.entry.chainCommand, undefined)
+  const checkCacheBinding = (record) => {
+    const expected = { stateRoot: join(root, 'state'), codexHome, exe: config.service.exe }
+    for (const plugin of [join(root, 'app'), record.registration.installedPath]) {
+      assert.deepEqual(JSON.parse(readFileSync(join(plugin, 'mcp', 'desktop-binding.json'), 'utf8')), expected)
+    }
+  }
+  checkCacheBinding(manifest)
   const entryPath = installResult.entry.path
   assert.equal(existsSync(entryPath), true, 'the real Start-Menu shortcut must exist on disk')
   assert.match(entryPath, /SuperWorker Desktop\.lnk$/)
@@ -158,7 +174,7 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   assert.equal(listed?.version, '0.1.0')
 
   // The original entry is untouched by install.
-  const originalBefore = readFileSync(originalEntry)
+  assert.deepEqual(readFileSync(originalEntry), originalBefore)
 
   // 3. Second install of the same build: idempotent, still exactly one shortcut.
   const again = runCli(installArgs)
@@ -167,10 +183,14 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   assert.equal(readdirSync(dirname(entryPath)).filter((name) => name === 'SuperWorker Desktop.lnk').length, 1)
 
   // 4. Real preview: read-only, reports the created entry as a start-menu reference.
-  const preview = runCli(['preview', '--root', root, '--entry-shortcut', originalEntry, '--entry-exe', process.execPath, '--codex-home', codexHome])
+  const preview = runCli(['preview', ...entryArgs])
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
   const previewOut = parseCliJson(preview.stdout)
   assert.equal(previewOut.installed?.version, '0.1.0')
+  assert.match(previewOut.permissions.join(' '), /HTTP loopback/)
+  assert.deepEqual(previewOut.wouldRefuse, [])
+  const changedPolicy = runCli(['preview', ...entryArgs.slice(0, -1)])
+  assert.match(parseCliJson(changedPolicy.stdout).wouldRefuse.join(' '), /--desktop-loopback-proxy setting/)
   assert.ok(previewOut.currentReferences.some((entry) => entry.kind === 'start-menu' && entry.path === entryPath))
 
   // 5. Upgraded upgrade with an injected interruption: the CLI really dies mid-switch, and the
@@ -184,6 +204,7 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   const manifestV2 = JSON.parse(readFileSync(join(root, 'install-manifest.json'), 'utf8'))
   assert.equal(manifestV2.version, '9.8.8-next')
   assert.equal(manifestV2.registration.state, 'registered')
+  checkCacheBinding(manifestV2)
   assert.equal(existsSync(join(root, 'switch-journal.json')), false)
   assert.equal(listedPlugin()?.version, '9.8.8-next')
 
@@ -211,4 +232,16 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   assert.equal(reinstalled.status, 0, reinstalled.stderr || reinstalled.stdout)
   assert.equal(parseCliJson(reinstalled.stdout).action, 'installed')
   assert.equal(existsSync(entryPath), true)
+
+  // Edit only this lab's own shortcut. Both the launcher and reinstall must refuse a changed
+  // argument before invoking the target or disclosing the new proxy in diagnostics.
+  createShortcut(originalEntry, process.execPath, '--proxy-server=fake-secret.example', base)
+  const { locateEntry } = await import('../../launcher/platforms/win32.mjs')
+  const check = locateEntry(config)
+  assert.equal(check.ok, false)
+  assert.match(check.reason, /arguments changed/)
+  const refused = runCli(installArgs)
+  assert.equal(refused.status, 1)
+  assert.equal(parseCliJson(refused.stdout).code, 'entry-refused')
+  assert.doesNotMatch(refused.stdout + refused.stderr, /fake-secret/)
 })

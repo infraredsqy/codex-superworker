@@ -19,7 +19,7 @@ import {
   APP_DIR, JOURNAL_NAME, installProduct, readInstallManifest, recoverInstall, upgradeProduct,
   verifyArtifact,
 } from '../../install/install.mjs'
-import { INSTALL_CLI, REPO_ROOT, cleanupKept, kept, makeFakeCodex, makeIso, packArtifact, writeSampleLinuxEntry } from './helpers/install-fixtures.mjs'
+import { INSTALL_CLI, REPO_ROOT, cleanupKept, kept, makeFakeCodex, makeIso, packArtifact, sha256File, writeSampleLinuxEntry } from './helpers/install-fixtures.mjs'
 
 let artifact = null
 let artifactV2 = null
@@ -89,7 +89,11 @@ test('injected interruptions recover: orphan staging cleaned, mid-switch complet
     const iso = makeIso(`crash-${step}`)
     const original = writeSampleLinuxEntry(iso)
     const fake = makeFakeCodex()
-    const env = { ...process.env, HOME: iso.home, USERPROFILE: iso.home, XDG_DATA_HOME: iso.dataHome, SW_INSTALL_CRASH_AFTER: step }
+    const env = {
+      ...process.env, HOME: iso.home, USERPROFILE: iso.home, XDG_DATA_HOME: iso.dataHome,
+      APPDATA: iso.appData, LOCALAPPDATA: join(iso.home, 'local'), CODEX_HOME: iso.codexHome,
+      SW_INSTALL_CRASH_AFTER: step,
+    }
     await installProduct({
       from: artifact, root: iso.root, entryShortcut: original, codexHome: iso.codexHome, codexExe: 'fake-codex',
       env, platform: 'linux', runCodex: fake.runner,
@@ -104,6 +108,7 @@ test('injected interruptions recover: orphan staging cleaned, mid-switch complet
     assert.equal(manifest.version, '9.8.8-next')
     assert.equal(manifest.artifactDigest, artifactV2Digest)
     assert.equal(manifest.registration.state, 'registered')
+    assert.equal(manifest.files['mcp/desktop-binding.json'], sha256File(join(iso.root, APP_DIR, 'mcp', 'desktop-binding.json')))
     assert.equal(existsSync(join(iso.root, JOURNAL_NAME)), false)
     assert.equal(readdirSync(iso.root).filter((name) => name.startsWith('staging-') || name.startsWith('app-backup-')).length, 0, `leftover switch directories after step ${step}`)
     assert.equal(existsSync(join(iso.root, APP_DIR, 'launcher', 'desktop-launcher.mjs')), true)
@@ -137,16 +142,28 @@ test('injected interruptions recover: orphan staging cleaned, mid-switch complet
     const stagingName = 'staging-built'
     const backupName = 'app-backup-built'
     cpSync(artifactV2, join(iso.root, stagingName), { recursive: true })
-    const target = { ...previous, version: '9.8.8-next', artifactDigest: artifactV2Digest, files: artifactV2Files }
+    const local = 'mcp/desktop-binding.json'
+    cpSync(join(iso.root, APP_DIR, local), join(iso.root, stagingName, local))
+    const target = { ...previous, version: '9.8.8-next', artifactDigest: artifactV2Digest, files: { ...artifactV2Files, [local]: previous.files[local] } }
     renameSync(join(iso.root, APP_DIR), join(iso.root, backupName))
     if (variant === 'switch-new') renameSync(join(iso.root, stagingName), join(iso.root, APP_DIR))
     writeFileSync(join(iso.root, JOURNAL_NAME), JSON.stringify({ plugin: 'codex-superworker', staging: stagingName, backup: backupName, manifest: target, previous }, null, 2), 'utf8')
+    if (variant === 'switch-old') {
+      const staged = join(iso.root, stagingName, local)
+      writeFileSync(staged, '{}')
+      const blocked = await recoverInstall({ root: iso.root, env, runCodex: fake.runner })
+      assert.equal(blocked.action, 'refused')
+      assert.match(blocked.reason, /desktop-binding\.json/)
+      assert.equal(existsSync(join(iso.root, APP_DIR)), false)
+      cpSync(join(iso.root, backupName, local), staged)
+    }
     const recovered = await recoverInstall({ root: iso.root, env, runCodex: fake.runner })
     assert.equal(recovered.ok, true, recovered.reason)
     assert.equal(recovered.action, variant === 'switch-old' ? 'completed-switch' : 'completed-cleanup')
     const manifest = readInstallManifest(iso.root)
     assert.equal(manifest.version, '9.8.8-next')
     assert.equal(manifest.artifactDigest, artifactV2Digest)
+    assert.equal(manifest.files[local], sha256File(join(iso.root, APP_DIR, local)))
     assert.equal(existsSync(join(iso.root, JOURNAL_NAME)), false)
     assert.equal(readdirSync(iso.root).filter((name) => name.startsWith('staging-') || name.startsWith('app-backup-')).length, 0, `leftover switch directories after ${variant}`)
     assert.equal(existsSync(join(iso.root, APP_DIR, 'launcher', 'desktop-launcher.mjs')), true)

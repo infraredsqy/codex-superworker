@@ -141,6 +141,23 @@ async function rig(t, { name, selectModel = true, model = 'gpt-6-luna', effort =
   return { root, home, heldId, server, handler, skillPath }
 }
 
+test('ordinary plugin refuses a desktop launch before claim, even with a workspace binding and socket variable', async t => {
+  const { root, home, heldId } = await rig(t, { name: 'ordinary' })
+  const handler = createMcpHandler({
+    homeDir: home, hostsProbe: probeFor(home, join(base, 'ordinary-doors')),
+    desktop: { env: { SW_DESKTOP_SOCK: join(root, 'stray.sock') } },
+  })
+  const path = join(root, '.superworker', 'state.json')
+  const before = readFileSync(path)
+  mkdirSync(join(root, 'mcp'))
+  writeFileSync(join(root, 'mcp', 'desktop-binding.json'), JSON.stringify({ stateRoot: root, exe: process.execPath, codexHome: home }))
+  const result = await call(handler, { word: 'dispatch', args: ['demo'], cwd: root, authorize: { node: heldId } })
+  assert.equal(result.isError, true)
+  assert.match(result.text, /desktop-dispatch-refused not-installed/)
+  assert.deepEqual(readFileSync(path), before)
+  assert.equal(readDeliveryRecord(root, heldId), null)
+})
+
 test('create: strict parameters, broadcast observed, record on disk with a token hash only, no model request', async (t) => {
   const { root, heldId, server, handler } = await rig(t, { name: 'create-happy' })
   const created = await call(handler, { word: 'dispatch', args: ['demo', '--json'], cwd: root, authorize: { node: heldId } })

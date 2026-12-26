@@ -19,7 +19,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 /** UTF-8 byte length — the limit the desktop URL parser and the socket namespace care about. */
@@ -38,13 +38,14 @@ export function newLaunchId() {
  * experiment's New-ChildInfo list), then add exactly one per-launch connection parameter.
  * Nothing is written to process.env — the caller passes the returned object to spawn only.
  */
-export function buildLaunchChildEnv({ wsUrl, baseEnv = process.env }) {
+export function buildLaunchChildEnv({ wsUrl, codexHome, baseEnv = process.env }) {
   if (typeof wsUrl !== 'string' || wsUrl.trim() === '') throw new Error('buildLaunchChildEnv: wsUrl is required')
   const env = {}
   for (const [key, value] of Object.entries(baseEnv)) {
     if (/^(SW_|DSH_|SUPERWORKER_|OPENAI_|CODEX_|PLUGIN_|CHATGPT_|ELECTRON_|NODE_OPTIONS$)/i.test(key)) continue
     env[key] = value
   }
+  if (codexHome !== undefined) env.CODEX_HOME = resolve(codexHome)
   env.CODEX_APP_SERVER_WS_URL = wsUrl
   return env
 }
@@ -75,8 +76,15 @@ export function buildServiceChildEnv({ codexHome, baseEnv = process.env, overrid
 export function resolveCodexExe({ codexExe = null, env = process.env } = {}) {
   if (typeof codexExe === 'string' && codexExe.trim() !== '') return resolve(codexExe)
   if (typeof env.SW_CODEX_EXE === 'string' && env.SW_CODEX_EXE.trim() !== '') return resolve(env.SW_CODEX_EXE)
-  const probe = spawnSync('codex', ['--version'], { encoding: 'utf8', windowsHide: true, timeout: 5000 })
-  if (!probe.error && probe.status === 0) return 'codex'
+  // Never resolve a bare command relative to the launcher's working directory.
+  for (const part of (env.PATH ?? env.Path ?? '').split(delimiter)) {
+    const dir = part.replace(/^"|"$/g, '')
+    if (!isAbsolute(dir)) continue
+    const candidate = join(dir, process.platform === 'win32' ? 'codex.exe' : 'codex')
+    if (!existsSync(candidate)) continue
+    const probe = spawnSync(candidate, ['--version'], { env, encoding: 'utf8', windowsHide: true, timeout: 5000 })
+    if (!probe.error && probe.status === 0) return candidate
+  }
   const binRoot = join(env.LOCALAPPDATA ?? env.USERPROFILE ?? homedir(), 'OpenAI', 'Codex', 'bin')
   if (existsSync(binRoot)) {
     const candidates = []
@@ -94,8 +102,8 @@ export function resolveCodexExe({ codexExe = null, env = process.env } = {}) {
 }
 
 /** One version probe of the resolved executable, recorded in the launch record for diagnostics. */
-export function probeExeVersion(exe, { timeoutMs = 8000 } = {}) {
-  const probe = spawnSync(exe, ['--version'], { encoding: 'utf8', windowsHide: true, timeout: timeoutMs })
+export function probeExeVersion(exe, { timeoutMs = 8000, env = process.env } = {}) {
+  const probe = spawnSync(exe, ['--version'], { env, encoding: 'utf8', windowsHide: true, timeout: timeoutMs })
   if (probe.error || probe.status !== 0) return null
   return String(probe.stdout ?? '').trim() || null
 }

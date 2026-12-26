@@ -7,7 +7,8 @@
 1. 先完整阅读 [INSTALL.md](INSTALL.md) 和 [README.md](README.md)。只凭发布件目录与这两份文档即可完成安装、诊断、升级、恢复与卸载，不要依赖开发机路径、源码检出或上游仓库。
 2. 从**发布件根目录**运行以下命令（不要改写原桌面入口，也不要跳过预览）：
    - 无安装样例冒烟：`node diagnostics/diagnose.mjs --sample win32`
-   - 零写入预检预览：`node install/install.mjs preview --from . --entry-shortcut <原入口路径> --entry-exe <桌面可执行文件> --codex-home <用户 .codex 目录>`（或自定义启动链 `--entry-chain` + `--entry-exe` + `--codex-home`；**不要省略 `--codex-home`**——当前 `install/install.mjs` 的 `resolveInstallCodexHome` 未拼接 `.codex`，若 `CODEX_HOME` 未设且省略该参数会把用户主目录本身当作 `codexHome`）
+   - 用 `node install/install.mjs preview --from . --entry-shortcut <原入口路径> --entry-exe <桌面可执行文件>` 做零写入预览。核对 `codex.codexHome`，自定义目录可用 `--codex-home` 指定。
+   - Windows 脚本若单独向桌面传递本地 HTTP 代理，预览和安装均需加 `--desktop-loopback-proxy`。无法确认代理形态时先停下，见 [INSTALL.md](INSTALL.md) 第 4.3 节。
    - 把 `preview` 返回的变更路径、权限影响、现有入口引用与全部阻断原因原样告知用户，**等用户明确同意后再执行 `install`**。
 3. 安装完成后，用 `node diagnostics/diagnose.mjs --state-root <安装根>/state --json <日志路径>` 做只读诊断，再按 [INSTALL.md](INSTALL.md) 的验收清单核对。
 

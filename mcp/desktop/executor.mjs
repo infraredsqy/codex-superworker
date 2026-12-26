@@ -32,15 +32,14 @@
  *   persisted before submission — so only the chat that received the prompt
  *   can present the token that closes this node out, in this process or after a restart.
  *
- * Standalone by construction: node builtins plus its sibling desktop library files only.
+ * The installed plugin opens only the launcher-verified service. Tests supply an in-process session.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WORKSPACE_PERMISSIONS, DesktopDispatchError, buildTurnInput, confirmIdle, createDesktopThread, resolveModel, resolveProject, resolveSkill, verifyWorktreeAssociation } from './dispatch.mjs'
-import { connectDesktopSession } from './session.mjs'
-import { createProxyTransport } from './transport.mjs'
+import { inspectInstalledLaunch, openVerifiedDesktopClient, readDesktopBinding } from '../../launcher/plugin-link.mjs'
 
 /** The host word this executor serves: the driving host — the current Codex desktop. */
 export const DESKTOP_HOST_WORD = 'codex'
@@ -201,17 +200,12 @@ The token authorizes the close-out of exactly this node; a missing or wrong toke
  * record tree, so a fresh process — the executing chat's own entry — can verify the close-out).
  * `options.threadCwd` pins the chat's working directory: the root itself or a git worktree
  * genuinely linked to it (default: the root). `options.connect` replaces the whole connection
- * seam for tests; production builds it from `exe`/`sockPath`/`codexHome`/`env` and always yields
- * a shared proxy session pinned to that home.
+ * seam for tests. The installed plugin reads its own launcher binding for each request.
  */
 export function createDesktopExecutor(options = {}) {
   const {
     workspaceRoot,
     threadCwd,
-    exe,
-    sockPath,
-    codexHome,
-    env = process.env,
     modelProvider = null,
     skillName = 'codex-superworker:sw-conduct',
     skillPluginId = 'codex-superworker@superworker-local',
@@ -228,20 +222,41 @@ export function createDesktopExecutor(options = {}) {
   const root = resolve(workspaceRoot)
   const chatCwd = resolve(threadCwd ?? root)
 
-  /** The production connection seam: one shared proxy session per call, always closed by the caller. */
-  const connectProduction = async () => {
-    if (typeof exe !== 'string' || exe.trim() === '') throw new Error('createDesktopExecutor: options.exe (the local codex executable) is required')
-    if (typeof sockPath !== 'string' || sockPath.trim() === '') throw new Error('createDesktopExecutor: options.sockPath (the shared app-server socket) is required')
-    if (typeof codexHome !== 'string' || codexHome.trim() === '') throw new Error('createDesktopExecutor: options.codexHome (the home the shared service answers from) is required')
-    const transport = await createProxyTransport({ exe, sock: sockPath, env, handshakeTimeoutMs })
-    return connectDesktopSession({
-      transport,
-      clientName: 'codex-superworker-desktop-delivery',
-      expectedCodexHome: codexHome,
-      timeoutMs: handshakeTimeoutMs,
-    })
+  // Hold the verified client only across this request's claim. A new stdio
+  // invocation must verify the same launch again before it can submit a turn.
+  let prepared = null
+  const requireCurrent = result => {
+    if (!result.ok) throw refused(result.code, result.reason)
+    return result
   }
-  const openSession = typeof connect === 'function' ? connect : connectProduction
+  function bindingFor(pending) {
+    if (pending && !pending.launch) {
+      throw refused('launch-changed', 'this pending chat predates verified launcher binding; reconcile it without sending')
+    }
+    return requireCurrent(readDesktopBinding()).binding
+  }
+  function checkPending(pending) {
+    if (!connect) requireCurrent(inspectInstalledLaunch(bindingFor(pending), pending.launch))
+  }
+  async function openClient(pending) {
+    if (connect) return { session: await connect() }
+    const binding = bindingFor(pending)
+    return requireCurrent(await openVerifiedDesktopClient({
+      installation: binding,
+      expected: pending?.launch,
+      clientName: 'codex-superworker-desktop-delivery',
+      timeoutMs: handshakeTimeoutMs,
+    }))
+  }
+  async function prepare() {
+    if (!connect) prepared = await openClient()
+  }
+  function release() {
+    try { prepared?.session.close() } finally { prepared = null }
+  }
+  function checkCurrent(client) {
+    if (client.check) requireCurrent(client.check())
+  }
 
   /** The workspace association gate the chat target must pass before anything is created. */
   function verifyTarget() {
@@ -280,7 +295,10 @@ export function createDesktopExecutor(options = {}) {
       verifyTarget()
       let session = null
       try {
-        session = await openSession()
+        const client = prepared ?? await openClient()
+        prepared = null
+        session = client.session
+        checkCurrent(client)
         // The service-level visibility precondition is observed on our own same-service
         // connection: subscribe BEFORE the creation calls, because the broadcast arrives while
         // they run. A user's eyes stay the field gate — this only proves the service pushed what
@@ -297,6 +315,7 @@ export function createDesktopExecutor(options = {}) {
         // a restarted entry re-sends the very same bytes.
         const launchPrompt = typeof request.prompt === 'string' && request.prompt !== '' ? request.prompt : `/sw-conduct ${node} [pipeline]\n`
         // From here on the create may have reached the service: an unknown, not a refusal.
+        checkCurrent(client)
         creationWritten = true
         const { threadId } = await createDesktopThread({
           session,
@@ -311,6 +330,7 @@ export function createDesktopExecutor(options = {}) {
         const placeholderHash = createHash('sha256').update(`pending:${dispatchId}`, 'utf8').digest('hex')
         const record = {
           version: 1,
+          ...(client.identity ? { launch: client.identity } : {}),
           dispatchId,
           at,
           node,
@@ -405,7 +425,8 @@ export function createDesktopExecutor(options = {}) {
       const sendTokenHash = createHash('sha256').update(sendToken, 'utf8').digest('hex')
       let session = null
       try {
-        session = await openSession()
+        const client = await openClient(record)
+        session = client.session
         const idle = await confirmIdle(session, record.threadId, {
           projectId: record.projectId,
           cwd: record.threadCwd,
@@ -436,6 +457,10 @@ export function createDesktopExecutor(options = {}) {
           if (current.status !== 'created-pending-visible') {
             throw refused('send-claimed', 'another sender claimed this delivery; reconcile the original request without resending')
           }
+          if (client.identity && Object.keys(client.identity).some(k => current.launch?.[k] !== client.identity[k])) {
+            throw refused('launch-changed', 'the delivery launch changed during confirmation; nothing was sent')
+          }
+          checkCurrent(client)
           return { status: 'unknown', unknownAt: now(), tokenHash: sendTokenHash, prompt }
         })
         if (!claim) throw refused('delivery-changed', 'the pending delivery disappeared during confirmation')
@@ -479,6 +504,9 @@ export function createDesktopExecutor(options = {}) {
     host: DESKTOP_HOST_WORD,
     workspaceRoot: root,
     threadCwd: chatCwd,
+    prepare,
+    release,
+    checkPending,
     dispatch,
     sendDelivery,
     deliveryRecordOf: (node) => readDeliveryRecord(root, node),

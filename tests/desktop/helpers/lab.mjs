@@ -17,6 +17,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { createServer as createHttpServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
+import { applyPrivateAcl } from '../../../launcher/platforms/win32.mjs'
+import { initialLaunchRecord, newLaunchId, probeExeVersion, resolveCodexExe as resolveAbsoluteExe } from '../../../launcher/platforms/common.mjs'
 import { connectDesktopSession } from '../../../mcp/desktop/session.mjs'
 import { createProxyTransport, createStdioTransport } from '../../../mcp/desktop/transport.mjs'
 
@@ -32,8 +34,8 @@ const CLEANUP_RETRIES = 12
  * (probe-verified: `existsSync` stays false while a client connects happily at ~700ms), so any
  * file-existence readiness check would false-negative forever.
  */
-async function startSharedServer({ exe, env, codexHome, workspace, sockPath }) {
-  const serverArgs = ['app-server', '--listen', 'unix://', '-c', 'features.code_mode_host=true']
+async function startSharedServer({ exe, env, codexHome, workspace, sockPath, explicit }) {
+  const serverArgs = ['app-server', '--listen', explicit ? 'unix://' + sockPath : 'unix://', '-c', 'features.code_mode_host=true']
   const child = spawn(exe, serverArgs, { cwd: workspace, env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
   let stderrTail = ''
   child.stderr.on('data', (chunk) => { stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-4000) })
@@ -341,12 +343,14 @@ function assertIsolated(root) {
  * connect, createProject, close }`. The socket path must stay under the Windows named-pipe name
  * limit (104 chars), so the temp prefix is kept short and checked.
  */
-export async function startDesktopLab() {
-  const exe = resolveCodexExe()
-  const base = process.env.SW_DESKTOP_ISOLATION_ROOT ?? realpathTmp()
+export async function startDesktopLab({ simulateLaunch = false } = {}) {
+  const exe = simulateLaunch ? resolveAbsoluteExe() : resolveCodexExe()
+  const base = simulateLaunch && process.platform === 'win32' ? process.env.LOCALAPPDATA
+    : process.env.SW_DESKTOP_ISOLATION_ROOT ?? realpathTmp()
   mkdirSync(base, { recursive: true })
   const root = mkdtempSync(join(base, 'swd-'))
   assertIsolated(root)
+  if (simulateLaunch && process.platform === 'win32') applyPrivateAcl(root)
   const codexHome = join(root, 'home')
   const userHome = join(root, 'user')
   const workspace = join(root, 'ws-a')
@@ -384,11 +388,37 @@ export async function startDesktopLab() {
   ].join('\n'), 'utf8')
 
   const env = makeLabEnv({ codexHome, userHome })
-  const sockPath = join(codexHome, 'app-server-control', 'app-server-control.sock')
+  const launchId = newLaunchId()
+  const dir = join(root, 'l-' + launchId.slice(0, 8))
+  if (simulateLaunch) {
+    mkdirSync(dir, { mode: 0o700 })
+    if (process.platform === 'win32') applyPrivateAcl(dir)
+  }
+  const sockPath = simulateLaunch ? join(dir, 'rpc.sock') : join(codexHome, 'app-server-control', 'app-server-control.sock')
   if (sockPath.length >= 104) {
     throw new Error(`the lab socket path is ${sockPath.length} chars; Windows named pipes cap at 104 — shorten the isolation root (set SW_DESKTOP_ISOLATION_ROOT to a short path)`)
   }
-  const server = await startSharedServer({ exe, env, codexHome, workspace, sockPath })
+  let server
+  try {
+    server = await startSharedServer({ exe, env, codexHome, workspace, sockPath, explicit: simulateLaunch })
+  } catch (error) {
+    await mock.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+    throw error
+  }
+  // This lab owns the surrogate in-process. The separate installed-launcher lab
+  // uses the actual installer, pointer writer, desktop peer and cached MCP.
+  if (simulateLaunch) {
+    const record = initialLaunchRecord({
+      launchId, launcherPid: process.pid, platform: process.platform, codexHome, sockPath,
+      service: { exe, version: probeExeVersion(exe, { env }) },
+    })
+    record.state = 'open'
+    record.service.pid = server.serverPid
+    record.desktop = { pid: process.pid, connectionId: launchId }
+    writeFileSync(join(dir, 'launch-record.json'), JSON.stringify(record))
+    writeFileSync(join(root, 'current-launch.json'), JSON.stringify({ launchId, dir, pid: process.pid }))
+  }
   const lab = {
     root,
     codexHome,

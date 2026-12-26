@@ -113,15 +113,21 @@ test('verifyArtifact: a clean artifact is accepted with its identity; non-artifa
   assert.match(notArtifact.reason, /missing required runtime entries/)
 })
 
-test('resolveInstallCodexHome: the profile fallback is the profile home as-is — no ".codex" appended (as --help states)', () => {
-  // The packaged guides warn to pass --codex-home explicitly because the bare-profile fallback
-  // is exactly that: the profile home itself. Lock it so help text and behavior cannot drift apart.
+test('resolveInstallCodexHome: explicit > CODEX_HOME > existing .codex directory under the user profile', () => {
   const prof = mkdtempSync(join(tmpdir(), 'sw-inst-prof-'))
   const envHome = mkdtempSync(join(tmpdir(), 'sw-inst-envhome-'))
   kept.push(prof, envHome)
-  const fallback = resolveInstallCodexHome({ env: { USERPROFILE: prof } })
-  assert.equal(fallback.ok, true, fallback.reason)
-  assert.equal(fallback.codexHome, resolve(prof))
+  const fallback = join(prof, '.codex')
+  assert.equal(resolveInstallCodexHome({ env: { USERPROFILE: prof } }).ok, false)
+  assert.equal(existsSync(fallback), false)
+  writeFileSync(fallback, 'not a directory')
+  assert.match(resolveInstallCodexHome({ env: { HOME: prof } }).reason, /not a directory/)
+  rmSync(fallback)
+  mkdirSync(fallback)
+  for (const env of [{ USERPROFILE: prof }, { HOME: prof }]) {
+    assert.deepEqual(resolveInstallCodexHome({ env }), { ok: true, codexHome: fallback })
+  }
+  assert.equal(resolveInstallCodexHome({ codexHome: fallback, env: { CODEX_HOME: envHome } }).codexHome, fallback)
   const fromEnv = resolveInstallCodexHome({ env: { USERPROFILE: prof, CODEX_HOME: envHome } })
   assert.equal(fromEnv.ok, true, fromEnv.reason)
   assert.equal(fromEnv.codexHome, resolve(envHome))
@@ -221,7 +227,6 @@ test('fresh install lays out the root, validates the original entry, records own
     from: artifact,
     root: iso.root,
     entryShortcut: original,
-    codexHome: iso.codexHome,
     codexExe: 'fake-codex',
     env: { HOME: iso.home, USERPROFILE: iso.home, XDG_DATA_HOME: iso.dataHome },
     platform: 'linux',
@@ -241,10 +246,17 @@ test('fresh install lays out the root, validates the original entry, records own
   // The app tree is the full packed artifact, the config pins codexHome + the validated entry.
   const installedFiles = JSON.parse(readFileSync(join(iso.root, MANIFEST_NAME), 'utf8')).files
   const artifactFiles = verifyArtifact(artifact).files
-  assert.equal(Object.keys(installedFiles).length, Object.keys(artifactFiles).length)
+  const binding = join(iso.root, APP_DIR, 'mcp', 'desktop-binding.json')
+  assert.deepEqual(installedFiles, { ...artifactFiles, 'mcp/desktop-binding.json': sha256File(binding) })
+  assert.deepEqual(JSON.parse(readFileSync(binding, 'utf8')), {
+    stateRoot: join(iso.root, 'state'), codexHome: iso.codexHome, exe: resolve('fake-codex'),
+  })
+  assert.match(verifyArtifact(join(iso.root, APP_DIR)).reason, /cannot contain.*desktop-binding/)
+  assert.equal(existsSync(join(artifact, 'mcp', 'desktop-binding.json')), false)
   const config = JSON.parse(readFileSync(join(iso.root, CONFIG_DIR, LAUNCHER_CONFIG_NAME), 'utf8'))
   assert.equal(config.platform, 'linux')
   assert.equal(config.codexHome, iso.codexHome)
+  assert.deepEqual(config.service, { exe: resolve('fake-codex') })
   assert.equal(config.entry.desktopFilePath, original)
   // The launcher derives the executable from the Exec line; the located result is the record.
   assert.equal(manifest.entry.executablePath, '/usr/local/bin/codex-desktop')
@@ -288,6 +300,9 @@ test('second install of the same build is idempotent: verified, no duplicates', 
   }
   await installProduct(options)
   const manifestBefore = JSON.parse(readFileSync(join(iso.root, MANIFEST_NAME), 'utf8'))
+  const wrong = { ...options, codexExe: process.execPath }
+  assert.match((await previewInstall(wrong)).wouldRefuse.join(' '), /reinstall cannot change/)
+  await assert.rejects(() => installProduct(wrong), /reinstall cannot change/)
   const again = await installProduct(options)
   assert.equal(again.ok, true)
   assert.equal(again.action, 'already-installed')
@@ -299,6 +314,44 @@ test('second install of the same build is idempotent: verified, no duplicates', 
   const adds = fake.calls.filter((call) => call.args[1] === 'marketplace' && call.args[2] === 'add')
   assert.equal(adds.length, 2)
   assert.ok(adds[1].args[3] === join(iso.root, APP_DIR))
+})
+
+test('a fresh install cannot overwrite a pre-existing entry, including its own original shortcut', async () => {
+  const iso = makeIso('occupied')
+  const env = { HOME: iso.home, XDG_DATA_HOME: iso.dataHome }
+  const path = join(iso.applications, 'superworker-desktop.desktop')
+  const original = writeSampleLinuxEntry(iso)
+  cpSync(original, path)
+  const options = { from: artifact, root: iso.root, entryShortcut: path, env, codexExe: process.execPath, platform: 'linux', runCodex: makeFakeCodex().runner }
+  assert.match((await previewInstall(options)).wouldRefuse.join(' '), /already exists and is not owned/)
+  await assert.rejects(() => installProduct(options), (error) => error.code === 'entry-conflict')
+  assert.equal(existsSync(iso.root), false)
+  assert.equal(sha256File(path), sha256File(original))
+})
+
+test('upgrade pins legacy service configuration and refuses a legacy registration at the profile root', async () => {
+  const iso = makeIso('legacy')
+  const env = { HOME: iso.home, XDG_DATA_HOME: iso.dataHome }
+  const options = { root: iso.root, env, codexExe: process.execPath, platform: 'linux', runCodex: makeFakeCodex().runner }
+  await installProduct({ ...options, from: artifact, entryShortcut: writeSampleLinuxEntry(iso) })
+  const old = readInstallManifest(iso.root)
+  const path = join(iso.root, MANIFEST_NAME)
+  const config = JSON.parse(readFileSync(old.launcherConfigPath, 'utf8'))
+  config.service = {}
+  writeFileSync(old.launcherConfigPath, JSON.stringify(config))
+  const local = 'mcp/desktop-binding.json'
+  rmSync(join(iso.root, APP_DIR, local))
+  delete old.files[local]
+  writeFileSync(path, JSON.stringify({ ...old, codexHome: iso.home }))
+  const upgrade = () => upgradeProduct({ ...options, from: artifactV2 })
+  await assert.rejects(upgrade, (error) => error.code === 'binding-mismatch')
+  writeFileSync(path, JSON.stringify(old))
+  assert.equal((await upgrade()).action, 'upgraded')
+  const pinned = JSON.parse(readFileSync(old.launcherConfigPath, 'utf8'))
+  const binding = JSON.parse(readFileSync(join(iso.root, APP_DIR, local), 'utf8'))
+  assert.equal(pinned.service.exe, process.execPath)
+  assert.equal(binding.exe, pinned.service.exe)
+  assert.equal(binding.codexHome, iso.codexHome)
 })
 
 test('installing a different build over an installed root refuses and names the upgrade path', async () => {
@@ -359,6 +412,9 @@ test('upgrade switches after the staged copy verifies and re-registers the new b
   const manifest = readInstallManifest(iso.root)
   assert.equal(manifest.version, '9.8.8-next')
   assert.equal(manifest.artifactDigest, artifactV2Digest)
+  const binding = join(iso.root, APP_DIR, 'mcp', 'desktop-binding.json')
+  assert.equal(manifest.files['mcp/desktop-binding.json'], sha256File(binding))
+  assert.equal(JSON.parse(readFileSync(binding, 'utf8')).exe, resolve('fake-codex'))
   const pluginJson = JSON.parse(readFileSync(join(iso.root, APP_DIR, 'plugin.json'), 'utf8'))
   assert.equal(pluginJson.version, '9.8.8-next')
   assert.equal(manifest.registration.state, 'registered')
@@ -620,6 +676,13 @@ test('a failed registration marks pending, keeps the product, and the next insta
 test('entry refusals pass through verbatim from the launcher\u2019s own checks (never bypassed)', async () => {
   const iso = makeIso('entry-ref')
   const env = { HOME: iso.home, USERPROFILE: iso.home, XDG_DATA_HOME: iso.dataHome }
+  const common = { from: artifact, root: iso.root, entryExe: process.execPath, codexExe: process.execPath, env, platform: 'linux' }
+  const unsupported = await previewInstall({ ...common, entryChain: [process.execPath], desktopLoopbackProxy: true })
+  assert.match(unsupported.wouldRefuse.join(' '), /requires a Windows desktop peer/)
+  const unsafe = await previewInstall({ ...common, entryChain: [process.execPath, '--proxy-server=redacted.example'] })
+  assert.match(unsafe.wouldRefuse.join(' '), /do not put proxy/)
+  assert.doesNotMatch(JSON.stringify(unsafe), /redacted\.example/)
+  assert.equal(existsSync(iso.root), false)
   // Linux: no standard entry given at all.
   await assert.rejects(
     () => installProduct({ from: artifact, root: iso.root, codexHome: iso.codexHome, codexExe: 'fake-codex', env, platform: 'linux', runCodex: makeFakeCodex().runner }),

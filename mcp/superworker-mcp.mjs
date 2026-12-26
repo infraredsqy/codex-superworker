@@ -20,7 +20,6 @@
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -28,7 +27,7 @@ import { DESKTOP_HOST_WORD, createDesktopExecutor, deliveryRecordPathOf, patchDe
 import { verifyWorktreeAssociation } from './desktop/dispatch.mjs'
 import { sameFilePath } from './desktop/session.mjs'
 import { createDshExecutor, defaultDshDeps } from './dsh/dsh-dispatch.mjs'
-import { createHostsProbe, resolveCodexExeDefault } from './hosts-probe.mjs'
+import { createHostsProbe } from './hosts-probe.mjs'
 import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -789,18 +788,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
   // A single ledger can serve multiple checkouts. Bind the chat directory per dispatch
   // request. Only the delivery record (stored in the main tree) survives between calls.
   const desktopExecutorOf = (projectRoot, threadCwd) => {
-    const seams = { workspaceRoot: projectRoot, threadCwd, ...(desktop ?? {}) }
-    if (seams.connect === undefined) {
-      const env = desktop?.env ?? process.env
-      seams.codexHome = desktop?.codexHome
-        ?? (homeDir !== undefined ? join(homeDir, '.codex') : undefined)
-        ?? desktopHomeDefault(env)
-      seams.exe = desktop?.exe ?? resolveCodexExeDefault(env) ?? undefined
-      seams.sockPath = desktop?.sockPath
-        ?? (typeof env.SW_DESKTOP_SOCK === 'string' && env.SW_DESKTOP_SOCK.trim() !== '' ? env.SW_DESKTOP_SOCK.trim() : undefined)
-        ?? join(seams.codexHome, 'app-server-control', 'app-server-control.sock')
-    }
-    return createDesktopExecutor(seams)
+    return createDesktopExecutor({ workspaceRoot: projectRoot, threadCwd, ...desktop })
   }
   /**
    * The routing executor the engine receives: the request's own host word picks the face —
@@ -1061,6 +1049,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
               return { result: toolError('desktop-dispatch-refused workspace-mismatch: confirm from the same checkout used to create this chat. Nothing was sent.') }
             }
             if (!dispatchVisibleFlagOf(argv)) {
+              try { desktopExecutor.checkPending(deliveryRecord) } catch (error) {
+                return { result: toolError(error.message) }
+              }
               const payload = {
                 action: 'pending_visible',
                 cycle: deliveryRecord.cycle,
@@ -1105,6 +1096,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
                   `delivery record: ${deliveryRecordPathOf(projectRoot, authorizedNode)}`,
                   'this entry never re-sends on its own: reconcile read-only (thread/read by threadId, the turn items against the delivery record) and only then decide a fresh dispatch',
                 ].join('\n')) }
+              }
+              if (/^desktop-dispatch-refused launch-changed\b/.test(message)) {
+                return { result: toolError(message) }
               }
               if (/^desktop-dispatch-refused send-claimed\b/.test(message)) {
                 return { result: toolError('This call sent nothing. The original delivery may be in progress. Reconcile it without re-sending.') }
@@ -1168,6 +1162,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         const priorFaultNote = priorFault === undefined ? null : `note: this node still carries an unresolved dispatch fault (code ${priorFault.code}, last at ${priorFault.at}, count ${priorFault.count}) — verify it against the delivery record before treating any new dispatch as fresh`
         let receipt
         try {
+          await desktopExecutor.prepare()
           receipt = await handle.conductor.dispatch({ cycle: line.cycle, node: authorizedNode, ...(line.model === undefined ? {} : { model: line.model }) })
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
@@ -1186,6 +1181,8 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
             ].join('\n')) }
           }
           throw error
+        } finally {
+          desktopExecutor.release()
         }
         const session = receipt.session ?? {}
         const delivery = session.delivery ?? {}
@@ -1478,19 +1475,6 @@ function helpResult(outcome, language) {
   return {
     content: [{ type: 'text', text: `${planningHelpNotice(language)}\n\n${body}` }],
   }
-}
-
-/**
- * The production desktop home default: `CODEX_HOME` when the environment carries one (a custom
- * or isolated configuration), `<user home>/.codex` otherwise — the home the user's own desktop
- * service answers from, in the same precedence the hosts probe applies to the catalog home.
- */
-function desktopHomeDefault(env) {
-  const codexHome = typeof env.CODEX_HOME === 'string' && env.CODEX_HOME.trim() !== '' ? env.CODEX_HOME.trim() : null
-  const userHome = typeof env.HOME === 'string' && env.HOME.trim() !== '' ? env.HOME.trim()
-    : typeof env.USERPROFILE === 'string' && env.USERPROFILE.trim() !== '' ? env.USERPROFILE.trim()
-      : homedir()
-  return codexHome ?? join(userHome, '.codex')
 }
 
 function isMainModule() {

@@ -14,7 +14,7 @@
 ## 产物 → 安装布局（全部用户级，无需管理员）
 
 ```
-<root>/app/                  打包产物整树（市场源 + 启动器运行时；安装后不依赖产物位置或任何开发机目录）
+<root>/app/                  打包产物整树及本机绑定（安装后不依赖产物位置或任何开发机目录）
 <root>/config/launcher.json  启动器配置（platform、codexHome、入口信息；由安装时的 locateEntry 校验）
 <root>/bin/                  入口辅助文件（win32: open-desktop.vbs 隐藏启动包装）
 <root>/state/                启动器状态根（首启由启动器建私有目录并锁当前用户）
@@ -23,6 +23,10 @@
 ```
 
 入口形态按平台映射：`--entry-shortcut` 在 win32 指 .lnk、darwin 指 .app 包、linux 指 .desktop 文件；`--entry-chain '<json 数组>'` + `--entry-exe`（桌面可执行文件，管道对端校验必需）在所有平台一致，自定义启动链与标准入口同权。
+
+安装时将本机状态根、Codex 配置目录和 CLI 绝对路径写入安装副本的 `mcp/desktop-binding.json`，供 Codex 缓存的插件定位本次启动记录。原始发布件拒收任何预置绑定。发布件摘要保持可重现，安装台账额外登记绑定文件的散列。升级先验证新发布件，再生成绑定，中断恢复同时核对发布件摘要与绑定散列。
+
+Windows 原快捷方式校验保存目标、工作目录和参数摘要，直接引用的已识别脚本也按摘要复核。若启动脚本单独给桌面传递本地 HTTP 代理，安装时用 `--desktop-loopback-proxy` 启用桌面对端核验。只保存开关，代理值仅随当次服务进程生效。详见 [安装指南](../INSTALL.md)。
 
 ## 生命周期语义（硬规则）
 
@@ -47,7 +51,7 @@ node --test --test-force-exit tests/install/installer.test.mjs tests/install/ins
 node --test --test-force-exit tests/install/installer-lab.test.mjs
 ```
 
-快档 25 例：产物校验（与 `scripts/verify.mjs` 对照含篡改/多余）、preview 零写入与中断态指路 `recover`、新装/幂等/拒绝异版、升级先验后换与漂移先指名（`--purge-drift` 显式同意）、注入中断三态恢复 + 回滚上一版 + 不可解释态拒绝 + 陌生 `staging-*` 保留并指名、卸载漂移/陌生文件/用户改入口/活指针/注册移除失败根保留（manualCommand 含插件与市场）、注册 pending 与修复、入口拒绝原样透传（含自定义链）、外来源根与损坏台账、win32 假 COM 形态、darwin/linux 样例形态。全档 1 例走真实 CLI 全周期。
+快档覆盖发布件校验、默认目录、绑定、入口、安装、升级和卸载，含中断后绑定文件变更的拒绝用例。Windows 全档使用真实 CLI 和隔离快捷方式，核对缓存插件的绑定与安装副本一致，验证快捷方式参数变更会阻断重装与启动。
 
 ## 已知边界
 

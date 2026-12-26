@@ -51,7 +51,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readLaunchPointer } from '../launcher/plugin-link.mjs'
 import { probeExeVersion, resolveCodexExe } from '../launcher/platforms/common.mjs'
@@ -64,6 +64,7 @@ export const STATE_DIR = 'state'
 export const CONFIG_DIR = 'config'
 export const BIN_DIR = 'bin'
 export const LAUNCHER_CONFIG_NAME = 'launcher.json'
+const BINDING_FILE = 'mcp/desktop-binding.json'
 export const MARKETPLACE = 'superworker-local'
 export const PLUGIN_ID = `codex-superworker@${MARKETPLACE}`
 /** The managed trees the sync manifest owns (mirrors scripts/lib/sync-core.mjs). */
@@ -157,6 +158,12 @@ export function verifyManagedOutput(dir) {
  * and the upgrade switch compare.
  */
 export function verifyArtifact(dir) {
+  return verifyBuild(dir)
+}
+
+// Release artifacts never carry a machine binding. Recovery alone can inspect an installed
+// tree, by naming the exact binding hash recorded before the switch.
+function verifyBuild(dir, bindingHash = null) {
   const artifact = resolve(dir)
   if (!existsSync(artifact) || !statSync(artifact).isDirectory()) {
     return { ok: false, reason: `the artifact is not a directory: ${artifact}` }
@@ -164,6 +171,9 @@ export function verifyArtifact(dir) {
   const missingRequired = [...REQUIRED_ARTIFACT_FILES, ...REQUIRED_ARTIFACT_DIRS].filter((rel) => !existsSync(join(artifact, ...rel.split('/'))))
   if (missingRequired.length > 0) {
     return { ok: false, reason: `the artifact is missing required runtime entries: ${missingRequired.join(', ')}` }
+  }
+  if (bindingHash === null && existsSync(join(artifact, BINDING_FILE))) {
+    return { ok: false, reason: `a release artifact cannot contain the install-specific ${BINDING_FILE}; use the original release directory` }
   }
   const managed = verifyManagedOutput(artifact)
   if (!managed.ok) {
@@ -183,6 +193,13 @@ export function verifyArtifact(dir) {
   } catch (error) {
     return { ok: false, reason: error instanceof Error ? error.message : String(error) }
   }
+  if (bindingHash !== null) {
+    const binding = entries.find((entry) => entry.rel === BINDING_FILE)
+    if (!binding || binding.sha256 !== bindingHash) {
+      return { ok: false, reason: `${BINDING_FILE} is missing or differs from this install's binding` }
+    }
+    entries = entries.filter((entry) => entry !== binding)
+  }
   let version = null
   try {
     const plugin = JSON.parse(readFileSync(join(artifact, 'plugin.json'), 'utf8'))
@@ -192,6 +209,15 @@ export function verifyArtifact(dir) {
     return { ok: false, reason: `the artifact plugin.json is unreadable: ${error instanceof Error ? error.message : String(error)}` }
   }
   return { ok: true, artifact, version, digest: treeDigest(entries), files: treeToMap(entries), managedFiles: managed.manifestFiles }
+}
+
+// This file travels with Codex's cached copy of the plugin. Never persist launch-specific
+// sockets, process ids, proxy settings or the calling shell's environment.
+function bindApp(appDir, artifact, { stateRoot, codexHome, exe }) {
+  if (![stateRoot, codexHome, exe].every(isAbsolute)) throw new Error('desktop binding needs absolute paths')
+  const body = `${JSON.stringify({ stateRoot, codexHome, exe }, null, 2)}\n`
+  writeFileSync(join(appDir, BINDING_FILE), body, { flag: 'wx', mode: 0o600 })
+  return { ...artifact.files, [BINDING_FILE]: sha256Bytes(body) }
 }
 
 // ---------------------------------------------------------------------------
@@ -306,13 +332,13 @@ function assertNotRunning(root) {
 
 /**
  * The codex home this install registers into and pins into the launcher config: explicit
- * option, then CODEX_HOME, then the user profile home as-is — no ".codex" is appended, so
- * pass the real Codex home explicitly. It must already exist — the launcher refuses a
+ * option, then CODEX_HOME, then .codex under the user profile. It must already exist — the launcher refuses a
  * missing codexHome, so creating user config directories is not this installer's job; a
  * missing home is a named block reason instead.
  */
 export function resolveInstallCodexHome({ codexHome, env = process.env } = {}) {
-  const home = codexHome ?? env.CODEX_HOME ?? (env.USERPROFILE || env.HOME)
+  const profile = env.USERPROFILE || env.HOME
+  const home = codexHome ?? env.CODEX_HOME ?? (profile ? join(profile, '.codex') : undefined)
   if (typeof home !== 'string' || home.trim() === '') {
     return { ok: false, reason: 'could not resolve the Codex home directory (no --codex-home, no CODEX_HOME, no USERPROFILE/HOME); pass --codex-home explicitly' }
   }
@@ -320,6 +346,7 @@ export function resolveInstallCodexHome({ codexHome, env = process.env } = {}) {
   if (!existsSync(resolved)) {
     return { ok: false, reason: `the Codex home directory does not exist yet: ${resolved} — run Codex once first (or pass --codex-home); the installer does not create user config directories` }
   }
+  if (!statSync(resolved).isDirectory()) return { ok: false, reason: `the Codex home is not a directory: ${resolved}` }
   return { ok: true, codexHome: resolved }
 }
 
@@ -498,6 +525,17 @@ async function refreshRegistration({ manifest, root, env, runCodex, log }) {
   return { ...registration, codexExe: exe, state: result.state, marketplaceName: result.marketplaceName, alreadyAdded: result.alreadyAdded, pluginId: result.pluginId, version: result.version, installedPath: result.installedPath }
 }
 
+// Older installs had neither the service executable nor shortcut expectations in launcher.json.
+// Apply only the reviewed pin fields after switching. Replaying a journal is idempotent.
+function pinLegacyConfig(root, pins) {
+  if (!pins) return
+  const path = join(root, CONFIG_DIR, LAUNCHER_CONFIG_NAME)
+  const config = JSON.parse(readFileSync(path, 'utf8'))
+  config.service = { ...config.service, exe: pins.exe }
+  if (pins.expected) config.entry.expected = pins.expected
+  writeAtomic(path, `${JSON.stringify(config, null, 2)}\n`)
+}
+
 /**
  * Finish or undo an interrupted upgrade switch, judged from the filesystem (the journal only
  * marks that a switch was in flight). The three reachable interrupted states are completed or
@@ -512,8 +550,9 @@ export async function recoverInstall({ root, env = process.env, runCodex = defau
     // in a root this install owns (its manifest is present — our name pattern, inside our
     // root, never the active app). A root without our manifest is not ours to touch: the
     // stranger check in install refuses it instead, and backups are always only named.
+    let owned
     try {
-      const owned = readInstallManifest(rootPath)
+      owned = readInstallManifest(rootPath)
       if (owned === null) return { ok: true, action: 'clean' }
     } catch (error) {
       return { ok: false, action: 'refused', reason: error.message }
@@ -527,7 +566,8 @@ export async function recoverInstall({ root, env = process.env, runCodex = defau
         // inside a root this manifest already proves is ours) is removed. Anything else named
         // staging-* is user content — left untouched and named, exactly like backups, so the
         // stranger gate in install/upgrade/uninstall reports it instead of a silent deletion.
-        const staged = verifyArtifact(join(rootPath, entry.name))
+        const stagedDir = join(rootPath, entry.name)
+        const staged = verifyBuild(stagedDir, existsSync(join(stagedDir, BINDING_FILE)) ? owned.files[BINDING_FILE] : null)
         if (staged.ok) { orphans.push(entry.name); rmSync(join(rootPath, entry.name), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }) }
         else keptUnowned.push(entry.name)
       }
@@ -546,9 +586,17 @@ export async function recoverInstall({ root, env = process.env, runCodex = defau
   const appExists = existsSync(app)
   const stagingExists = existsSync(staging)
   const backupExists = existsSync(backup)
+  const bindingHash = journal.manifest.files?.[BINDING_FILE] ?? null
   log(`[recover] journal found: app=${appExists} staging=${stagingExists} backup=${backupExists}`)
+  if (stagingExists) {
+    const candidate = verifyBuild(staging, bindingHash)
+    if (!candidate.ok || candidate.digest !== journal.manifest.artifactDigest) {
+      return { ok: false, action: 'refused', reason: `staged app no longer matches its journal: ${candidate.reason ?? 'artifact digest mismatch'}; kept for review` }
+    }
+  }
   const finalize = async () => {
     const manifest = { ...journal.manifest, updatedAt: new Date().toISOString() }
+    pinLegacyConfig(rootPath, journal.pins)
     manifest.registration = await refreshRegistration({ manifest, root: rootPath, env, runCodex, log })
     writeInstallManifest(rootPath, manifest)
     maybeCrash('manifest')
@@ -584,7 +632,7 @@ export async function recoverInstall({ root, env = process.env, runCodex = defau
   if (appExists && !stagingExists && backupExists) {
     // Interrupted after the switch, before cleanup: verify the active build really is the
     // journaled one, then clean up — otherwise restore the previous build.
-    const active = verifyArtifact(app)
+    const active = verifyBuild(app, bindingHash)
     if (active.ok && active.digest === journal.manifest.artifactDigest) {
       await finalize()
       return { ok: true, action: 'completed-cleanup' }
@@ -629,11 +677,15 @@ function rootStateOf(rootPath, { ignore = [] } = {}) {
  */
 const STANDARD_ENTRY_FIELD = { win32: 'shortcutPath', darwin: 'appPath', linux: 'desktopFilePath' }
 
-function normalizeEntryConfig({ platform = process.platform, entryShortcut, entryChain, entryExe, entryWorkdir }) {
+function normalizeEntryConfig({ platform = process.platform, entryShortcut, entryChain, entryExe, entryWorkdir, desktopLoopbackProxy }) {
   const entry = {}
   const standardField = STANDARD_ENTRY_FIELD[platform]
   if (standardField === undefined) {
     return { ok: false, reason: `unsupported platform for entry configuration: ${platform}` }
+  }
+  if (desktopLoopbackProxy && platform !== 'win32') return { ok: false, reason: '--desktop-loopback-proxy requires a Windows desktop peer' }
+  if (entryShortcut != null && entryChain != null) {
+    return { ok: false, reason: 'choose only one original entry: --entry-shortcut or --entry-chain' }
   }
   if (entryShortcut !== undefined && entryShortcut !== null) entry[standardField] = resolve(entryShortcut)
   if (entryExe !== undefined && entryExe !== null && entryExe !== '') entry.executablePath = resolve(entryExe)
@@ -649,10 +701,58 @@ function normalizeEntryConfig({ platform = process.platform, entryShortcut, entr
     if (!Array.isArray(chain) || chain.length === 0 || chain.some((part) => typeof part !== 'string' || part === '')) {
       return { ok: false, reason: 'the entry chain must be a non-empty JSON array of non-empty argument strings' }
     }
+    if (chain.some((arg) => /--proxy-server\b|(?:https?|all|no)_proxy\s*=|:\/\/[^/\s]+@/i.test(arg))) {
+      return { ok: false, reason: 'do not put proxy settings or credentials in --entry-chain; use the original script or shortcut instead' }
+    }
     entry.chainCommand = chain
   }
   if (entryWorkdir !== undefined && entryWorkdir !== null && entryWorkdir !== '') entry.workingDirectory = resolve(entryWorkdir)
   return { ok: true, entry }
+}
+
+function entryCollision(plan) {
+  return existsSync(plan.path) ? `the planned launcher entry already exists and is not owned by this installation: ${plan.path}; review before installing` : null
+}
+
+// The launcher rechecks these fields before every start. Store a digest of arguments, never
+// the raw shortcut command line, which can contain machine-specific proxy settings.
+async function validateEntry(platform, entry, rootPath, requested, legacyEntry) {
+  const validator = await loadEntryValidator(platform)
+  const path = join(rootPath, CONFIG_DIR, LAUNCHER_CONFIG_NAME)
+  const installed = existsSync(path) && existsSync(manifestPathOf(rootPath)) ? JSON.parse(readFileSync(path, 'utf8')) : null
+  if (requested && installed) {
+    if ((installed.service?.desktopLoopbackProxy === true) !== requested.desktopLoopbackProxy ||
+        (requested.codexHome && !isSamePath(requested.codexHome, installed.codexHome)) ||
+        (requested.exe && installed.service?.exe && !isSamePath(requested.exe, installed.service.exe))) {
+      return { ok: false, reason: 'this installation uses a different Codex home, CLI or --desktop-loopback-proxy setting; reinstall cannot change these settings in place' }
+    }
+  }
+  if (platform !== 'win32' || !entry.shortcutPath) return validator.locateEntry({ entry })
+  const prior = installed?.entry
+  if (prior?.expected && prior.shortcutPath && isSamePath(prior.shortcutPath, entry.shortcutPath)) {
+    entry.expected = prior.expected
+  } else if (existsSync(entry.shortcutPath) && statSync(entry.shortcutPath).isFile()) {
+    const link = validator.readShortcut(entry.shortcutPath)
+    entry.expected = {
+      targetPath: link.targetPath, workingDirectory: link.workingDirectory,
+      argumentsSha256: sha256Bytes(link.arguments), fileHashes: {},
+    }
+  }
+  const located = validator.locateEntry({ entry })
+  if (!located.ok) return located
+  if (legacyEntry && (JSON.stringify(legacyEntry.chainCommand) !== JSON.stringify(located.chainCommand) ||
+      legacyEntry.workingDirectory !== located.workingDirectory)) {
+    return { ok: false, reason: 'the original shortcut changed since installation; review before upgrading' }
+  }
+  if (entry.expected !== prior?.expected) {
+    for (const part of located.chainCommand) {
+      if (!/\.(vbs|ps1|cmd|bat|js|cjs|mjs|wsf)$/i.test(part)) continue
+      const script = resolve(located.workingDirectory || dirname(entry.shortcutPath), part)
+      if (existsSync(script) && statSync(script).isFile()) entry.expected.fileHashes[script] = sha256Bytes(readFileSync(script))
+    }
+  }
+  const { chainCommand, ...summary } = located
+  return { ...summary, targetPath: entry.expected.targetPath }
 }
 
 /**
@@ -667,6 +767,7 @@ export async function previewInstall({
   entryChain,
   entryExe,
   entryWorkdir,
+  desktopLoopbackProxy = false,
   codexHome,
   codexExe,
   env = process.env,
@@ -704,16 +805,16 @@ export async function previewInstall({
   } else {
     preview.wouldRefuse.push('no artifact given (--from <packed artifact directory>)')
   }
+  const home = resolveInstallCodexHome({ codexHome, env })
   // The original entry is validated through the launcher's own locateEntry — its refusals
   // surface verbatim, never bypassed.
-  const normalized = normalizeEntryConfig({ platform, entryShortcut, entryChain, entryExe, entryWorkdir })
+  const normalized = normalizeEntryConfig({ platform, entryShortcut, entryChain, entryExe, entryWorkdir, desktopLoopbackProxy })
   if (!normalized.ok) {
     preview.entryValidation.reason = normalized.reason
     preview.wouldRefuse.push(normalized.reason)
   } else if (Object.keys(normalized.entry).length > 0) {
     try {
-      const validator = await loadEntryValidator(platform)
-      const located = validator.locateEntry({ entry: normalized.entry })
+      const located = await validateEntry(platform, normalized.entry, rootPath, { desktopLoopbackProxy, codexHome: home.codexHome, exe: codexExe })
       preview.entryValidation = { ...preview.entryValidation, ...located }
       if (!located.ok) preview.wouldRefuse.push(located.reason)
     } catch (error) {
@@ -724,14 +825,14 @@ export async function previewInstall({
   } else {
     preview.wouldRefuse.push('no original entry given: pass --entry-shortcut <path> (standard entry) or --entry-chain <json array> with --entry-exe <desktop exe> (custom chain)')
   }
-  const home = resolveInstallCodexHome({ codexHome, env })
   preview.codex.codexHome = home.ok ? home.codexHome : home.reason
   if (!home.ok) preview.wouldRefuse.push(home.reason)
   let exe = null
   try {
     exe = resolveCodexExe({ codexExe, env })
     preview.codex.exe = exe
-    preview.codex.version = probeExeVersion(exe)
+    preview.codex.version = probeExeVersion(exe, { env })
+    if (!preview.codex.version) preview.wouldRefuse.push('could not verify the configured Codex CLI version; check --codex-exe')
   } catch (error) {
     preview.codex.exe = null
     preview.codex.reason = error.message
@@ -746,6 +847,9 @@ export async function previewInstall({
     `one desktop entry is created: ${preview.entryPlan.path} (${preview.entryPlan.kind})`,
     home.ok ? `the Codex plugin is registered into ${home.codexHome} (marketplace ${MARKETPLACE} + plugin ${PLUGIN_ID})` : 'the Codex plugin registration is blocked (see wouldRefuse)',
   )
+  if (desktopLoopbackProxy) {
+    preview.permissions.push('the service will use only the verified Windows desktop peer’s single HTTP loopback --proxy-server value; missing or ambiguous values block startup. No proxy value is saved.')
+  }
   try {
     preview.currentReferences = entryPlatform.scanEntries({ env, root: rootPath, shell })
   } catch (error) {
@@ -769,6 +873,9 @@ export async function previewInstall({
     if (preview.artifact?.ok && preview.artifact.digest !== existing.artifactDigest) {
       preview.wouldRefuse.push(`this install already holds ${existing.version}; a different build must go through "upgrade", not "install"`)
     }
+  } else {
+    const collision = entryCollision(preview.entryPlan)
+    if (collision) preview.wouldRefuse.push(collision)
   }
   return preview
 }
@@ -804,6 +911,7 @@ export async function installProduct({
   entryChain,
   entryExe,
   entryWorkdir,
+  desktopLoopbackProxy = false,
   codexHome,
   codexExe,
   env = process.env,
@@ -826,13 +934,16 @@ export async function installProduct({
   let resolvedCodexExe
   try {
     resolvedCodexExe = resolveCodexExe({ codexExe, env })
+    const version = runCodex({ exe: resolvedCodexExe, args: ['--version'], env: registrationEnv(env, home.codexHome), timeoutMs: 8000 })
+    if (version.status !== 0 || !version.stdout?.trim()) {
+      throw new Error('could not verify the configured Codex CLI version; check --codex-exe')
+    }
   } catch (error) {
     throw Object.assign(new Error(error.message), { code: 'codex-exe' })
   }
-  const normalized = normalizeEntryConfig({ platform, entryShortcut, entryChain, entryExe, entryWorkdir })
+  const normalized = normalizeEntryConfig({ platform, entryShortcut, entryChain, entryExe, entryWorkdir, desktopLoopbackProxy })
   if (!normalized.ok) throw Object.assign(new Error(normalized.reason), { code: 'entry-config' })
-  const validator = await loadEntryValidator(platform)
-  const located = validator.locateEntry({ entry: normalized.entry })
+  const located = await validateEntry(platform, normalized.entry, rootPath, { desktopLoopbackProxy, codexHome: home.codexHome, exe: codexExe })
   if (!located.ok) throw Object.assign(new Error(located.reason), { code: 'entry-refused' })
   const entryPlatform = await loadEntryPlatform(platform)
 
@@ -862,16 +973,21 @@ export async function installProduct({
   }
 
   // Fresh install: everything below is created, nothing pre-existing is touched.
+  const collision = entryCollision(entryPlatform.planEntryPath(env, rootPath))
+  if (collision) throw Object.assign(new Error(collision), { code: 'entry-conflict' })
   const launcherConfig = {
     platform,
     codexHome: home.codexHome,
     entry: normalized.entry,
-    service: {},
+    service: { exe: resolvedCodexExe, ...(desktopLoopbackProxy ? { desktopLoopbackProxy: true } : {}) },
   }
   for (const dir of [APP_DIR, CONFIG_DIR, BIN_DIR]) mkdirSync(join(rootPath, dir), { recursive: true })
   // The app tree is the artifact itself, copied whole: after install nothing references the
   // artifact location (or any development checkout) — the product root is self-contained.
   cpSync(artifact.artifact, join(rootPath, APP_DIR), { recursive: true })
+  const files = bindApp(join(rootPath, APP_DIR), artifact, {
+    stateRoot: join(rootPath, STATE_DIR), codexHome: home.codexHome, exe: resolvedCodexExe,
+  })
   maybeCrash('app-copy')
   const configPath = join(rootPath, CONFIG_DIR, LAUNCHER_CONFIG_NAME)
   writeAtomic(configPath, `${JSON.stringify(launcherConfig, null, 2)}\n`)
@@ -887,7 +1003,7 @@ export async function installProduct({
     version: artifact.version,
     artifactDigest: artifact.digest,
     artifactSource: artifact.artifact,
-    files: artifact.files,
+    files,
     managedFiles: artifact.managedFiles,
     codexHome: home.codexHome,
     stateRoot: join(rootPath, STATE_DIR),
@@ -958,6 +1074,30 @@ export async function upgradeProduct({
       { code: 'app-drift', drift },
     )
   }
+  // Keep the launcher's service identity on upgrade. Legacy installs did not pin their CLI,
+  // and could register into the profile itself; the latter needs explicit human repair.
+  const configPath = join(rootPath, CONFIG_DIR, LAUNCHER_CONFIG_NAME)
+  const config = JSON.parse(readFileSync(configPath, 'utf8'))
+  const legacy = !manifest.files[BINDING_FILE]
+  const profile = env.USERPROFILE || env.HOME
+  if ((legacy && profile && isSamePath(manifest.codexHome, profile)) ||
+      !isSamePath(config.codexHome, manifest.codexHome) ||
+      (codexHome && !isSamePath(codexHome, manifest.codexHome)) ||
+      !isSamePath(manifest.stateRoot, join(rootPath, STATE_DIR))) {
+    throw Object.assign(new Error('the installed Codex home or state directory needs review; upgrade cannot retarget this installation'), { code: 'binding-mismatch' })
+  }
+  const recordedExe = manifest.registration.codexExe
+  const exe = resolveCodexExe({ codexExe: (recordedExe === 'codex' ? null : recordedExe) ?? codexExe, env })
+  if ((config.service?.exe && !isSamePath(exe, config.service.exe)) || (codexExe && !isSamePath(exe, codexExe))) {
+    throw Object.assign(new Error('the installed launcher uses a different CLI; upgrade cannot retarget this installation'), { code: 'binding-mismatch' })
+  }
+  const pins = legacy ? { exe } : null
+  let entry = manifest.entry
+  if (config.platform === 'win32' && config.entry.shortcutPath) {
+    entry = await validateEntry(config.platform, config.entry, rootPath, null, legacy ? manifest.entry : null)
+    if (!entry.ok) throw Object.assign(new Error(entry.reason), { code: 'entry-refused' })
+    if (legacy) pins.expected = config.entry.expected
+  }
   // The staged copy must be digest-identical to the verified artifact before anything is swapped.
   const stagingName = `staging-${newToken()}`
   const backupName = `app-backup-${newToken()}`
@@ -972,12 +1112,15 @@ export async function upgradeProduct({
     throw Object.assign(new Error(`the staged copy of the new build failed verification and was removed; the installed ${manifest.version} is untouched: ${staged.ok ? 'digest mismatch' : staged.reason}`), { code: 'stage-verify-failed' })
   }
   maybeCrash('verify-staged')
+  const files = bindApp(staging, artifact, { stateRoot: manifest.stateRoot, codexHome: manifest.codexHome, exe })
   const newManifest = {
     ...manifest,
+    entry,
     version: artifact.version,
     artifactDigest: artifact.digest,
     artifactSource: artifact.artifact,
-    files: artifact.files,
+    files,
+    registration: { ...manifest.registration, codexExe: exe },
     managedFiles: artifact.managedFiles,
     updatedAt: new Date().toISOString(),
   }
@@ -985,6 +1128,7 @@ export async function upgradeProduct({
     plugin: 'codex-superworker',
     staging: stagingName,
     backup: backupName,
+    pins,
     manifest: newManifest,
     // The full previous manifest: a restore must write back a complete, valid record.
     previous: manifest,
@@ -994,6 +1138,7 @@ export async function upgradeProduct({
   maybeCrash('switch-old')
   renameSync(staging, app)
   maybeCrash('switch-new')
+  pinLegacyConfig(rootPath, pins)
   newManifest.registration = await refreshRegistration({ manifest: newManifest, root: rootPath, env, runCodex, log })
   writeInstallManifest(rootPath, newManifest)
   maybeCrash('manifest')
@@ -1132,6 +1277,7 @@ function parseArgs(argv) {
     else if (arg === '--entry-chain') entry.entryChain = take('--entry-chain')
     else if (arg === '--entry-exe') entry.entryExe = take('--entry-exe')
     else if (arg === '--entry-workdir') entry.entryWorkdir = take('--entry-workdir')
+    else if (arg === '--desktop-loopback-proxy') entry.desktopLoopbackProxy = true
     else if (arg === '--codex-exe') codex.codexExe = take('--codex-exe')
     else if (arg === '--codex-home') codex.codexHome = take('--codex-home')
     else if (arg.startsWith('-')) throw new Error(`unknown option: ${arg}`)
@@ -1158,13 +1304,13 @@ common options:
   --json                     machine-readable summary
 install / preview:
   --from <artifact>          packed artifact directory (default: the artifact this installer runs from)
-  --entry-shortcut <path>    original desktop entry as a standard .lnk shortcut
+  --entry-shortcut <path>    original desktop entry (.lnk, .app or .desktop)
   --entry-chain <json>       original entry as a custom chain (JSON array of command parts)
   --entry-exe <path>         the desktop executable (always required; validates the pipe peer)
   --entry-workdir <dir>      working directory for the launch chain
+  --desktop-loopback-proxy   Windows only: require a single HTTP loopback proxy on the verified desktop peer
   --codex-exe <path>         codex executable (default: resolved from PATH / the Codex install)
-  --codex-home <dir>         Codex home (default: CODEX_HOME or the user profile home as-is;
-                             no ".codex" is appended; must exist)
+  --codex-home <dir>         existing Codex home (default: CODEX_HOME or .codex under the user profile)
 uninstall:
   --purge-drift              explicit consent to remove user-modified content inside the root
                              (uninstall: delete it; upgrade: let the new build replace it)

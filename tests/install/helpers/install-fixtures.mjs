@@ -69,6 +69,7 @@ export function makeFakeCodex({ failAddsOf = 0, marketPreAdded = false } = {}) {
   const state = { marketAdded: marketPreAdded, marketRemoved: false, installed: {} }
   let addCalls = 0
   const runner = ({ exe, args, env }) => {
+    if (args[0] === '--version') return { status: 0, stdout: 'codex-cli 9.9.9-fake', stderr: '' }
     calls.push({ exe, args: [...args], codexHome: env?.CODEX_HOME })
     const [head, sub, ...rest] = args
     if (head === 'plugin' && sub === 'marketplace' && rest[0] === 'add') {

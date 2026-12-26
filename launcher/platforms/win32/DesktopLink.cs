@@ -83,12 +83,11 @@ public sealed class SwDesktopLink : IDisposable {
                 // peer locked the launch, only that same PID may (re)connect. A different
                 // process — a second desktop, a stray local process — is cut off immediately.
                 if (!String.Equals(exe, peerExecutable, StringComparison.OrdinalIgnoreCase)
-                    || (Interlocked.CompareExchange(ref lockedPid, 0, 0) != 0 && lockedPid != pid)) {
+                    || (Interlocked.CompareExchange(ref lockedPid, pid, 0) != 0 && lockedPid != pid)) {
                     Stage = "peer-rejected";
                     Emit("peer-rejected " + pid + " " + exe);
                     return;
                 }
-                lockedPid = pid;
                 PeerPid = pid;
                 Stage = "waiting-for-service";
                 PeerArrived.Set();
@@ -109,19 +108,23 @@ public sealed class SwDesktopLink : IDisposable {
                 }
                 await p.WriteAsync(head, cancel.Token);
                 accepted = true;
-                Interlocked.Increment(ref active);
+                lock (enabled) {
+                    if (++active == 1) Emit("connected " + pid);
+                }
                 Stage = "connected";
                 Ready.Set();
-                Emit("connected " + pid);
                 await Task.WhenAny(input, stream.CopyToAsync(p, cancel.Token));
                 Stage = "disconnected";
-                Emit("disconnected " + pid);
             } catch (Exception e) {
                 Stage += "-" + e.GetType().Name;
                 // Diagnostics only: the exception message names the failing argument. No frames.
                 if (!stop.IsCancellationRequested) Emit("stage " + Stage + " " + e.Message);
             } finally {
-                if (accepted) Interlocked.Decrement(ref active);
+                if (accepted) {
+                    lock (enabled) {
+                        if (--active == 0) Emit("disconnected " + PeerPid);
+                    }
+                }
                 cancel.Cancel();
             }
         }

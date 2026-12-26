@@ -42,10 +42,7 @@ function gitInit(cwd) {
 function executorFor(lab, overrides = {}) {
   return createDesktopExecutor({
     workspaceRoot: lab.workspace,
-    exe: lab.exe,
-    sockPath: lab.sockPath,
-    codexHome: lab.codexHome,
-    env: lab.env,
+    connect: () => lab.connect('codex-superworker-desktop-delivery'),
     skillName: SKILL,
     skillPluginId: null,
     broadcastTimeoutMs: 8000,

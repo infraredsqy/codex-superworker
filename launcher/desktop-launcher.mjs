@@ -178,8 +178,11 @@ export class DesktopLauncher {
         throw Object.assign(new Error(failure.reason), { code: `lock-${failure.code}`, holderPid: failure.holderPid ?? null })
       }
       this.dir = platform.createLaunchDir(this.stateRoot, this.launchId)
-      const codexHome = resolve(this.config.codexHome ?? '')
-      if (!isAbsolute(codexHome) || !existsSync(codexHome)) {
+      if (!this.config.codexHome || !isAbsolute(this.config.codexHome)) {
+        throw Object.assign(new Error('the configured codexHome must be absolute'), { code: 'codex-home-missing' })
+      }
+      const codexHome = resolve(this.config.codexHome)
+      if (!existsSync(codexHome)) {
         throw Object.assign(new Error(`the configured codexHome does not exist: ${codexHome}`), { code: 'codex-home-missing' })
       }
       const sockPath = join(this.dir, 'rpc.sock')
@@ -187,7 +190,8 @@ export class DesktopLauncher {
       mkdirSync(join(this.dir, 'user'), { recursive: true })
 
       const exe = resolveCodexExe({ codexExe: this.config.service?.exe })
-      const version = probeExeVersion(exe)
+      const version = probeExeVersion(exe, { env: buildServiceChildEnv({ codexHome }) })
+      if (!version) throw Object.assign(new Error('the installed CLI could not be version-probed; check the configured executable before opening the desktop'), { code: 'invalid-cli' })
       this.record = initialLaunchRecord({
         launchId: this.launchId, launcherPid: process.pid, platform: platform.id,
         codexHome, sockPath, service: { exe, version },
@@ -204,11 +208,11 @@ export class DesktopLauncher {
       atomicWrite(join(this.dir, RECORD_NAME), serializeRecord(this.record))
       await this.transition('starting')
 
-      // The original chain carries only this tree's connection parameter.
+      // Pin the configuration home on both sides of the connection.
       const chain = platform.buildLaunchChain({
         entry: { ...located, workingDirectory: located.workingDirectory ?? this.config.entry?.workingDirectory ?? null },
         wsUrl: this._bridge.desktopUrl,
-        env: buildLaunchChildEnv({ wsUrl: this._bridge.desktopUrl }),
+        env: buildLaunchChildEnv({ wsUrl: this._bridge.desktopUrl, codexHome }),
       })
       this._chain = this.#spawnChain(platform, chain)
 
@@ -225,7 +229,7 @@ export class DesktopLauncher {
       await this.transition('open', null, {
         recordPatch: {
           service: { ...this.record.service, pid: this._service.child.pid, startedAt: new Date().toISOString() },
-          desktop: { ...this.record.desktop, pid: this._desktopPid, connectedAt: new Date().toISOString() },
+          desktop: { ...this.record.desktop, pid: this._desktopPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
         },
       })
       return this
@@ -275,7 +279,7 @@ export class DesktopLauncher {
         this._linked = true
         this.emit({ type: 'desktop-linked', payload: { pid } })
         if (this.state === 'desktop-lost') {
-          void this.transition('open', null, { recordPatch: { desktop: { ...this.record.desktop, disconnectedAt: null } } })
+          void this.transition('open', null, { recordPatch: { desktop: { ...this.record.desktop, connectionId: newLaunchId(), connectedAt: new Date().toISOString(), disconnectedAt: null } } })
         }
         break
       }
@@ -323,7 +327,7 @@ export class DesktopLauncher {
     await new Promise((resolvePeer, rejectPeer) => {
       const timer = setTimeout(() => {
         off()
-        rejectPeer(Object.assign(new Error(`no desktop peer arrived within ${timeoutMs}ms; no service was started — check the original launch chain output; chain stderr: ${this._chain?.stderrTail?.() ?? '(none)'}`), { code: 'desktop-timeout' }))
+        rejectPeer(Object.assign(new Error(`no desktop peer arrived within ${timeoutMs}ms; no service was started — check the original launch chain output`), { code: 'desktop-timeout' }))
       }, timeoutMs)
       const off = this.onEvent((event) => {
         if (event.type === 'desktop-peer') { clearTimeout(timer); off(); resolvePeer() }
@@ -349,12 +353,19 @@ export class DesktopLauncher {
   async #startService(platform, { exe, codexHome, sockPath }) {
     const { exe: serviceExe, args } = serviceCommand({ exe, sockPath })
     const env = buildServiceChildEnv({ codexHome, overrides: this.config.service?.env ?? null })
+    if (this.config.service?.desktopLoopbackProxy === true) {
+      if (platform.id !== 'win32') throw new Error('desktop loopback proxy detection requires Windows')
+      const proxy = platform.desktopLoopbackProxy(this._desktopPid)
+      // Windows env keys are case-insensitive but Node deduplicates by spelling at spawn.
+      for (const key of Object.keys(env)) if (Object.hasOwn(proxy, key.toUpperCase())) delete env[key]
+      Object.assign(env, proxy)
+    }
     this._serviceEnv = env
     this._service = platform.spawnService({ exe: serviceExe, args, cwd: join(this.dir, 'user'), env })
     this._service.child.once('exit', (code, signal) => {
       this.emit({ type: 'service-exit', payload: { code, signal } })
       if (this.state === 'starting') {
-        this.#fault(`the service exited during startup (code ${code}, signal ${signal}): ${this._service.stderrTail().slice(-200)}`)
+        this.#fault(`the service exited during startup (code ${code}, signal ${signal})`)
       } else if (this.state === 'open' || this.state === 'desktop-lost') {
         // Abnormal service death while the desktop lives: stop dispatch, never restart.
         this.#fault('the launch service exited unexpectedly; new dispatch stops — reopen the desktop to start a new launch')
@@ -381,7 +392,7 @@ export class DesktopLauncher {
    */
   async #confirmServiceIdentity({ exe, codexHome, sockPath, env, timeoutMs }) {
     const startedAt = Date.now()
-    const exitDetail = () => `code ${this._service.child.exitCode}, signal ${this._service.child.signalCode}, stderr: ${JSON.stringify(this._service.stderrTail().slice(-300))}`
+    const exitDetail = () => `code ${this._service.child.exitCode}, signal ${this._service.child.signalCode}`
     for (;;) {
       if (this._service.child.exitCode !== null || this._service.child.signalCode !== null) {
         throw Object.assign(new Error(`the service exited before accepting a connection (${exitDetail()})`), { code: 'service-exited' })
