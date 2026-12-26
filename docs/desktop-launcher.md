@@ -66,7 +66,7 @@
 
 1. **读接力结论**：启动器日志中的 `[relay]` 行（锁存原因带 code），或进程内 `relay.status`（`stoppedReason` / `lastAction` / `attempts` / `dispatches`）。
 2. **对照权威记录**：`<workspaceRoot>/.superworker/meta/cycle-advance/audit.jsonl`（派发事件与 `promptSha256`）、`claims/<cycle>/*.json`（在途 / 待核对认领）与引擎 relay-faults；对已外派的在途任务只认这些可证明事实，不强停。
-3. **重新授权**：人工核对完成后，按契约由归属调度方撤销旧授权 → `supersedeRevoked: true` 签发新授权 → 完全退出桌面重开，观察 `[relay] watching the ledger …` 与后续 preview 结论。公开的 preview / advance 工具门归节点⑦开放；在此之前，核对以直接读取上述文件为准。
+3. **重新授权**：人工核对完成后，按契约由归属调度方撤销旧授权 → `supersedeRevoked: true` 签发新授权 → 完全退出桌面重开，观察 `[relay] watching the ledger …` 与后续 preview 结论。撤销与签发可经规划入口的工具门完成：`advance <cycle> --stop`（`grant` 载荷点名 `desktop-launcher-relay`）撤销旧授权，`cycle grant <cycle>`（`grant` 载荷同调度方、`supersedeRevoked: true`）签发新授权；只读核对也可用 `advance <cycle> --preview`（它以入口自己的调度方 `codex-planning-entry` 读回，对接力授权会如实报告 `dispatcher-mismatch` 与待核对项），审计文件与认领记录仍是核对线索。
 
 ## 平台实测覆盖（勿以单测宣称原生 GUI 可用）
 

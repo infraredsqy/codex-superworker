@@ -11,8 +11,9 @@
  *    changing a node's host), and Codex desktop pins allowProviderModelFallback: false.
  * 4. Disconnecting mid-delivery leaves outcomes unknown and never resends across restarts on
  *    all three hosts.
- * 5. P6 boundaries remain closed at the MCP entry (unauthorized dispatch, unheld authorization,
- *    advance, cross-host delivery-token close-out, receipt-only non-advancement).
+ * 5. P6 boundaries stay closed at the MCP entry (unauthorized dispatch, unheld authorization,
+ *    grant-less whole-line advance, cross-host delivery-token close-out, receipt-only
+ *    non-advancement); the open `advance` help page is presentation only.
  * 6. Packed artifact stdio MCP entry routes DSH and Antigravity nodes cleanly against temp
  *    ledgers and local doubles, honoring refusals and receipt != completion.
  * 7. Combined ①+② regression: upgrade v1 -> v2 with reopen skipped (reopenShared=false,
@@ -449,8 +450,15 @@ test('P6 boundaries stay closed at the MCP entry', async (t) => {
 
   assert.equal((await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root })).isError, true)
   assert.equal((await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root, authorize: { node: rig.nNext } })).isError, true)
+  // The whole-line faces are open but bounded: without a grant a bare advance refuses, while the
+  // read-only preview and the word's help answer honestly (no grant, nothing dispatched anywhere).
   assert.equal((await callMcp(handler, { word: 'advance', args: ['--cycle', 'cross'], cwd: rig.root })).isError, true)
-  assert.equal((await callMcp(handler, { word: 'advance', help: true })).isError, true)
+  const advanceHelp = await callMcp(handler, { word: 'advance', help: true })
+  assert.equal(advanceHelp.isError, false, advanceHelp.text)
+  assert.match(advanceHelp.text, /usage: advance <cycle>/)
+  const advancePreview = await callMcp(handler, { word: 'advance', args: ['--cycle', 'cross', '--preview'], cwd: rig.root })
+  assert.equal(advancePreview.isError, false, advancePreview.text)
+  assert.match(advancePreview.text, /grant-missing/)
   assert.equal(rig.dshDoor.state.opens.length, 0)
   assert.equal(rig.agDoor.creates().length, 0)
   assert.equal(rig.app.server.threads.size, 0)

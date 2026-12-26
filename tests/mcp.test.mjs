@@ -72,7 +72,7 @@ test('the plugin server exposes exactly one planning superworker tool and answer
   const tools = await client.listTools()
   assert.equal(tools.length, 1)
   assert.equal(tools[0].name, 'superworker')
-  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'authorize', 'cwd', 'delivery', 'docs', 'help', 'word'])
+  assert.deepEqual(Object.keys(tools[0].inputSchema.properties).sort(), ['args', 'authorize', 'cwd', 'delivery', 'docs', 'grant', 'help', 'word'])
   assert.deepEqual(tools[0].inputSchema.properties.delivery.required, ['token'])
   // The tool writes the plan now: it must not claim to be read-only.
   assert.equal(tools[0].annotations.readOnlyHint, false)
@@ -96,27 +96,32 @@ test('the plugin server exposes exactly one planning superworker tool and answer
     '`help:true`', '`version`', '`doctor`（不含 `--fix`）', '`plan`',
     '`dag list|info|context|search|open|validate|help`', '`cycle list|current|show|preflight`',
     '`config list|get|describe`', '`session show|list`', '`instruction list`', '`spark list`',
-    '`hosts`', '`hosts --models <host>`', '`dispatch <cycle> --dry-run`',
+    '`hosts`', '`hosts --models <host>`', '`dispatch <cycle> --dry-run`', '`advance <cycle> --preview`',
     '建线 `cycle create`', '批量建点 `dag add`', '连边 `dag depend`', '`config set`', '`node docs`',
-    '认领选中任务 `hold <node> --cycle <线名>`', '不带 `authorize` 授权载荷的 `dispatch`', '`advance`', '`config unset`', '`config set --global`',
+    '认领选中任务 `hold <node> --cycle <线名>`', '`cycle grant <cycle>`', '`advance <cycle>`', '`codex-planning-entry`',
+    '不带 `authorize` 授权载荷的 `dispatch`', '`config unset`', '`config set --global`',
     '`dag update`', '`cycle start`', '`spark add`', '`doctor --fix`',
-    '两步桌面交付', '`--visible`', '`delivery`', '一个聊天只能收尾它自己那个节点',
+    '两步桌面交付', '`--visible`', '`delivery`', '`grant`', '一个聊天只能收尾它自己那个节点',
   ]) {
     assert.ok(notice.includes(token), `planning help notice names ${token}`)
   }
   assert.match(notice, /仅作只读参照/)
   assert.match(notice, /一律被拒绝|被拒绝/)
-  assert.match(notice, /不开会话（用户明确授权的单节点派发除外）、不排队、不转发/)
+  assert.match(notice, /不开会话（用户明确授权的单节点派发、绑定本入口的整线授权下的受限推进除外）、不排队、不转发/)
   assert.match(notice, /一次授权只覆盖这一个节点/)
   assert.match(notice, /绝不自动重发、不轮询/)
   assert.match(notice, /列得出模型不代表已具备执行能力/)
   assert.match(notice, /未经用户的明确授权本入口不派发任何任务/)
   assert.match(notice, /不构成运行任务的授权/)
+  assert.match(notice, /严格分开命名与校验/)
+  assert.match(notice, /下一波永远是一次新的显式调用/)
   assert.match(planningHelpNotice('en'), /Codex planning-entry help/)
   assert.match(planningHelpNotice('en'), /never authorizes running tasks/)
   assert.match(planningHelpNotice('en'), /listing a model does not mean execution capability exists/)
   assert.match(planningHelpNotice('en'), /two-step desktop delivery/)
   assert.match(planningHelpNotice('en'), /--visible/)
+  assert.match(planningHelpNotice('en'), /codex-planning-entry/)
+  assert.match(planningHelpNotice('en'), /strictly separate in name and validation/)
 
   const index = await client.callTool({ help: true })
   assert.equal(index.isError, false)
@@ -456,7 +461,7 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
   assert.equal(dispatchVisibleFlagOf(['dispatch', 'demo', '--dry-run']), false)
 
   const sideEffectWords = [
-    'init', 'register', 'migrate', 'advance', 'clean-temp',
+    'init', 'register', 'migrate', 'clean-temp',
     'merge-ledger', 'roster', 'issue', 'frobnicate',
   ]
   for (const word of sideEffectWords) {
@@ -465,6 +470,55 @@ test('policy is decided by word/sub-verb before any help flag and never by raw t
     }
     assert.equal(isHelpOnly({ word, help: true }, [word, '--help']), false, `${word} help is not authorization`)
   }
+  // `advance` left the refused set too: the word now spells the restricted whole-line faces of the
+  // cycle-advance module — `--preview` is the read-only scope, a bare advance runs one wave, and
+  // `--stop` revokes. Help on the word or the preview face answers the plugin-authored page; a
+  // help flag on a run/stop line refuses (help never runs or stops an advance).
+  for (const [argv, expected] of [
+    [['advance'], 'help'],
+    [['advance', '--help'], 'help'],
+    [['advance', 'demo', '--preview'], 'advance-preview'],
+    [['advance', '--cycle', 'demo', '--preview'], 'advance-preview'],
+    [['advance', 'demo', '--preview', '--help'], 'advance-preview'],
+    [['advance', 'demo'], 'advance-run'],
+    [['advance', '--cycle', 'demo'], 'advance-run'],
+    [['advance', 'demo', '--stop'], 'advance-stop'],
+    [['advance', 'demo', '--json'], 'advance-run'],
+  ]) {
+    const policy = evaluatePolicy(argv)
+    assert.equal(policy.allowed, true, `advance face allowed: ${argv.join(' ')}`)
+    assert.equal(policy.scope, expected, `advance face scope: ${argv.join(' ')}`)
+  }
+  for (const argv of [
+    ['advance', 'demo', '--help'],
+    ['advance', 'demo', '--stop', '--help'],
+    ['advance', '--cycle', 'demo', '--model', 'x'],
+    ['advance', 'demo', '--preview', '--stop'],
+    ['advance', 'a', 'b'],
+    ['advance', '--dry-run'],
+    ['advance', 'demo', '--', '--preview'],
+    ['advance', '--cycle'],
+  ]) {
+    const policy = evaluatePolicy(argv)
+    assert.equal(policy.allowed, false, `advance refused: ${argv.join(' ')}`)
+    assert.equal(policy.scope, 'refused', `advance refused scope: ${argv.join(' ')}`)
+  }
+  // A value flag consumes the next token even when it spells a flag: `advance --cycle --preview`
+  // names the cycle "--preview" under the engine's own grammar — allowed as a run face here, then
+  // refused one step down as an unusable cycle id (nothing to read, nothing to write).
+  assert.equal(evaluatePolicy(['advance', '--cycle', '--preview']).scope, 'advance-run')
+  assert.equal(isHelpOnly({ word: 'advance', help: true }, ['advance', '--help']), true, 'advance help is a presentation request on the restricted word')
+  assert.equal(isHelpOnly({ word: 'advance', args: ['demo'], help: true }, ['advance', 'demo', '--help']), false, 'a help flag on a run line never runs an advance')
+  // `cycle grant` is the whole-line authorization word, strictly separate from the single-node
+  // `authorize` payload: the grant face carries its own scope and its help answers the plugin page.
+  assert.equal(evaluatePolicy(['cycle', 'grant', 'demo']).scope, 'grant')
+  assert.equal(evaluatePolicy(['cycle', 'grant', 'demo', '--json']).scope, 'grant')
+  assert.equal(evaluatePolicy(['cycle', 'grant']).allowed, false, 'cycle grant names the cycle')
+  assert.equal(evaluatePolicy(['cycle', 'grant', '--help']).scope, 'help')
+  assert.equal(evaluatePolicy(['cycle', 'grant', 'demo', '--help']).scope, 'help')
+  assert.equal(evaluatePolicy(['cycle', 'grant', 'demo', '--start']).allowed, false)
+  assert.equal(evaluatePolicy(['cycle', 'grant', 'a', 'b']).allowed, false)
+  assert.equal(evaluatePolicy(['cycle', '--help', 'grant']).allowed, false, 'a help token cannot hide the sub-verb')
   // `handoff`/`settle` left the refused set as delivery-scoped close-out words: allowed as words,
   // gated one step down by the delivery credential (refusal.test.mjs locks the tool-level
   // refusal without one). Their help requests answer the passive page like every open word.

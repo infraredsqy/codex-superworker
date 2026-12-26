@@ -237,12 +237,16 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
     ['dag add literal --help', { word: 'dag', args: ['add', 'should not be created', '--help'], cwd: claimed.ws.root }],
     ['node docs help:true', { word: 'node', args: ['docs'], help: true, cwd: claimed.ws.root }],
     ['hold help:true + trailing --cycle', { word: 'hold', args: [claimed.ws.betaId, '--cycle'], help: true, cwd: claimed.ws.root }],
+    ['advance help:true (plugin-authored page)', { word: 'advance', help: true, cwd: claimed.ws.root }],
   ]) {
     const result = await claimedClient.callTool(args)
     assert.equal(result.isError, false, `${label} must answer a help page: ${result.text}`)
     assert.match(result.text, /usage:|the pipeline words|node docs/, label)
     assert.doesNotMatch(result.text, /Refused by the Codex SuperWorker planning entry/, label)
   }
+  const advanceHelpPage = await claimedClient.callTool({ word: 'advance', help: true, cwd: claimed.ws.root })
+  assert.match(advanceHelpPage.text, /usage: advance <cycle>/, 'the advance help request answers the plugin-authored page')
+  assert.match(advanceHelpPage.text, /codex-planning-entry/, 'the plugin page names the entry dispatcher')
   const refusedCalls = [
     ['dag update help:true + trailing --title', { word: 'dag', args: ['update', heldId, '--title'], help: true, cwd: claimed.ws.root }],
     ['dag update literal --help after --title', { word: 'dag', args: ['update', heldId, '--title', '--help'], cwd: claimed.ws.root }],
@@ -255,7 +259,6 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
     ['spark add literal --help', { word: 'spark', args: ['add', 'should not be written', '--help'], cwd: claimed.ws.root }],
     // Help-only requests for unavailable words/sub-verbs are refused, not answered with runnable usage.
     ['dispatch help only', { word: 'dispatch', help: true, cwd: claimed.ws.root }],
-    ['advance help only', { word: 'advance', help: true, cwd: claimed.ws.root }],
     ['instruction add help only', { word: 'instruction', args: ['add'], help: true, cwd: claimed.ws.root }],
     ['spark add help only', { word: 'spark', args: ['add'], help: true, cwd: claimed.ws.root }],
     ['doctor --fix help', { word: 'doctor', args: ['--fix'], help: true, cwd: claimed.ws.root }],
@@ -279,12 +282,22 @@ test('help:true, literal trailing --help/-h and trailing value options cannot re
     ['advance help:true + trailing --model', { word: 'advance', args: ['--cycle', 'demo', '--model'], help: true, cwd: unclaimed.ws.root }],
     ['advance literal --help after --model', { word: 'advance', args: ['--cycle', 'demo', '--model', '--help'], cwd: unclaimed.ws.root }],
     ['advance literal -h after --model', { word: 'advance', args: ['--cycle', 'demo', '--model', '-h'], cwd: unclaimed.ws.root }],
-    ['advance --help alone', { word: 'advance', args: ['--help'], cwd: unclaimed.ws.root }],
+    ['advance stop without the grant payload', { word: 'advance', args: ['--cycle', 'demo', '--stop'], cwd: unclaimed.ws.root }],
+    ['cycle grant without the grant payload', { word: 'cycle', args: ['grant', 'demo'], cwd: unclaimed.ws.root }],
   ]) {
     const result = await unclaimedClient.callTool(args)
     assert.equal(result.isError, true, `${label} must be refused: ${result.text}`)
     assert.match(result.text, /Refused by the Codex SuperWorker planning entry/, label)
   }
+  // The `grant` payload smuggled onto a read is refused as a smuggled whole-line authorization,
+  // with the same face as the other smuggled payloads (docs / authorize / delivery).
+  const smuggledGrant = await unclaimedClient.callTool({ word: 'plan', args: ['--cycle', 'demo', '--json'], cwd: unclaimed.ws.root, grant: { dispatcherId: 'codex-planning-entry', nodes: { x: { host: 'dsh', model: 'm' } }, maxConcurrent: 1 } })
+  assert.equal(smuggledGrant.isError, true)
+  assert.match(smuggledGrant.text, /smuggled whole-line authorization/)
+  // The open preview face is read-only even on an unclaimed line: an honest report, no refusal.
+  const preview = await unclaimedClient.callTool({ word: 'advance', args: ['--cycle', 'demo', '--preview'], cwd: unclaimed.ws.root })
+  assert.equal(preview.isError, false, preview.text)
+  assert.match(preview.text, /grant-missing/)
   await unclaimedClient.close()
   assert.deepEqual(snapshotTree(unclaimed.ws.root), unclaimedBefore, 'no help-shaped call may claim, pin or write the unclaimed sample')
   const after = JSON.parse(readFileSync(join(unclaimed.ws.root, '.superworker/state.json'), 'utf8'))

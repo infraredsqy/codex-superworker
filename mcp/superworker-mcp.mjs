@@ -4,15 +4,19 @@
  *
  * The entry is a planning surface. It answers help, `version`, `doctor`, `plan`, the read-only
  * planning surface (graph queries, `hosts` discovery with targeted per-host model catalogs,
- * `cycle preflight` selection checks and the no-side-effect `dispatch <cycle> --dry-run`
- * rehearsal) and the planning-write surface (line creation `cycle create`, node creation and
- * batch creation `dag add`, edge wiring `dag depend`, in-workspace selection writes
- * `config set` — never the `--global` home layer — the plugin-side `node docs` helper for node
- * intention/spec documents, and the claim write `hold` that pins the selected task) by calling
- * the bundled DSH engine in this process. One authorized delivery exists beside the planning
- * surface: `dispatch <cycle>` with the explicit `authorize` payload naming exactly one held node
- * selects the local DSH or Antigravity door, or the two-step Codex desktop delivery.
- * Only desktop nodes can close out here and require the delivery credential.
+ * `cycle preflight` selection checks, the no-side-effect `dispatch <cycle> --dry-run` rehearsal
+ * and the read-only `advance <cycle> --preview` of one authorized whole-line wave) and the
+ * planning-write surface (line creation `cycle create`, node creation and batch creation
+ * `dag add`, edge wiring `dag depend`, in-workspace selection writes `config set` — never the
+ * `--global` home layer — the plugin-side `node docs` helper for node intention/spec documents,
+ * the claim write `hold` that pins the selected task, and the whole-line authorization
+ * `cycle grant <cycle>` that is strictly distinct from the single-node `authorize` payload) by
+ * calling the bundled DSH engine in this process. Two authorized delivery faces exist beside the
+ * planning surface: `dispatch <cycle>` with the explicit `authorize` payload naming exactly one
+ * held node selects the local DSH or Antigravity door, or the two-step Codex desktop delivery;
+ * and `advance <cycle>` runs exactly one wave of a whole-line grant bound to this entry's own
+ * dispatcher (the cycle-advance module gates, records and stops it). Only desktop nodes can close
+ * out here and require the delivery credential.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -22,10 +26,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DESKTOP_HOST_WORD, createDesktopExecutor, deliveryRecordPathOf, patchDeliveryRecord, readDeliveryRecord, verifyDeliveryToken } from './desktop/executor.mjs'
 import { verifyWorktreeAssociation } from './desktop/dispatch.mjs'
 import { sameFilePath } from './desktop/session.mjs'
+import { CycleAdvanceError, advanceCycle, issueCycleGrant, previewCycleAdvance, readCycleGrant, revokeCycleGrant } from './cycle-advance.mjs'
+import { createRelayExecutor } from './relay-executor.mjs'
 import { createDshExecutor, defaultDshDeps } from './dsh/dsh-dispatch.mjs'
 import { createAntigravityExecutor } from './antigravity-dispatch.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
-import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
+import { advanceHelpText, cycleGrantHelpText, nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(MODULE_DIR, '..')
@@ -33,6 +39,20 @@ const DEFAULT_VENDOR_ROOT = join(PLUGIN_ROOT, 'vendor', 'superworker-core')
 const PROTOCOL_VERSION = '2025-03-26'
 const TOOL_NAME = 'superworker'
 const HELP_WORDS = new Set(['help', '--help', '-h'])
+
+/**
+ * The fixed dispatcher identity of this entry's own restricted whole-line advance face. A cycle
+ * grant binds exactly one owning scheduler; the entry runs `advance <cycle>` only against grants
+ * bound to this id, and a grant bound to another dispatcher (the desktop relay's own id, say) is
+ * that dispatcher's to run and to revoke — the entry reports the mismatch instead of fighting it.
+ */
+export const PLANNING_ENTRY_DISPATCHER_ID = 'codex-planning-entry'
+
+/** The advance line's own bare flags and value flag, spelled exactly like this and nowhere else. */
+const ADVANCE_PREVIEW_FLAG = '--preview'
+const ADVANCE_STOP_FLAG = '--stop'
+const ADVANCE_JSON_FLAG = '--json'
+const ADVANCE_CYCLE_FLAG = '--cycle'
 
 /** Top-level words that never write and never touch a host. */
 export const READ_ONLY_TOP = Object.freeze(['version', 'doctor', 'plan', 'hosts'])
@@ -84,9 +104,12 @@ function planningWriteSubverbsOf(word) {
  * set: the claim write that pins the selected task is an open planning write now. `handoff` and
  * `settle` left the set too: the close-out of a desktop-delivered node is open behind the
  * delivery credential that only its dispatched chat received — every other use is still refused
- * by the delivery gate below. */
+ * by the delivery gate below. `advance` left the set as well: the word now spells this entry's
+ * restricted whole-line faces (`--preview` read-only, one grant-gated wave, `--stop` revocation)
+ * built on the cycle-advance module — the upstream engine's own unlimited advance stays
+ * unreachable through this entry, and the word never reaches the generic side-effect refusal. */
 const SIDE_EFFECT_WORDS = new Set([
-  'init', 'register', 'migrate', 'advance', 'clean-temp',
+  'init', 'register', 'migrate', 'clean-temp',
   'merge-ledger', 'roster', 'issue',
 ])
 
@@ -106,7 +129,7 @@ const INPUT_SCHEMA = {
   properties: {
     word: {
       type: 'string',
-      description: 'The SuperWorker word to answer or run ("help" answers the index). Accepted words include authorized single-node dispatch, hold, read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers), the plugin-side helper word "node" with its "docs" sub-verb, and the delivery-scoped close-out words "handoff"/"settle" for a desktop-delivered node (they need the delivery credential); omitted with help:true answers the index.',
+      description: 'The SuperWorker word to answer or run ("help" answers the index). Accepted words include authorized single-node dispatch, hold, read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers), the whole-line authorization word "cycle grant <cycle>" (with the grant payload, strictly distinct from the single-node authorize payload), the restricted whole-line advance faces "advance <cycle> [--preview|--stop]" (preview is read-only; a bare advance runs one grant-gated wave; --stop revokes the grant named by its grant payload), the plugin-side helper word "node" with its "docs" sub-verb, and the delivery-scoped close-out words "handoff"/"settle" for a desktop-delivered node (they need the delivery credential); omitted with help:true answers the index.',
     },
     args: {
       type: 'array',
@@ -144,6 +167,11 @@ const INPUT_SCHEMA = {
       description: 'Only with word:"node", args:["docs"]: node id -> { "intention"?, "spec"? }, non-empty markdown bodies written to .superworker/nodes/<id>/{intention,spec}.md. Every named node must exist on the graph and not have started yet; one bad id or bad field refuses the whole call before anything is written.',
       additionalProperties: { type: 'object' },
     },
+    grant: {
+      type: 'object',
+      description: 'The whole-line authorization payload, strictly distinct from the single-node authorize payload. On word:"cycle", args:["grant <cycle>"] it issues the authorization: { "dispatcherId": "<owning scheduler id>", "nodes": { "<node id>": { "host": "dsh|antigravity|codex", "model": "<explicit id>", "effort"? } }, "maxConcurrent": <integer>, "maxDispatches"?: <integer|null>, "whenShelved"?: "stop|continue", "expiresAt"?: "<ISO-8601|null>", "supersedeRevoked"?: true }. On word:"advance", args:["<cycle>", "--stop"] it names the grant to revoke: { "dispatcherId": "<owning scheduler id>", "reason"? }. Wildcards, empty node maps, human-bypass fields (visible, autoApprove, token, proxy, ...) and single-node { node } shapes are refused. On any other line it is a smuggled whole-line authorization.',
+      additionalProperties: true,
+    },
   },
   additionalProperties: false,
 }
@@ -174,8 +202,8 @@ export function validateToolArguments(raw) {
   const value = objectOf(raw)
   if (value === null) return { ok: false, error: 'superworker arguments must be a JSON object' }
   for (const key of Object.keys(value)) {
-    if (!['word', 'args', 'help', 'cwd', 'authorize', 'docs', 'delivery'].includes(key)) {
-      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, authorize, docs, delivery)` }
+    if (!['word', 'args', 'help', 'cwd', 'authorize', 'docs', 'delivery', 'grant'].includes(key)) {
+      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, authorize, docs, delivery, grant)` }
     }
   }
   const out = {}
@@ -250,6 +278,15 @@ export function validateToolArguments(raw) {
       return { ok: false, error: 'delivery["token"] must be a non-empty string' }
     }
     out.delivery = { token: payload.token }
+  }
+  if (value.grant !== undefined) {
+    // Structural check only: the payload has two strict shapes by face (issuance on `cycle grant`,
+    // revocation on `advance <cycle> --stop`), and each face validates its own shape in the
+    // handler — including the forbidden-bypass fields the cycle-advance module refuses anyway.
+    if (value.grant === null || typeof value.grant !== 'object' || Array.isArray(value.grant)) {
+      return { ok: false, error: 'grant must be a JSON object: the whole-line authorization payload of `cycle grant` (issuance) or `advance <cycle> --stop` (revocation)' }
+    }
+    out.grant = { ...value.grant }
   }
   return { ok: true, value: out }
 }
@@ -429,6 +466,49 @@ export function evaluatePolicy(argv = []) {
     }
     return { allowed: true, scope: 'workspace', word, sub: 'dry-run' }
   }
+  if (word === 'cycle' && list[1] === 'grant') {
+    // The whole-line authorization word, strictly distinct from the single-node `authorize`
+    // payload of a real dispatch: it issues (or, never here — revocation spells `advance
+    // --stop`) one grant whose shape the handler validates against the cycle-advance module.
+    // A help request on the word or the line answers the plugin-authored page and never issues.
+    const line = grantLineOf(list)
+    if (line.error !== undefined) return { allowed: false, scope: 'refused', reason: line.error }
+    const helpOnLine = list.slice(2).some((item) => isHelpToken(item))
+    if (line.cycle === undefined || line.cycle === '') {
+      if (helpOnLine) return { allowed: true, scope: 'help' }
+      return { allowed: false, scope: 'refused', reason: '`cycle grant` names the cycle to authorize (cycle grant <cycle> [--json], with the `grant` payload)' }
+    }
+    if (helpOnLine) return { allowed: true, scope: 'help' }
+    return { allowed: true, scope: 'grant', word, sub: 'grant' }
+  }
+  if (word === 'advance') {
+    // The restricted whole-line advance faces (the cycle-advance module, never the upstream
+    // engine's unlimited advance): `--preview` is strictly read-only; a bare advance runs one
+    // grant-gated wave and refuses without a whole-line grant bound to this entry; `--stop`
+    // revokes the grant its `grant` payload names. A help flag on a run/stop line is refused —
+    // help never runs or stops an advance — while the word and the preview face answer help.
+    const line = advanceLineOf(list)
+    if (line.error !== undefined) return { allowed: false, scope: 'refused', reason: line.error }
+    const helpOnLine = list.slice(1).some((item) => isHelpToken(item))
+    if (line.cycle === undefined || line.cycle === '') {
+      // The bare word answers its plugin-authored page like every group word with no sub-verb; a
+      // line wearing flags but naming no cycle is a malformed invocation and refuses.
+      if (helpOnLine || list.length === 1) return { allowed: true, scope: 'help' }
+      return { allowed: false, scope: 'refused', reason: '`advance` names the cycle to preview, advance or stop (advance <cycle> [--preview] [--stop] [--json])' }
+    }
+    if (!line.preview && helpOnLine) {
+      return {
+        allowed: false,
+        scope: 'refused',
+        reason: line.stop
+          ? '`advance --stop` stops a whole-line authorization and a help request never stops one; only the read-only preview `advance <cycle> --preview` answers a help flag'
+          : '`advance` would run one authorized wave and a help request never runs one; only the read-only preview `advance <cycle> --preview` answers a help flag',
+      }
+    }
+    if (line.preview) return { allowed: true, scope: 'advance-preview', word, sub: 'preview' }
+    if (line.stop) return { allowed: true, scope: 'advance-stop', word, sub: 'stop' }
+    return { allowed: true, scope: 'advance-run', word, sub: 'run' }
+  }
   const subverbs = readOnlySubverbsOf(word)
   const writeSubverbs = planningWriteSubverbsOf(word)
   if (subverbs !== undefined || writeSubverbs !== undefined) {
@@ -539,9 +619,9 @@ function helpArgvOf(args = {}) {
 /** The planning-surface allowed/refused notice placed ahead of upstream help reference text. */
 export function planningHelpNotice(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal `dispatch <cycle> --dry-run` — and it writes the plan itself: `cycle create` (create a line), `dag add` (one node or a `--from-file` batch, birth coloring with `--cycle`), `dag depend` (wire dependency edges), `config set` (selection knobs at the project, `--cycle <id>` or `--node <id>` layer; `--global` writes the user home and is refused), and `node docs` (the plugin helper word: its `docs` field writes `.superworker/nodes/<id>/intention.md` / `spec.md` for not-yet-started nodes), plus `hold <node> --cycle <line>` (pin the selected task onto the line; it opens no session). Planning writes act only on the workspace passed in `cwd`; a `--from-file` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: `dispatch <cycle>` must carry the `authorize` payload (`{ "node": "<node id>" }`, naming exactly one held node) — one authorization covers that one node, and the request\'s own host word picks the face: the `dsh` and `antigravity` hosts open one chat through the shared engine claim and their own local doors (Antigravity needs a listed model ID with grade included, no separate effort), while the `codex` host (the driving host) runs a two-step desktop delivery — the first call creates and names one new chat on the running desktop (no model request yet, and the shared service must have broadcast the creation), then, after the user confirms the chat is visible in the sidebar, the same line plus the bare `--visible` flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: `handoff` and `settle` answer only when they carry the `delivery` credential (`{ "token": "..." }` — the token the dispatched chat received in its prompt, checked against the workspace\'s delivery record), so one chat can close out exactly its own node and nothing else; every other `handoff`/`settle` call is refused with the same face as the other side-effect words. Every other word and sub-verb is refused — including `init`, `register`, `migrate`, `advance`, `dispatch` without the `authorize` payload, `clean-temp`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config unset`, `config set --global`, `dag update`, `dag rm`, `dag split`, `dag status`, `dag approve`, `dag revive`, `dag undepend`, `cycle start`, `cycle add`, `cycle pause`, `cycle resume`, `cycle rename`, `cycle close`, `cycle retry`, `cycle rm`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop`, and every unlisted write/dispatch sub-verb: launch, unattended relay and close-out beyond the scoped delivery credential are downstream work this entry does not do — no session is opened (outside the authorized single-node dispatch), nothing is queued, nothing is forwarded. A help request for a refused word or sub-verb is refused as well. Host and model listings are planning reads only: listing a model does not mean execution capability exists; without the user\'s explicit authorization this entry dispatches nothing. The upstream engine help below is a read-only reference; installing the plugin, reading help or probing the workspace never authorizes running tasks.'
+    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal `dispatch <cycle> --dry-run` and the read-only preview `advance <cycle> --preview` of one authorized whole-line wave — and it writes the plan itself: `cycle create` (create a line), `dag add` (one node or a `--from-file` batch, birth coloring with `--cycle`), `dag depend` (wire dependency edges), `config set` (selection knobs at the project, `--cycle <id>` or `--node <id>` layer; `--global` writes the user home and is refused), and `node docs` (the plugin helper word: its `docs` field writes `.superworker/nodes/<id>/intention.md` / `spec.md` for not-yet-started nodes), plus `hold <node> --cycle <line>` (pin the selected task onto the line; it opens no session). The whole-line authorization and its restricted advance faces — strictly separate in name and validation from the single-node `authorize` payload: `cycle grant <cycle>` issues the one whole-line authorization with the `grant` payload (every unfinished node\'s explicit host/model(/effort), a concurrency ceiling, stop semantics; wildcards, empty node maps and any human-bypass field are refused); `advance <cycle>` runs exactly one wave under an active grant bound to this entry\'s own dispatcher `codex-planning-entry` (receipts are acceptance only, a pending-check stops the line, nothing auto-continues — each wave is one explicit call); `advance <cycle> --stop` revokes the authorization its `grant` payload names by owning dispatcher. A grant bound to another scheduler (the desktop relay\'s, say) is that scheduler\'s to run and revoke; this entry only reports it honestly. Planning writes act only on the workspace passed in `cwd`; a `--from-file` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: `dispatch <cycle>` must carry the `authorize` payload (`{ "node": "<node id>" }`, naming exactly one held node) — one authorization covers that one node, and the request\'s own host word picks the face: the `dsh` and `antigravity` hosts open one chat through the shared engine claim and their own local doors (Antigravity needs a listed model ID with grade included, no separate effort), while the `codex` host (the driving host) runs a two-step desktop delivery — the first call creates and names one new chat on the running desktop (no model request yet, and the shared service must have broadcast the creation), then, after the user confirms the chat is visible in the sidebar, the same line plus the bare `--visible` flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: `handoff` and `settle` answer only when they carry the `delivery` credential (`{ "token": "..." }` — the token the dispatched chat received in its prompt, checked against the workspace\'s delivery record), so one chat can close out exactly its own node and nothing else; every other `handoff`/`settle` call is refused with the same face as the other side-effect words. Every other word and sub-verb is refused — including `init`, `register`, `migrate`, `dispatch` without the `authorize` payload (the entry\'s `advance` opens only its three restricted faces; the upstream engine\'s unlimited advance and any unauthorized advance stay unreachable), `clean-temp`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config unset`, `config set --global`, `dag update`, `dag rm`, `dag split`, `dag status`, `dag approve`, `dag revive`, `dag undepend`, `cycle start`, `cycle add`, `cycle pause`, `cycle resume`, `cycle rename`, `cycle close`, `cycle retry`, `cycle rm`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop`, and every unlisted write/dispatch sub-verb: launching (`cycle start`/`cycle add`), settlement and automatic relay beyond the whole-line grant and the scoped delivery credential are downstream work this entry does not do — no session is opened (outside the authorized single-node dispatch and the restricted waves of a whole-line grant bound to this entry), nothing is queued, nothing is forwarded. A help request for a refused word or sub-verb is refused as well. Host and model listings are planning reads only: listing a model does not mean execution capability exists; without the user\'s explicit authorization this entry dispatches nothing. The upstream engine help below is a read-only reference; installing the plugin, reading help or probing the workspace never authorizes running tasks.'
   }
-  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 `dispatch <cycle> --dry-run`；规划写入——建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目 / `--cycle <id>` / `--node <id>` 层；`--global` 写用户主目录，一律拒绝）、节点意图与规格 `node docs`（插件辅助词：用 `docs` 字段为未开跑节点写 `.superworker/nodes/<id>/intention.md` 与 `spec.md`）、认领选中任务 `hold <node> --cycle <线名>`（把选中的点钉到线上，不开会话）。规划写入只作用于 `cwd` 指定的工作区；`--from-file` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：`dispatch <cycle>` 必须带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，由请求自己的宿主词选择通道：`dsh` 和 `antigravity` 都走共享引擎的认领与材料，由各自的本机入站门牌接单（Antigravity 必须选目录中的模型 ID，档位随 ID，不另配 effort）；`codex` 宿主（驱动宿主）走两步桌面交付——第一次调用在正在运行的桌面上新建并命名一个聊天（尚无模型请求，且共享服务须已广播创建事件），待用户确认该聊天在桌面侧栏可见后，同一行再加裸旗标 `--visible` 才发出唯一一轮。回执只是接单回执、不是完成结算，回执不完整时保持待核对，绝不自动重发、不轮询。桌面派发节点的收尾是唯一放开的结算：`handoff` 与 `settle` 只在携带 `delivery` 凭据（`{ "token": "..." }`，即被派聊天在提示里收到的交付令牌，入口对照工作区的交付记录核验）时放行，一个聊天只能收尾它自己那个节点；其余任何 `handoff`/`settle` 调用都与其余副作用词一样被拒绝。其余词与子词一律被拒绝——包括 `init`、`register`、`migrate`、`advance`、不带 `authorize` 授权载荷的 `dispatch`、`clean-temp`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config unset`、`config set --global`、`dag update`、`dag rm`、`dag split`、`dag status`、`dag approve`、`dag revive`、`dag undepend`、`cycle start`、`cycle add`、`cycle pause`、`cycle resume`、`cycle rename`、`cycle close`、`cycle retry`、`cycle rm`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词：起跑、无人值守接力与超出交付凭据范围的收尾结算是下游工作，本入口不做——不开会话（用户明确授权的单节点派发除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
+  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 `dispatch <cycle> --dry-run` 与整线推进入口的只读预览 `advance <cycle> --preview`；规划写入——建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目 / `--cycle <id>` / `--node <id>` 层；`--global` 写用户主目录，一律拒绝）、节点意图与规格 `node docs`（插件辅助词：用 `docs` 字段为未开跑节点写 `.superworker/nodes/<id>/intention.md` 与 `spec.md`）、认领选中任务 `hold <node> --cycle <线名>`（把选中的点钉到线上，不开会话）。整线授权与受限推进面（与单节点 `authorize` 授权严格分开命名与校验）：`cycle grant <cycle>` 以 `grant` 载荷签发整线授权（逐节点点名 host/model(/effort)、并发上限与停手语义；通配、空 nodes 与任何绕过人工门的字段一律拒绝）；`advance <cycle>` 在绑定本入口调度方 `codex-planning-entry` 的有效授权下恰好推进一波（回执只是接单回执，遇待核对停手，绝不自动继续，下一波永远是一次新的显式调用）；`advance <cycle> --stop` 以 `grant` 载荷点名归属调度方随时撤销授权——绑定其他调度方（如桌面接力 `desktop-launcher-relay`）的授权由那个调度方运行与撤销，本入口只如实报告。规划写入只作用于 `cwd` 指定的工作区；`--from-file` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：`dispatch <cycle>` 必须带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，由请求自己的宿主词选择通道：`dsh` 和 `antigravity` 都走共享引擎的认领与材料，由各自的本机入站门牌接单（Antigravity 必须选目录中的模型 ID，档位随 ID，不另配 effort）；`codex` 宿主（驱动宿主）走两步桌面交付——第一次调用在正在运行的桌面上新建并命名一个聊天（尚无模型请求，且共享服务须已广播创建事件），待用户确认该聊天在桌面侧栏可见后，同一行再加裸旗标 `--visible` 才发出唯一一轮。回执只是接单回执、不是完成结算，回执不完整时保持待核对，绝不自动重发、不轮询。桌面派发节点的收尾是唯一放开的结算：`handoff` 与 `settle` 只在携带 `delivery` 凭据（`{ "token": "..." }`，即被派聊天在提示里收到的交付令牌，入口对照工作区的交付记录核验）时放行，一个聊天只能收尾它自己那个节点；其余任何 `handoff`/`settle` 调用都与其余副作用词一样被拒绝。其余词与子词一律被拒绝——包括 `init`、`register`、`migrate`、不带 `authorize` 授权载荷的 `dispatch`（入口 `advance` 只开放上述受限三面，上游引擎自身的无限制 advance 与无授权推进不可达）、`clean-temp`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config unset`、`config set --global`、`dag update`、`dag rm`、`dag split`、`dag status`、`dag approve`、`dag revive`、`dag undepend`、`cycle start`、`cycle add`、`cycle pause`、`cycle resume`、`cycle rename`、`cycle close`、`cycle retry`、`cycle rm`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词：起跑（`cycle start`、`cycle add`）、超出整线授权与交付凭据范围的结算和自动接力是下游工作，本入口不做——不开会话（用户明确授权的单节点派发、绑定本入口的整线授权下的受限推进除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
 }
 
 /**
@@ -742,6 +822,320 @@ export function dispatchVisibleFlagOf(argv = []) {
 }
 
 /**
+ * The `advance <cycle> [--cycle <cycle>] [--preview] [--stop] [--json]` line's own cells, read by
+ * the engine's token grammar (a value flag consumes the next token even when it spells a flag;
+ * `--` ends the options and every token after it is a positional). The cycle is the first
+ * positional or the `--cycle` value — exactly one spelling; `--preview`, `--stop` and `--json`
+ * are bare flags before the terminator. Unknown flags, inline values on the bare flags, a cycle
+ * named twice and extra positionals are refused by name in `error`.
+ */
+export function advanceLineOf(argv = []) {
+  const list = Array.isArray(argv) ? argv : []
+  const out = { cycle: undefined, preview: false, stop: false, json: false, help: false, error: undefined }
+  const nameCycle = (token, how) => {
+    if (out.cycle !== undefined) {
+      out.error = `\`advance\` names the cycle twice (${JSON.stringify(out.cycle)} and ${JSON.stringify(token)}); pass one cycle name`
+      return false
+    }
+    out.cycle = typeof token === 'string' ? token : undefined
+    if (out.cycle === undefined || out.cycle === '') {
+      out.error = `\`advance\` was refused because its ${how} is an empty token`
+      return false
+    }
+    return true
+  }
+  let afterEnd = false
+  let expectCycle = false
+  let positionalSeen = false
+  for (const token of list.slice(1)) {
+    if (afterEnd) {
+      if (positionalSeen || out.cycle !== undefined) {
+        out.error = `\`advance\` takes at most one cycle name; ${JSON.stringify(token)} appeared after the options terminator \`--\``
+        return out
+      }
+      if (!nameCycle(token, 'positional cycle after the options terminator')) return out
+      positionalSeen = true
+      continue
+    }
+    if (expectCycle) {
+      // The engine consumes this token as --cycle's value even when it spells a flag.
+      if (!nameCycle(token, '--cycle value')) return out
+      positionalSeen = true
+      expectCycle = false
+      continue
+    }
+    if (token === '--') {
+      afterEnd = true
+      continue
+    }
+    const shape = dispatchFlagOf(token)
+    if (shape === null) {
+      if (positionalSeen) {
+        out.error = `\`advance\` takes at most one cycle name; found a second positional (${JSON.stringify(token)})`
+        return out
+      }
+      if (!nameCycle(token, 'positional cycle')) return out
+      positionalSeen = true
+      continue
+    }
+    if (shape.flag === ADVANCE_CYCLE_FLAG) {
+      if (shape.inline !== undefined) {
+        if (!nameCycle(shape.inline, '--cycle=<cycle> value')) return out
+        positionalSeen = true
+      } else {
+        expectCycle = true
+      }
+      continue
+    }
+    if (shape.flag === ADVANCE_PREVIEW_FLAG || shape.flag === ADVANCE_STOP_FLAG || shape.flag === ADVANCE_JSON_FLAG || isHelpToken(shape.flag)) {
+      if (shape.inline !== undefined) {
+        out.error = `\`${shape.flag}\` is a bare flag and takes no value; drop ${JSON.stringify(token)}`
+        return out
+      }
+      if (shape.flag === ADVANCE_PREVIEW_FLAG) out.preview = true
+      else if (shape.flag === ADVANCE_STOP_FLAG) out.stop = true
+      else if (isHelpToken(shape.flag)) out.help = true
+      else out.json = true
+      continue
+    }
+    out.error = `\`advance\` does not take the flag ${shape.flag}; the line spells advance [<cycle>] [--cycle <cycle>] [--preview] [--stop] [--json]`
+    return out
+  }
+  if (expectCycle) {
+    out.error = `\`advance --cycle\` is missing its value; name the cycle (advance <cycle> or advance --cycle <cycle>)`
+    return out
+  }
+  if (out.preview && out.stop) {
+    out.error = `\`advance\` cannot preview and stop at once: \`${ADVANCE_PREVIEW_FLAG}\` is the read-only preview and \`${ADVANCE_STOP_FLAG}\` revokes the whole-line authorization`
+  }
+  return out
+}
+
+/**
+ * The `cycle grant <cycle> [--json]` line's own cells, judged by the same token grammar. The
+ * cycle is the first positional; `--json` is the only bare flag; unknown flags, inline values and
+ * extra positionals are refused by name in `error`.
+ */
+export function grantLineOf(argv = []) {
+  const list = Array.isArray(argv) ? argv : []
+  const out = { cycle: undefined, json: false, help: false, error: undefined }
+  let afterEnd = false
+  let positionalSeen = false
+  for (const token of (list[0] === 'cycle' && list[1] === 'grant' ? list.slice(2) : list)) {
+    if (afterEnd) {
+      out.error = `\`cycle grant\` takes at most one positional (the cycle); ${JSON.stringify(token)} appeared after the options terminator \`--\``
+      return out
+    }
+    if (token === '--') {
+      afterEnd = true
+      continue
+    }
+    const shape = dispatchFlagOf(token)
+    if (shape === null) {
+      if (positionalSeen) {
+        out.error = `\`cycle grant\` takes at most one cycle name; found a second positional (${JSON.stringify(token)})`
+        return out
+      }
+      if (typeof token !== 'string' || token.trim() === '') {
+        out.error = '`cycle grant` was refused because its positional cycle is an empty token'
+        return out
+      }
+      out.cycle = token
+      positionalSeen = true
+      continue
+    }
+    if (shape.flag === ADVANCE_JSON_FLAG || isHelpToken(shape.flag)) {
+      if (shape.inline !== undefined) {
+        out.error = `\`${shape.flag}\` is a bare flag and takes no value; drop ${JSON.stringify(token)}`
+        return out
+      }
+      if (isHelpToken(shape.flag)) out.help = true
+      else out.json = true
+      continue
+    }
+    out.error = `\`cycle grant\` does not take the flag ${shape.flag}; the line spells cycle grant <cycle> [--json]`
+    return out
+  }
+  return out
+}
+
+const GRANT_ISSUE_KEYS = Object.freeze(['dispatcherId', 'nodes', 'maxConcurrent', 'maxDispatches', 'whenShelved', 'expiresAt', 'supersedeRevoked'])
+const GRANT_STOP_KEYS = Object.freeze(['dispatcherId', 'reason'])
+const FORBIDDEN_GRANT_KEYS = new Set([
+  'visible', 'skipVisibleConfirmation', 'autoApprove', 'approveAll', 'bypassHuman',
+  'allowExtraNodes', 'allowModelDrift', 'wildcard', 'deliveryToken', 'token', 'proxy',
+])
+const SAFE_DISPATCHER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/**
+ * Validate one raw `grant` tool argument by face. `stop` accepts exactly `{ dispatcherId, reason? }`
+ * — the caller must name the grant's owning scheduler, and the cycle-advance module re-proves
+ * ownership against the stored grant. `issue` accepts the issuance shape and leaves the deep
+ * checks (live graph coverage, selection equality, digest) to `issueCycleGrant`, which refuses
+ * before anything is written. Returns `{ value }` or `{ error }`.
+ */
+export function validateGrantPayload(raw, face) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'the grant payload must be a JSON object' }
+  }
+  const keys = new Set(Object.keys(raw))
+  if (face !== 'stop' && keys.has('node') && !keys.has('nodes')) {
+    return { error: 'a single-node { node } authorization cannot be widened into a cycle grant; the whole-line `grant` payload names every node under "nodes" — it is strictly distinct from the dispatch `authorize` payload' }
+  }
+  for (const forbidden of FORBIDDEN_GRANT_KEYS) {
+    if (keys.has(forbidden)) {
+      return { error: `the grant payload carries the forbidden field "${forbidden}": whole-line grants never carry credentials, proxies or human-bypass fields` }
+    }
+  }
+  const dispatcherIdOf = () => {
+    const value = raw.dispatcherId
+    if (typeof value !== 'string' || value.trim() === '' || !SAFE_DISPATCHER_PATTERN.test(value) || value.includes('..')) {
+      return { error: 'grant.dispatcherId must be a safe identifier naming the grant\'s owning scheduler (the one `cycle grant` issued it to, e.g. codex-planning-entry or desktop-launcher-relay)' }
+    }
+    return { value: value.trim() }
+  }
+  if (face === 'stop') {
+    for (const key of keys) {
+      if (!GRANT_STOP_KEYS.includes(key)) return { error: `the \`grant\` payload of \`advance --stop\` carries unknown field "${key}" (allowed: ${GRANT_STOP_KEYS.join(', ')})` }
+    }
+    const owner = dispatcherIdOf()
+    if (owner.error !== undefined) return owner
+    if (raw.reason !== undefined && (typeof raw.reason !== 'string' || raw.reason.trim() === '')) {
+      return { error: 'grant.reason, when present, must be a non-empty string' }
+    }
+    return { value: { dispatcherId: owner.value, ...(raw.reason === undefined ? {} : { reason: raw.reason.trim() }) } }
+  }
+  for (const key of keys) {
+    if (!GRANT_ISSUE_KEYS.includes(key)) return { error: `the grant payload carries unknown field "${key}" (allowed: ${GRANT_ISSUE_KEYS.join(', ')})` }
+  }
+  const owner = dispatcherIdOf()
+  if (owner.error !== undefined) return owner
+  const rawNodes = raw.nodes
+  if (rawNodes === null || typeof rawNodes !== 'object' || Array.isArray(rawNodes) || Object.keys(rawNodes).length === 0) {
+    return { error: 'grant.nodes must be a non-empty object mapping node ids to { host, model, effort? } — every unfinished node of the line must be explicitly covered' }
+  }
+  const nodes = {}
+  for (const [id, selection] of Object.entries(rawNodes)) {
+    if (selection === null || typeof selection !== 'object' || Array.isArray(selection)) {
+      return { error: `grant.nodes["${id}"] must be an object { host, model, effort? }` }
+    }
+    for (const key of Object.keys(selection)) {
+      if (!['host', 'model', 'effort'].includes(key)) {
+        return { error: `grant.nodes["${id}"] carries unknown field "${key}" (allowed: host, model, effort)` }
+      }
+    }
+    if (typeof selection.host !== 'string' || selection.host.trim() === '') {
+      return { error: `grant.nodes["${id}"].host must be a non-empty string (dsh, antigravity or codex)` }
+    }
+    if (typeof selection.model !== 'string' || selection.model.trim() === '') {
+      return { error: `grant.nodes["${id}"].model must be a non-empty explicit model id` }
+    }
+    if (selection.effort !== undefined && (typeof selection.effort !== 'string' || selection.effort.trim() === '')) {
+      return { error: `grant.nodes["${id}"].effort, when present, must be a non-empty string` }
+    }
+    nodes[id] = { host: selection.host.trim(), model: selection.model.trim(), ...(selection.effort === undefined ? {} : { effort: selection.effort.trim() }) }
+  }
+  if (!Number.isInteger(raw.maxConcurrent) || raw.maxConcurrent < 1) {
+    return { error: 'grant.maxConcurrent must be a positive integer' }
+  }
+  if (raw.maxDispatches !== undefined && raw.maxDispatches !== null && (!Number.isInteger(raw.maxDispatches) || raw.maxDispatches < 1)) {
+    return { error: 'grant.maxDispatches, when present, must be a positive integer or null' }
+  }
+  if (raw.whenShelved !== undefined && raw.whenShelved !== 'stop' && raw.whenShelved !== 'continue') {
+    return { error: 'grant.whenShelved, when present, must be "stop" or "continue"' }
+  }
+  if (raw.expiresAt !== undefined && raw.expiresAt !== null && (typeof raw.expiresAt !== 'string' || Number.isNaN(Date.parse(raw.expiresAt)))) {
+    return { error: 'grant.expiresAt, when present, must be an ISO-8601 timestamp or null' }
+  }
+  if (raw.supersedeRevoked !== undefined && typeof raw.supersedeRevoked !== 'boolean') {
+    return { error: 'grant.supersedeRevoked, when present, must be true or false' }
+  }
+  return {
+    value: {
+      dispatcherId: owner.value,
+      nodes,
+      maxConcurrent: raw.maxConcurrent,
+      ...(raw.maxDispatches === undefined ? {} : { maxDispatches: raw.maxDispatches }),
+      ...(raw.whenShelved === undefined ? {} : { whenShelved: raw.whenShelved }),
+      ...(raw.expiresAt === undefined ? {} : { expiresAt: raw.expiresAt }),
+      ...(raw.supersedeRevoked === undefined ? {} : { supersedeRevoked: raw.supersedeRevoked }),
+    },
+  }
+}
+
+/** The text answer for one read-only `advance <cycle> --preview` plan (or the plan as JSON). */
+export function formatAdvancePreview(plan, asJson = false) {
+  if (asJson) return { result: { content: [{ type: 'text', text: `${JSON.stringify(plan, null, 2)}\n` }] } }
+  const lines = [
+    'advance preview (read-only — nothing claimed, nothing dispatched, nothing written):',
+    `cycle ${plan.cycle} @ ${plan.workspaceRoot}`,
+    `grant: ${plan.grantId ?? 'none'}${plan.dispatcherId === null ? '' : ` (dispatcher ${plan.dispatcherId})`}${plan.expiresAt === null ? '' : `, expires ${plan.expiresAt}`}`,
+    `status: ${plan.status} — canAdvance: ${plan.canAdvance}`,
+  ]
+  if (Array.isArray(plan.plannedNodes) && plan.plannedNodes.length > 0) {
+    lines.push(`planned this wave (${plan.plannedNodes.length}):`)
+    for (const node of plan.plannedNodes) {
+      lines.push(`  - ${node.nodeId} "${node.title}" host=${node.host} model=${node.model}${node.effort === undefined ? '' : ` effort=${node.effort}`} action=${node.action}${node.requiresVisibleConfirmation ? ' (codex: create-only — waits for your visible confirmation and approval)' : ''}`)
+    }
+  } else {
+    lines.push('planned this wave: none')
+  }
+  const concurrency = plan.concurrency ?? {}
+  lines.push(`concurrency: effective ${concurrency.effectiveMaxConcurrent} = min(grant ${concurrency.grantMaxConcurrent}, cycle parallel ${concurrency.cycleParallel}); active ${concurrency.activeCount}; free ${concurrency.freeSlots}`)
+  const budget = plan.budget ?? {}
+  lines.push(`budget: maxDispatches ${budget.maxDispatches ?? 'none'}; dispatched ${budget.dispatchedCount}; remaining ${budget.remainingDispatches ?? 'none'}`)
+  if (plan.costOwner?.summary) lines.push(`cost: ${plan.costOwner.summary}`)
+  lines.push(`awaiting-visible: ${plan.awaitingVisible?.length ? plan.awaitingVisible.map((item) => item.nodeId).join(', ') : 'none'}`)
+  lines.push(`pending-check: ${plan.pendingCheck?.length ? plan.pendingCheck.map((item) => `${item.nodeId} (${item.code})`).join(', ') : 'none'}`)
+  lines.push(`completed so far: ${plan.completed?.length ? plan.completed.join(', ') : 'none'}`)
+  if (Array.isArray(plan.pendingDependencies) && plan.pendingDependencies.length > 0) {
+    lines.push(`waiting on dependencies: ${plan.pendingDependencies.map((item) => `${item.nodeId} -> ${item.waitingOn.join(', ')}`).join('; ')}`)
+  }
+  if (Array.isArray(plan.outsideGrant) && plan.outsideGrant.length > 0) {
+    lines.push(`outside the grant (never dispatched): ${plan.outsideGrant.join(', ')}`)
+  }
+  lines.push(`blocked: ${Array.isArray(plan.blocked) && plan.blocked.length > 0 ? '' : 'none'}`)
+  for (const blocker of plan.blocked ?? []) lines.push(`  - ${blocker.code}${blocker.nodeId === undefined ? '' : ` [${blocker.nodeId}]`}: ${blocker.message}`)
+  for (const warning of plan.warnings ?? []) lines.push(`warning: ${warning}`)
+  lines.push('next: fix the named reasons, or run `advance <cycle>` for one wave — acceptance receipts only, the entry never polls and never auto-continues')
+  return { result: { content: [{ type: 'text', text: lines.join('\n') }] } }
+}
+
+/** The text answer for one `advance <cycle>` wave receipt (or the receipt as JSON). */
+export function formatAdvanceReceipt(receipt, asJson = false) {
+  if (asJson) return { result: { content: [{ type: 'text', text: `${JSON.stringify(receipt, null, 2)}\n` }] } }
+  const dispatched = Array.isArray(receipt.dispatched) ? receipt.dispatched : []
+  const lines = [
+    `advance ${receipt.action}: cycle ${receipt.cycle} (grant ${receipt.grantId ?? 'none'}, dispatcher ${receipt.dispatcherId})`,
+  ]
+  if (dispatched.length > 0) {
+    lines.push(`dispatched this wave (${dispatched.length}):`)
+    for (const item of dispatched) {
+      lines.push(`  - ${item.nodeId} host=${item.host} model=${item.model} → ${item.status}${item.sessionId === undefined ? '' : ` session ${item.sessionId}`}${item.threadId === undefined ? '' : ` chat ${item.threadId}`}`)
+    }
+    lines.push('receipts are acceptance only — completion and settlement belong to the executing side; codex-routed nodes wait for your visible confirmation before their single turn is sent')
+  } else {
+    lines.push('dispatched this wave: none')
+  }
+  const refused = Array.isArray(receipt.refused) ? receipt.refused : []
+  if (refused.length > 0) {
+    lines.push(`refused (provably nothing sent): ${refused.map((item) => `${item.nodeId} [${item.code}]`).join(', ')}`)
+  }
+  const pendingCheck = Array.isArray(receipt.pendingCheck) ? receipt.pendingCheck : []
+  if (pendingCheck.length > 0) {
+    lines.push(`pending-check — the line stops here until you reconcile (the entry never retries, re-sends or clears records): ${pendingCheck.map((item) => item.nodeId).join(', ')}`)
+  }
+  const blocked = Array.isArray(receipt.blocked) ? receipt.blocked : []
+  if (blocked.length > 0) {
+    lines.push('blocked:')
+    for (const blocker of blocked) lines.push(`  - ${blocker.code}${blocker.nodeId === undefined ? '' : ` [${blocker.nodeId}]`}: ${blocker.message}`)
+  }
+  for (const warning of receipt.warnings ?? []) lines.push(`warning: ${warning}`)
+  lines.push('one call runs one wave; read back with `advance <cycle> --preview`, `plan` or `cycle show` — this entry never polls and never auto-continues')
+  return { result: { content: [{ type: 'text', text: lines.join('\n') }] } }
+}
+
+/**
  * Build one MCP handler. Tests can hand in an isolated `homeDir`, `vendorRoot`, `language`,
  * `dshDeps` (the machine seams of the DSH executor), `dshEnv` (the door-discovery environment)
  * and `desktop` (the desktop delivery seams: exe, sockPath, codexHome, env, connect…);
@@ -821,12 +1215,23 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         'Invalid arguments for superworker: the `delivery` argument is the close-out credential of `handoff`/`settle` only; on this line it is a smuggled delivery credential and was refused. Nothing was read, closed out or written.',
       ) }
     }
+    // The whole-line authorization payload rides its two lines only (`cycle grant` issuance and
+    // `advance <cycle> --stop` revocation): on a read, a rehearsal, a real dispatch, a help
+    // request or any other word it is a smuggled whole-line authorization, refused before
+    // anything is read, authorized, dispatched or written.
+    if (args.grant !== undefined && (!(policy.scope === 'grant' || policy.scope === 'advance-stop') || isHelpRequest(args))) {
+      return { result: toolError(
+        'Invalid arguments for superworker: the `grant` argument is the whole-line authorization payload of `cycle grant` (issuance) or `advance <cycle> --stop` (revocation) only; on this line it is a smuggled whole-line authorization and was refused. Nothing was read, authorized, dispatched or written.',
+      ) }
+    }
 
     const metadata = await metadataPromise
     const engine = await getEngine()
     const chosenLanguage = language ?? metadata.language
 
-    if (isHelpRequest(args)) {
+    // Help requests AND bare-word scope-help lines (an open word named with no sub-verb or no
+    // arguments) answer passive pages only — presentation, never authorization.
+    if (isHelpRequest(args) || policy.scope === 'help') {
       let root = neutralRoot
       if (args.cwd !== undefined && args.cwd.trim() !== '') {
         const dir = validateAbsoluteDirectory(args.cwd, 'cwd')
@@ -837,6 +1242,15 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       // answers its own plugin-authored usage page (still behind the entry-wide notice).
       if (argv[0] === PLANNING_HELPER_WORD) {
         return { result: helpResult({ code: 0, stdout: nodeHelpText(chosenLanguage), stderr: '' }, chosenLanguage) }
+      }
+      // The restricted whole-line faces are plugin-authored words too (`advance` re-spells the
+      // word away from the engine's unlimited advance; `cycle grant` has no engine sub-verb), so
+      // their help requests answer plugin pages stating exactly what this entry exposes.
+      if (argv[0] === 'advance') {
+        return { result: helpResult({ code: 0, stdout: advanceHelpText(chosenLanguage), stderr: '' }, chosenLanguage) }
+      }
+      if (argv[0] === 'cycle' && argv[1] === 'grant') {
+        return { result: helpResult({ code: 0, stdout: cycleGrantHelpText(chosenLanguage), stderr: '' }, chosenLanguage) }
       }
       const outcome = await engine.answer(helpArgvOf(args), {
         root,
@@ -1321,6 +1735,192 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       return { result: { content: [{ type: 'text', text }] } }
     }
 
+    // The whole-line authorization: `cycle grant <cycle>` with the `grant` payload. The payload is
+    // validated by shape here; the cycle-advance module then proves live graph coverage, exact
+    // selection equality and the grant-file preconditions before a byte is written, and refusal
+    // leaves no authorization behind.
+    if (policy.scope === 'grant') {
+      const line = grantLineOf(argv)
+      if (line.cycle === undefined || line.cycle === '') {
+        return { result: toolError('Invalid arguments for superworker: `cycle grant` names the cycle to authorize (cycle grant <cycle> [--json], with the `grant` payload). Nothing was run.') }
+      }
+      if (!SAFE_DISPATCHER_PATTERN.test(line.cycle) || line.cycle.includes('..')) {
+        return { result: toolError(`Invalid arguments for superworker: ${JSON.stringify(line.cycle)} is not a usable cycle id for \`cycle grant\` (a safe segment of letters, digits, dots, dashes or underscores starting alphanumeric). Nothing was run.`) }
+      }
+      if (args.grant === undefined) {
+        return { result: toolError(
+          'Refused by the Codex SuperWorker planning entry: `cycle grant` issues a whole-line authorization and is refused without the explicit `grant` payload ({ "dispatcherId": "...", "nodes": { "<node id>": { "host", "model", "effort"? } }, "maxConcurrent": <n>, ... }) naming every unfinished node\'s selection. Nothing was authorized or written.',
+        ) }
+      }
+      const payload = validateGrantPayload(args.grant, 'issue')
+      if (payload.error !== undefined) {
+        return { result: toolError(`Invalid arguments for superworker: the \`grant\` payload was refused: ${payload.error}. Nothing was authorized or written.`) }
+      }
+      let grant
+      try {
+        grant = await issueCycleGrant({
+          engine,
+          workspaceRoot: projectRoot,
+          cycle: line.cycle,
+          ...payload.value,
+          hostsProbe: probe,
+          vendorRoot,
+          pluginsDir,
+          ...(homeDir === undefined ? {} : { homeDir }),
+          language: chosenLanguage,
+        })
+      } catch (error) {
+        if (error instanceof CycleAdvanceError && error.kind === 'refused') {
+          return { result: toolError(`Refused by the Codex SuperWorker planning entry: the whole-line grant was refused by the cycle-advance module (${error.message}). Nothing was authorized.`) }
+        }
+        throw error
+      }
+      const payloadOut = {
+        action: 'grant_issued',
+        grant_id: grant.grantId,
+        cycle: grant.cycle,
+        dispatcher_id: grant.dispatcherId,
+        node_count: Object.keys(grant.scope.nodes).length,
+        unfinished_nodes: grant.scope.graphSnapshot.unfinishedCycleNodes,
+        max_concurrent: grant.scope.maxConcurrent,
+        max_dispatches: grant.scope.maxDispatches,
+        when_shelved: grant.scope.whenShelved,
+        expires_at: grant.expiresAt,
+        grant_file: join(projectRoot, '.superworker', 'meta', 'cycle-advance', 'grants', `${grant.cycle}.json`),
+        note: 'one whole-line authorization; run its waves with advance <cycle> only under dispatcher codex-planning-entry, or leave it to the scheduler it names; stop it any time with advance <cycle> --stop naming the same dispatcher',
+      }
+      if (line.json) return { result: { content: [{ type: 'text', text: `${JSON.stringify(payloadOut, null, 2)}\n` }] } }
+      const text = [
+        `cycle grant issued: ${grant.grantId} for cycle ${grant.cycle}`,
+        `dispatcher: ${grant.dispatcherId} — this entry runs waves only when it is ${PLANNING_ENTRY_DISPATCHER_ID}; a grant naming another scheduler (the desktop relay's, say) belongs to that scheduler`,
+        `coverage: ${Object.keys(grant.scope.nodes).length} node(s), ${grant.scope.graphSnapshot.unfinishedCycleNodes.length} unfinished, maxConcurrent ${grant.scope.maxConcurrent}${grant.scope.maxDispatches === null ? '' : `, maxDispatches ${grant.scope.maxDispatches}`}, whenShelved ${grant.scope.whenShelved}${grant.expiresAt === null ? '' : `, expires ${grant.expiresAt}`}`,
+        `grant file: ${payloadOut.grant_file} (audit: .superworker/meta/cycle-advance/audit.jsonl)`,
+        'what this does NOT do: it dispatches nothing now — waves run on `advance <cycle>`, one explicit call each; stop any time with `advance <cycle> --stop` naming the same dispatcher',
+      ].join('\n')
+      return { result: { content: [{ type: 'text', text }] } }
+    }
+
+    // The restricted whole-line advance faces: `--preview` is strictly read-only; a bare advance
+    // runs one grant-gated wave bound to this entry's dispatcher; `--stop` revokes the grant its
+    // payload names. The upstream engine's own advance never runs through this entry.
+    if (policy.scope === 'advance-preview' || policy.scope === 'advance-run' || policy.scope === 'advance-stop') {
+      const line = advanceLineOf(argv)
+      const cycleId = line.cycle
+      const advanceRefusal = (reason) => toolError(`Refused by the Codex SuperWorker planning entry: ${reason}. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.`)
+      if (cycleId === undefined || cycleId === '' || !SAFE_DISPATCHER_PATTERN.test(cycleId) || cycleId.includes('..')) {
+        return { result: toolError(`Invalid arguments for superworker: ${JSON.stringify(cycleId ?? '')} is not a usable cycle id for the advance faces (a safe segment of letters, digits, dots, dashes or underscores starting alphanumeric). Nothing was run.`) }
+      }
+      if (policy.scope === 'advance-preview') {
+        const plan = await previewCycleAdvance({
+          engine,
+          workspaceRoot: projectRoot,
+          cycle: cycleId,
+          dispatcherId: PLANNING_ENTRY_DISPATCHER_ID,
+          hostsProbe: probe,
+          vendorRoot,
+          pluginsDir,
+          ...(homeDir === undefined ? {} : { homeDir }),
+          language: chosenLanguage,
+        })
+        return formatAdvancePreview(plan, line.json)
+      }
+      if (policy.scope === 'advance-stop') {
+        if (args.grant === undefined) {
+          return { result: advanceRefusal('`advance --stop` revokes a whole-line authorization and is refused without the `grant` payload naming its owning scheduler ({ "dispatcherId": "...", "reason"? }) — only the owner can stop it') }
+        }
+        const payload = validateGrantPayload(args.grant, 'stop')
+        if (payload.error !== undefined) {
+          return { result: toolError(`Invalid arguments for superworker: the \`grant\` payload was refused: ${payload.error}. Nothing was stopped or written.`) }
+        }
+        const existing = readCycleGrant(projectRoot, cycleId)
+        if (!existing.ok) {
+          return { result: advanceRefusal(`there is no whole-line grant to stop for cycle "${cycleId}" (${existing.code}: ${existing.error})`) }
+        }
+        let revoked
+        try {
+          revoked = revokeCycleGrant({ workspaceRoot: projectRoot, cycle: cycleId, dispatcherId: payload.value.dispatcherId, reason: payload.value.reason })
+        } catch (error) {
+          if (error instanceof CycleAdvanceError && error.kind === 'refused') {
+            return { result: advanceRefusal(`the stop was refused by the cycle-advance module (${error.message})`) }
+          }
+          throw error
+        }
+        const payloadOut = {
+          action: revoked.status === 'revoked' && revoked.revokedAt !== null && existing.grant.status === 'active' ? 'grant_revoked' : 'grant_already_revoked',
+          grant_id: revoked.grantId,
+          cycle: revoked.cycle,
+          dispatcher_id: revoked.dispatcherId,
+          status: revoked.status,
+          revoked_at: revoked.revokedAt,
+          reason: revoked.revokedReason,
+        }
+        if (line.json) return { result: { content: [{ type: 'text', text: `${JSON.stringify(payloadOut, null, 2)}\n` }] } }
+        const text = [
+          `advance stopped: grant ${revoked.grantId} on cycle ${revoked.cycle} is ${revoked.status}${revoked.revokedAt === null ? '' : ` (revoked at ${revoked.revokedAt})`}`,
+          `dispatcher: ${revoked.dispatcherId}${payload.value.reason === undefined ? '' : ` — reason: ${payload.value.reason}`}`,
+          'every scheduler holding this grant sees grant-revoked on its next check and stops for good (relays latch shut); nothing already dispatched is recalled',
+          'resume is a fresh human decision: `cycle grant` with supersedeRevoked: true issues a new grantId',
+        ].join('\n')
+        return { result: { content: [{ type: 'text', text }] } }
+      }
+      // advance-run: one authorized wave. The drill switch and the grant precondition are judged
+      // here so a permanently-blocked line stays byte-clean (no locks taken); the module then
+      // re-checks every gate inside its own cycle lock.
+      const drill = envSpawnDrillSwitch(dshEnv ?? process.env)
+      if (drill) {
+        return { result: advanceRefusal('the machine-wide drill switch DSH_CONDUCT_SPAWN_DRY_RUN is on, so an authorized whole-line advance would silently degrade into a drill; unset the switch or read `advance <cycle> --preview` instead') }
+      }
+      const existing = readCycleGrant(projectRoot, cycleId)
+      if (!existing.ok) {
+        const reason = existing.code === 'grant-missing'
+          ? `no whole-line grant exists for cycle "${cycleId}"; issue one with \`cycle grant ${cycleId}\` and the \`grant\` payload (the whole-line authorization, strictly distinct from a single-node dispatch \`authorize\`)`
+          : `the stored whole-line grant for cycle "${cycleId}" is not usable (${existing.code}: ${existing.error}); reconcile the record before advancing`
+        return { result: advanceRefusal(reason) }
+      }
+      if (existing.grant.dispatcherId !== PLANNING_ENTRY_DISPATCHER_ID) {
+        return { result: advanceRefusal(`the whole-line grant ${existing.grant.grantId} belongs to dispatcher "${existing.grant.dispatcherId}", not this entry (${PLANNING_ENTRY_DISPATCHER_ID}) — that scheduler runs and stops its own grant; this entry only previews it`) }
+      }
+      if (existing.grant.status !== 'active') {
+        return { result: advanceRefusal(`the whole-line grant ${existing.grant.grantId} is ${existing.grant.status}${existing.grant.revokedAt === null ? '' : ` (revoked at ${existing.grant.revokedAt})`}; issue a fresh one with \`cycle grant ${cycleId}\` and supersedeRevoked: true`) }
+      }
+      if (existing.grant.expiresAt !== null && Date.parse(existing.grant.expiresAt) <= Date.now()) {
+        return { result: advanceRefusal(`the whole-line grant ${existing.grant.grantId} expired at ${existing.grant.expiresAt}; issue a fresh one with \`cycle grant ${cycleId}\` and supersedeRevoked: true`) }
+      }
+      const codexGranted = Object.entries(existing.grant.scope.nodes).filter(([, selection]) => selection.host === DESKTOP_HOST_WORD).map(([id]) => id)
+      if (codexGranted.length > 0) {
+        const association = verifyWorktreeAssociation({ workspaceRoot: dir.path, repoRoot: projectRoot, requireBacklink: true })
+        if (!association.ok) {
+          return { result: toolError(`desktop-dispatch-refused workspace-association: ${association.reason}. Nothing was created.`) }
+        }
+      }
+      const advanceExecutor = createRelayExecutor({
+        dsh: executorOf(projectRoot),
+        antigravity: createAntigravityExecutor({ probe, workspaceRoot: projectRoot, auditFile: join(projectRoot, '.superworker', 'meta', 'antigravity-dispatch-audit.jsonl') }),
+        desktop: desktopExecutorOf(projectRoot, dir.path),
+      })
+      let receipt
+      try {
+        receipt = await advanceCycle({
+          engine,
+          workspaceRoot: projectRoot,
+          cycle: cycleId,
+          dispatcherId: PLANNING_ENTRY_DISPATCHER_ID,
+          executor: advanceExecutor,
+          hostsProbe: probe,
+          vendorRoot,
+          pluginsDir,
+          ...(homeDir === undefined ? {} : { homeDir }),
+          language: chosenLanguage,
+        })
+      } catch (error) {
+        if (error instanceof CycleAdvanceError && error.kind === 'refused') {
+          return { result: advanceRefusal(`the whole-line advance was refused by the cycle-advance module (${error.message})`) }
+        }
+        throw error
+      }
+      return formatAdvanceReceipt(receipt, line.json)
+    }
+
     // The one scoped close-out: `handoff`/`settle` for a node that was delivered to the desktop,
     // authenticated by the delivery credential its dispatched chat received. The record lives in
     // THIS workspace's record tree, so another workspace, another node, or a chat without the
@@ -1433,7 +2033,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         tools: [{
           name: TOOL_NAME,
           title: 'SuperWorker (planning)',
-          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node delivers that one node by its own host word — the dsh and antigravity hosts open the chat through the shared engine and their local doors (Antigravity requires a listed model ID, no separate effort), while the codex host (the driving host) runs a two-step desktop delivery: the first call creates and names one new chat on the running desktop with no model request (the shared service must have broadcast the creation), and after the user confirms the chat is visible in the sidebar the same line plus the bare --visible flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: handoff and settle answer only when they carry the delivery credential ({ "token": "..." } — the token the dispatched chat received in its prompt, verified against the workspace's delivery record), so one chat closes out exactly its own node; every other handoff/settle call is refused. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, an authorize payload is refused on any line that is not a real dispatch, and a delivery credential is refused on any line that is not handoff/settle. Launch, unattended relay and close-out beyond the scoped delivery credential (advance, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/pause/resume/rename/close/retry/rm, instruction/spark writes, config unset, config set --global, doctor --fix, init/register/migrate, clean-temp, merge-ledger, roster, issue) are refused here before the engine or any child process is touched: no session is opened outside the authorized single-node dispatch, nothing is queued, nothing is forwarded, and an authorized dispatch never silently degrades into a drill when DSH_CONDUCT_SPAWN_DRY_RUN is on.`,
+          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node delivers that one node by its own host word — the dsh and antigravity hosts open the chat through the shared engine and their local doors (Antigravity requires a listed model ID, no separate effort), while the codex host (the driving host) runs a two-step desktop delivery: the first call creates and names one new chat on the running desktop with no model request (the shared service must have broadcast the creation), and after the user confirms the chat is visible in the sidebar the same line plus the bare --visible flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: handoff and settle answer only when they carry the delivery credential ({ "token": "..." } — the token the dispatched chat received in its prompt, verified against the workspace's delivery record), so one chat closes out exactly its own node; every other handoff/settle call is refused. The whole-line faces are open too, strictly separate from the single-node authorize payload: cycle grant <cycle> issues the one whole-line authorization with the grant payload (every unfinished node's explicit host/model(/effort), a concurrency ceiling, stop semantics; wildcards and human-bypass fields are refused), advance <cycle> --preview reads one authorized wave back without writing anything, advance <cycle> runs exactly one grant-gated wave bound to this entry's own dispatcher codex-planning-entry (acceptance receipts only; a pending-check stops the line; one call runs one wave and nothing auto-continues), and advance <cycle> --stop revokes the grant its grant payload names by owning dispatcher — a grant bound to another scheduler (the desktop relay's) is that scheduler's to run and revoke. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node, advance and cycle grant answer their own plugin-authored pages); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, an authorize payload is refused on any line that is not a real dispatch, a delivery credential is refused on any line that is not handoff/settle, and a grant payload is refused on any line that is not cycle grant or advance --stop. Launch, unattended relay and close-out beyond the scoped delivery credential (the upstream engine's unlimited advance, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/pause/resume/rename/close/retry/rm, instruction/spark writes, config unset, config set --global, doctor --fix, init/register/migrate, clean-temp, merge-ledger, roster, issue) are refused here before the engine or any child process is touched: no session is opened outside the authorized single-node dispatch and the restricted waves of a whole-line grant bound to this entry, nothing is queued, nothing is forwarded, and an authorized dispatch or advance never silently degrades into a drill when DSH_CONDUCT_SPAWN_DRY_RUN is on.`,
           inputSchema: INPUT_SCHEMA,
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         }],

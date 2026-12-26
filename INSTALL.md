@@ -12,7 +12,7 @@
 2. **保留原入口**：安装器**只读校验**用户原有的 Codex 桌面入口，**绝不修改或删除它**；它只在用户目录下新建一个本安装自建的共享入口（如开始菜单快捷方式 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH、Antigravity 和桌面原生 `codex_app` 工具（`dsh` 与 `antigravity` 派单走各自的本机门牌，不经共享桌面启动器）。
 3. **配额与费用归属**：
    - `preview`、`--dry-run`、样例冒烟与只读诊断**不发起模型请求、不消耗配额**。
-   - 授权单节点派发会消耗**节点所选宿主**的配额（`dsh` / `antigravity` / `codex`）。其中 `codex` 路线第一步只建聊天、**零模型请求**；你确认侧栏可见并同意加 `--visible` 后才发出唯一一轮。
+   - 授权单节点派发会消耗**节点所选宿主**的配额（`dsh` / `antigravity` / `codex`）。其中 `codex` 路线第一步只建聊天、**零模型请求**；你确认侧栏可见并同意加 `--visible` 后才发出唯一一轮。整线推进（先 `cycle grant <cycle>` 签发整线授权、再 `advance <cycle>` 每次调用推进一波）同样按授权点名的宿主逐节点消耗配额，`advance <cycle> --preview` 与 `dispatch <cycle> --dry-run` 只读预览、零配额。
    - 接单回执不是完成结算；回执不明时保持待核对，**绝不自动重发**，避免重复消耗配额。
 
 ### 区分两类人工决定：可见确认 vs 执行审批
@@ -288,10 +288,10 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
 5. **聊天可见**：诊断 `visibility` **永远是 `unverified`**；必须由用户在桌面侧栏亲眼确认，才算通过。
 6. **原生工具可用**：诊断 `nativeTools` 按三层判据给出，当前共享形态预期为 `native-tools-limited`。
 7. **派单接单 vs 交单结算**：
-   - `superworker` 工具授权派发返回回执（`dispatch <cycle>` 带 `authorize: { node }`）仅表示**接单回执**，不代表任务已完成；
+   - `superworker` 工具授权派发返回回执（`dispatch <cycle>` 带 `authorize: { node }`）仅表示**接单回执**，不代表任务已完成；整线推进（`advance <cycle>`，需先 `cycle grant` 签发整线授权）的波次回执同理——每次调用推进一波，完成与否以执行侧结算为准；
    - `dsh` 与 `antigravity` 路线各自交本机门牌，不使用 `--visible`（详见 [docs/dsh-dispatch.md](docs/dsh-dispatch.md)、[docs/antigravity-dispatch.md](docs/antigravity-dispatch.md)）；
-   - `codex` 桌面派发必须分两步：第一步建会话并等待侧栏广播（零模型请求）→ 用户确认侧栏可见 → 第二步加裸旗标 `--visible` 发送唯一一轮；
-   - 任务完成以执行侧结算为准（桌面派发凭 `delivery: { token }` 调用 `handoff` 与 `settle`）；回执不明时保持待核对（查看 `.superworker/meta/desktop-delivery/`、`.superworker/meta/dsh-dispatch-audit.jsonl` 或 `.superworker/meta/antigravity-dispatch-audit.jsonl`，以及 `plan` 的 `last_relay_fault`），**绝不自动重发**。
+   - `codex` 桌面派发必须分两步：第一步建会话并等待侧栏广播（零模型请求）→ 用户确认侧栏可见 → 第二步加裸旗标 `--visible` 发送唯一一轮；整线推进里的 codex 节点同样只走到第一步（`create-only`），可见确认仍归用户；
+   - 任务完成以执行侧结算为准（桌面派发凭 `delivery: { token }` 调用 `handoff` 与 `settle`）；回执不明时保持待核对（查看 `.superworker/meta/desktop-delivery/`、`.superworker/meta/dsh-dispatch-audit.jsonl` 或 `.superworker/meta/antigravity-dispatch-audit.jsonl`、整线推进的 `.superworker/meta/cycle-advance/` 认领与审计，以及 `plan` 的 `last_relay_fault`），**绝不自动重发**；想随时停下一条已授权的线，用 `advance <cycle> --stop` 点名归属调度方撤销授权（桌面接力遇撤销即停机）。
 
 > 在 Codex 中显式调用规划技能时，使用完整命名空间名称 `$codex-superworker:sw-route`（不要用上游 DSH 的裸斜杠 `/sw-route`）。
 

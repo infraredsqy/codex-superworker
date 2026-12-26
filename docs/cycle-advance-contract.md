@@ -2,7 +2,7 @@
 
 本文件是节点 `5690f202` 交付给下游节点⑥（随共享桌面启停的自动接力、停手与异常恢复）与节点⑦（正式推进工具门、双语技能与端到端验证）消费的**唯一契约说明**。
 
-> **当前开放边界**：本节点交付的是可独立测试的 `mcp/cycle-advance.mjs` 核心模块与隔离契约测试，**尚未开放** `mcp/superworker-mcp.mjs` 的公共工具门（`advance`、`cycle grant` 等词仍被现行 MCP 入口拒绝），也未修改 `vendor/`、`skills/`、`sync-manifest.json` 或 `launcher/`。原有单节点 `authorize: { node }` 授权派发与 `dispatch <cycle> --dry-run` 语义保持不变。
+> **当前开放边界（节点⑦已交付工具门）**：`mcp/cycle-advance.mjs` 保持可独立测试的核心模块与隔离契约测试；`mcp/superworker-mcp.mjs` 现已开放受限工具门——`advance <cycle> --preview`（只读预览）、`advance <cycle>`（绑定入口调度方 `codex-planning-entry` 的有效授权下推进一波）、`advance <cycle> --stop`（`grant` 载荷点名归属调度方撤销授权）与 `cycle grant <cycle>`（`grant` 载荷签发整线授权，与单节点 `authorize: { node }` 严格分开命名与校验）。原有单节点 `authorize: { node }` 授权派发与 `dispatch <cycle> --dry-run` 语义保持不变；绑定其他调度方（如启动器接力 `desktop-launcher-relay`）的授权由那个调度方运行，本入口只如实报告 `dispatcher-mismatch`。
 
 ## 1. 权威来源与目录布局
 
@@ -122,4 +122,4 @@
 ## 7. 给下游节点⑥⑦的接线提示
 
 - **节点⑥（启动器自动接力）**：只持有一个固定的 `dispatcherId`，按触发先调用 `previewCycleAdvance` 或直接调用 `advanceCycle`；遇到 `pending_check`、`stopped`、`paused`、`revoked`、`blocked` 或 `awaiting_visible` 必须停手并保留真实状态，绝不轮询或自动清除锁/认领。
-- **节点⑦（公开工具门与双语技能）**：在 `mcp/superworker-mcp.mjs` 开放新词时，必须将整线授权与单节点 `authorize: { node }` 严格分开命名与校验，同步更新双语技能与 `sync-manifest.json`（只走同步脚本），并将本模块的 `tests/cycle-advance.test.mjs` 与新建的端到端测试一并纳入验收。
+- **节点⑦（公开工具门与双语技能，已交付）**：`mcp/superworker-mcp.mjs` 以固定调度方 `codex-planning-entry` 开放上述受限三面与 `cycle grant`；整线授权与单节点 `authorize: { node }` 严格分开命名与校验（`grant` 载荷 vs `authorize` 载荷，夹带载荷一律拒绝，帮助旗标永不构成授权）；双语技能与 `sync-manifest.json` 只经同步脚本更新；`tests/cycle-advance.test.mjs` 与 `tests/advance-gate.test.mjs`（工具门端到端：多波依赖完成、跨宿主、停手及撤销、图或模型变化、回执丢失、无权限、重启）一并纳入验收。

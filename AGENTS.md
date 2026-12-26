@@ -23,7 +23,7 @@
   - 授权派发接单回执不代表任务完成，回执不明时保持待核对，绝不自动重发或轮询；
   - 遇到 `--purge-drift`、原入口变化、真实身份冲突（`identity-mismatch`）、`version-drift`、切换中断（`switch-journal.json`）、未知状态、未实测平台或非 Windows 上请求 `--after-exit`，必须停下请用户介入。
 - **只读诊断绝不认领或中断轮次**：诊断工具不会启动日常服务、不会创建会话、不会 `thread/resume` 或 `turn/interrupt`。单次 `inProgress` 快照只能说明有进行中的轮次，不是故障或搁浅证据；按保守提示先请用户回原聊天确认，**不要因此建议退出、重装或中断**。
-- **只使用本版已验证能力**：当前不开放整线自动起跑、原子 `advance` 或自动接力；勿提前宣称未合入或未实测的能力。
+- **只使用本版已验证能力**：整线推进已开放受限工具门——`cycle grant <cycle>`（`grant` 载荷）签发授权、`advance <cycle> --preview` 只读预览、`advance <cycle>` 推进一波（仅限绑定 `codex-planning-entry` 的授权）、`advance <cycle> --stop` 停止；无授权的整线推进、整线自动起跑与上游引擎自身的 `advance` 仍不可用；勿提前宣称未实测的能力。
 
 ## 文件与文档索引
 

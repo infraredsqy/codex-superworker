@@ -798,6 +798,7 @@ try {
     ['cycle add (coloring existing nodes)', { word: 'cycle', args: ['add', 'demo', ws.alphaId], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['node rm', { word: 'node', args: ['rm', ws.alphaId], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
     ['docs smuggled onto a read', { word: 'dag', args: ['list'], cwd: workspace, docs: { x: { intention: 'no' } } }, 'smuggled write'],
+    ['grant payload smuggled onto a read', { word: 'plan', cwd: workspace, grant: { dispatcherId: 'codex-planning-entry', nodes: { x: { host: 'dsh', model: 'm' } }, maxConcurrent: 1 } }, 'smuggled whole-line authorization'],
     ['settle dry-run', { word: 'settle', args: [ws.alphaId, '--dry-run'], cwd: workspace }, 'Refused by the Codex SuperWorker planning entry'],
   ]
   for (const [label, args, expected] of refusals) {
@@ -805,6 +806,16 @@ try {
     if (!refused.isError || !refused.text.includes(expected)) {
       throw new Error(`Codex call ${label} was not refused: isError=${refused.isError} ${refused.text.slice(0, 300)}`)
     }
+  }
+  // The restricted whole-line faces through real Codex: the preview reads honestly (no grant on
+  // this line yet) and writes nothing; the word's help answers the plugin-authored page.
+  const advancePreviewCodex = await codexCall('advance:preview', { word: 'advance', args: ['--cycle', 'demo', '--preview'], cwd: workspace })
+  if (advancePreviewCodex.isError || !advancePreviewCodex.text.includes('grant-missing')) {
+    throw new Error(`advance --preview via Codex did not read back honestly: ${advancePreviewCodex.text.slice(0, 300)}`)
+  }
+  const advanceHelpCodex = await codexCall('advance:help', { word: 'advance', help: true, cwd: workspace })
+  if (advanceHelpCodex.isError || !advanceHelpCodex.text.includes('usage: advance <cycle>')) {
+    throw new Error(`advance help via Codex did not answer the plugin page: ${advanceHelpCodex.text.slice(0, 300)}`)
   }
   const workspaceAfter = snapshotTree(workspace)
   const unchanged = JSON.stringify(workspaceAfter) === JSON.stringify(workspaceBeforeRefusals)
