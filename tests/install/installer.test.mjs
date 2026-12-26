@@ -153,6 +153,7 @@ test('preview writes nothing anywhere and names the concrete blocking reasons', 
   })
   assert.equal(preview.artifact.ok, true)
   assert.equal(preview.artifact.version, pluginVersion)
+  assert.match(preview.permissions.join(' '), /\.codex-global-state\.sqlite \(read-only\).*Full Access/)
   assert.equal(preview.entryValidation.ok, true, preview.entryValidation.reason)
   const refusalText = preview.wouldRefuse.join('\n')
   assert.match(refusalText, /Codex home directory does not exist yet/)

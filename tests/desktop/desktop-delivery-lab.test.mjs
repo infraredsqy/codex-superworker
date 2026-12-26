@@ -54,6 +54,32 @@ const deliveryRequest = () => ({
   prompt: PROMPT,
 })
 
+test('concurrent deliveries bind to the project created by a separate desktop client', async () => {
+  const lab = await startDesktopLab()
+  let observer
+  try {
+    gitInit(lab.workspace)
+    observer = await lab.connect('desktop-project-owner', { grants: ['project/create'] })
+    assert.deepEqual((await observer.call('project/list', {})).data, [])
+    // Simulate Electron's reuse of a local folder in its single-instance project manager.
+    let registration
+    const openProject = root => registration ??= lab.createProject(observer, 'ws-a', root)
+    const opened = await Promise.all(['a', 'b'].map(node => executorFor(lab, { openProject }).dispatch({
+      ...deliveryRequest(), node, prompt: PROMPT.replace(NODE, node),
+    })))
+    await lab.mock.whenRequests(2)
+    const projects = (await observer.call('project/list', {})).data
+    assert.equal(projects.length, 1)
+    assert.equal(projects[0].name, 'ws-a')
+    const { data } = await observer.call('thread/list', { projectId: projects[0].id, useStateDbOnly: true })
+    assert.deepEqual(data.map(thread => thread.id).sort(), opened.map(receipt => receipt.sessionId).sort())
+    assert.equal(lab.mock.requests.length, 2)
+  } finally {
+    observer?.close()
+    await closeLabQuietly(lab)
+  }
+})
+
 test('dispatch sends one turn with the bound skill and node materials, and the host finishes after both clients disconnect', async () => {
   const lab = await startDesktopLab()
   gitInit(lab.workspace)

@@ -5,14 +5,17 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import {
-  verifyWorktreeAssociation, resolveProject, resolveModel, resolveSkill, buildTurnInput,
+  verifyWorktreeAssociation, resolveProject, projectIdForDispatch, resolveModel, resolveSkill, buildTurnInput,
   createDesktopThread, readServiceIdentity,
 } from '../../mcp/desktop/dispatch.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
+import { createDesktopExecutor } from '../../mcp/desktop/executor.mjs'
+import { openDesktopProject } from '../../launcher/plugin-link.mjs'
 import { createFakeAppServer, fakeProject, fakeModel, fakeSkill } from './helpers/fake-app-server.mjs'
 
 const CODEX_HOME = join(tmpdir(), 'swd-dispatch-home')
@@ -95,12 +98,11 @@ function makeServer({ workspace, workspaceB } = {}) {
   })
 }
 
-async function connected(server, connectOptions = {}) {
+async function connected(server) {
   return connectDesktopSession({
     transport: server.createTransport({ kind: 'proxy', shared: true }),
     clientName: 'dispatch-test',
     expectedCodexHome: CODEX_HOME,
-    ...connectOptions,
   })
 }
 
@@ -112,7 +114,7 @@ test('service identity reads a process id for same-service checks', async () => 
   await session.close()
 })
 
-test('project resolution: unique match, ambiguous refusal, no-match refusal, stale-root refusal', async () => {
+test('project resolution keeps unique assignments and rejects ambiguous or missing roots', async () => {
   const ws = join(tmpdir(), `swd-proj-${Math.random().toString(16).slice(2, 8)}`)
   mkdirSync(trackWs(ws), { recursive: true })
   const repo = ws
@@ -134,14 +136,6 @@ test('project resolution: unique match, ambiguous refusal, no-match refusal, sta
   )
   await session2.close()
 
-  const empty = createFakeAppServer({ codexHome: CODEX_HOME, projects: [], models: [fakeModel({ id: 'gpt-6-luna' })] })
-  const session3 = await connected(empty)
-  await assert.rejects(
-    () => resolveProject({ session: session3, workspaceRoot: ws, repoRoot: repo }),
-    (error) => error.code === 'no-project' && /never auto-create/.test(error.message),
-  )
-  await session3.close()
-
   rmSync(ws, { recursive: true, force: true, maxRetries: 3 })
   // A vanished workspace is caught first by the association gate (the workspace itself is gone);
   // `stale-project-root` covers a matched project root that dies while the workspace lives.
@@ -150,6 +144,118 @@ test('project resolution: unique match, ambiguous refusal, no-match refusal, sta
     (error) => error.code === 'workspace-association' && /does not exist/.test(error.message),
   )
   await session.close()
+})
+
+test('lookup is read-only and the thread protocol supports a checkout without a project', async t => {
+  const fx = associationFixture()
+  t.after(fx.cleanup)
+  const server = makeServer({ workspace: fx.otherRepo })
+  const session = await connected(server)
+  t.after(() => session.close())
+  const target = await resolveProject({ session, workspaceRoot: fx.worktree, repoRoot: fx.repo })
+  assert.equal(target.projectId, null)
+  assert.equal(server.server.requestCounts.has('project/create'), false)
+  assert.equal(target.association.association, 'worktree')
+  const { threadId } = await createDesktopThread({
+    session, projectId: target.projectId, workspaceRoot: fx.worktree, name: 'Unregistered worktree',
+  })
+  const start = server.server.received.find(m => m.method === 'thread/start')
+  assert.deepEqual(start.params, { cwd: fx.worktree, ephemeral: false })
+  assert.equal(server.threadState(threadId).projectId, null)
+})
+
+test('native project command uses the live desktop executable and one literal folder argument', async () => {
+  const root = resolve(tmpdir(), '研发 & docs #1')
+  const record = { desktop: { exe: 'desktop-app' }, endpoints: { desktopUrl: 'ws://test' }, codexHome: CODEX_HOME }
+  const client = { record, check: () => ({ ok: true }) }
+  await openDesktopProject(client, root, (exe, args, opts) => {
+    assert.equal(exe, record.desktop.exe)
+    assert.deepEqual(args, ['--open-project', root])
+    assert.equal(opts.env.CODEX_HOME, CODEX_HOME)
+    assert.equal(opts.env.CODEX_APP_SERVER_WS_URL, record.endpoints.desktopUrl)
+    assert.ok(!opts.shell)
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    queueMicrotask(() => child.emit('exit', 0))
+    return child
+  })
+  client.check = () => ({ ok: false })
+  assert.throws(() => openDesktopProject(client, root, assert.fail), /no longer running/)
+})
+
+test('the desktop registers the main project before dispatch, keeping each checkout cwd', async t => {
+  const fx = associationFixture()
+  t.after(fx.cleanup)
+  const server = makeServer({ workspace: fx.otherRepo })
+  const opened = []
+  const openProject = root => {
+    opened.push(root)
+    server.addProject(fakeProject({ id: 'other', roots: [fx.plain] }))
+    server.addProject(fakeProject({ id: 'desktop', roots: [root] }))
+  }
+  const deliver = (threadCwd, node, extra = {}) => createDesktopExecutor({
+    workspaceRoot: fx.repo, threadCwd, connect: () => connected(server), openProject,
+  }).dispatch({ cycle: 'demo', node, ...extra })
+  await deliver(fx.repo, 'preview', { dryRun: true })
+  await assert.rejects(deliver(fx.repo, 'invalid', { model: 'missing' }), /model-not-listed/)
+  assert.deepEqual(opened, [])
+  const a = await deliver(fx.worktree, 'a')
+  const b = await deliver(fx.repo, 'b')
+  assert.deepEqual(opened, [realpathSync.native(fx.repo)])
+  assert.equal(server.server.requestCounts.has('project/create'), false)
+  const first = server.threadState(a.sessionId)
+  const second = server.threadState(b.sessionId)
+  assert.equal(first.cwd, fx.worktree)
+  assert.equal(second.cwd, fx.repo)
+  assert.equal(first.projectId, 'desktop')
+  assert.equal(first.projectId, second.projectId)
+})
+
+test('an unsupported desktop command does not prevent a single cwd delivery', async t => {
+  const fx = associationFixture()
+  t.after(fx.cleanup)
+  const server = makeServer({ workspace: fx.otherRepo })
+  const warning = t.mock.method(console, 'warn', () => {})
+  const executor = createDesktopExecutor({
+    workspaceRoot: fx.repo, connect: () => connected(server),
+    openProject: async () => { throw new Error('unsupported') },
+  })
+  const { sessionId } = await executor.dispatch({ cycle: 'demo', node: 'a' })
+  assert.equal(warning.mock.callCount(), 1)
+  assert.equal(server.threadState(sessionId).projectId, null)
+  assert.equal(server.threadState(sessionId).cwd, fx.repo)
+  for (const method of ['thread/start', 'turn/start']) {
+    assert.equal(server.server.requestCounts.get(method), 1)
+  }
+})
+
+test('a slow desktop releases the project listener without blocking subsequent work', async t => {
+  const fx = associationFixture()
+  t.after(fx.cleanup)
+  const server = makeServer({ workspace: fx.otherRepo })
+  const session = await connected(server)
+  t.after(() => session.close())
+  t.mock.method(console, 'warn', () => {})
+  const id = await projectIdForDispatch({
+    session, workspaceRoot: fx.repo, repoRoot: fx.repo,
+    openProject: () => new Promise(() => {}), timeoutMs: 10,
+  })
+  assert.equal(id, null)
+  server.addProject(fakeProject({ id: 'late', roots: [fx.repo] }))
+  await tick()
+  assert.equal(server.server.requestCounts.has('project/read'), false)
+})
+
+test('a worktree keeps the main project even when it appears on a later page', async t => {
+  const fx = associationFixture()
+  t.after(fx.cleanup)
+  const session = { async call(method, { cursor }) {
+    assert.equal(method, 'project/list')
+    if (!cursor) return { data: [fakeProject({ id: 'other', roots: [fx.otherRepo] })], nextCursor: 'next' }
+    assert.equal(cursor, 'next')
+    return { data: [fakeProject({ id: 'main', roots: [fx.repo] })], nextCursor: null }
+  } }
+  const target = await resolveProject({ session, workspaceRoot: fx.worktree, repoRoot: fx.repo })
+  assert.equal(target.projectId, 'main')
 })
 
 test('model resolution: listed+effort ok; not-listed, hidden, unsupported effort all refuse without substitution', async () => {
@@ -221,7 +327,7 @@ test('thread creation uses the strict parameters and pins model+effort via setti
   await session.close()
 })
 
-test('create inherits the actual host policy and does not choose an approval mode', async () => {
+test('create omits all permission fields when no desktop selection is supplied', async () => {
   for (const sandbox of ['readOnly', 'workspaceWrite', 'dangerFullAccess']) {
     const session = { async call(method, params) {
       for (const key of ['permissions', 'approvalPolicy', 'approvalsReviewer', 'sandbox', 'sandboxPolicy']) {

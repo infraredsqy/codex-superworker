@@ -20,13 +20,28 @@
  * from this launch record or inherited through the process tree — nothing is scanned on
  * default sockets, no TCP port is opened, and nothing is written to global scope.
  */
+import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { connectDesktopSession, sameFilePath } from '../mcp/desktop/session.mjs'
 import { createProxyTransport } from '../mcp/desktop/transport.mjs'
 import { readServiceIdentity } from '../mcp/desktop/dispatch.mjs'
-import { probeExeVersion } from './platforms/common.mjs'
+import { buildLaunchChildEnv, probeExeVersion } from './platforms/common.mjs'
 import { POINTER_NAME, RECORD_NAME } from './desktop-launcher.mjs'
+
+/** Forward a folder to the running desktop's single-instance handler. Only the project
+ * notification on the verified service confirms registration, never the child exit code. */
+export function openDesktopProject(client, root, start = spawn) {
+  const { desktop, endpoints, codexHome } = client.record
+  if (!client.check().ok) throw new Error('the shared desktop is no longer running')
+  const env = buildLaunchChildEnv({ wsUrl: endpoints.desktopUrl, codexHome })
+  const child = start(desktop.exe, ['--open-project', root], { env, windowsHide: true, stdio: 'ignore' })
+  child.unref()
+  return new Promise((resolveExit, reject) => {
+    child.once('error', reject)
+    child.once('exit', code => code === 0 ? resolveExit() : reject(new Error('desktop command exited with ' + code)))
+  })
+}
 
 /**
  * Read-only summary for install and diagnostics: pointer + record + availability in one

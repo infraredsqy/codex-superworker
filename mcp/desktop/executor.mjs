@@ -1,6 +1,6 @@
 /**
  * Thin Codex desktop executor: connects to the running shared App Server, creates a thread in
- * the target project, attaches the skill when available, and starts its first turn.
+ * the target directory, attaches the skill when available, and starts its first turn.
  * Core owns all pipeline state, claims, retries, and session notes.
  */
 import { readFileSync, statSync } from 'node:fs'
@@ -9,12 +9,13 @@ import {
   DesktopDispatchError,
   buildTurnInput,
   createDesktopThread,
+  projectIdForDispatch,
   resolveModel,
-  resolveProject,
   resolveSkill,
   verifyWorktreeAssociation,
 } from './dispatch.mjs'
-import { openVerifiedDesktopClient, readDesktopBinding } from '../../launcher/plugin-link.mjs'
+import { desktopThreadPermissions, PERMISSION_READS } from './permissions.mjs'
+import { openDesktopProject, openVerifiedDesktopClient, readDesktopBinding } from '../../launcher/plugin-link.mjs'
 
 /** The host word this executor serves: the driving host — the current Codex desktop. */
 export const DESKTOP_HOST_WORD = 'codex'
@@ -87,12 +88,13 @@ export function createDesktopExecutor(options = {}) {
   const chatCwd = resolve(threadCwd ?? root)
 
   async function openClient() {
-    if (connect) return { session: await connect() }
+    if (connect) return { session: await connect({ grants: PERMISSION_READS }), openProject: options.openProject }
     const bound = installation ? { ok: true, binding: installation } : readDesktopBinding()
     if (!bound.ok) throw refused(bound.code, bound.reason)
     const client = await openVerifiedDesktopClient({
       installation: bound.binding,
       clientName: 'codex-superworker-desktop-delivery',
+      grants: PERMISSION_READS,
       timeoutMs: handshakeTimeoutMs,
     })
     if (!client.ok) throw refused(client.code, client.reason)
@@ -100,7 +102,7 @@ export function createDesktopExecutor(options = {}) {
       client.session.close()
       throw refused('launch-changed', 'the shared desktop changed before delivery')
     }
-    return client
+    return { session: client.session, openProject: root => openDesktopProject(client, root) }
   }
 
   function verifyTarget() {
@@ -133,7 +135,6 @@ export function createDesktopExecutor(options = {}) {
       const client = await openClient()
       session = client.session
       if (!session.shared) throw refused('not-shared', 'desktop delivery requires a shared connection')
-      const target = await resolveProject({ session, workspaceRoot: chatCwd, repoRoot: root })
       const selection = model === undefined
         ? { model: undefined, effort: undefined }
         : await resolveModel({ session, model, effort })
@@ -144,7 +145,8 @@ export function createDesktopExecutor(options = {}) {
         : `/sw-conduct ${node} [pipeline]\n`
       const created = await createDesktopThread({
         session,
-        projectId: target.projectId,
+        projectId: await projectIdForDispatch({ session, workspaceRoot: chatCwd, repoRoot: root, openProject: client.openProject }),
+        threadPermissions: await desktopThreadPermissions({ session, cwd: chatCwd, model: selection.model }),
         workspaceRoot: chatCwd,
         model: selection.model,
         effort: selection.effort,

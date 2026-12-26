@@ -29,7 +29,7 @@ import { createDshDoorDouble, doorRecord, writeDoorFile } from '../dsh/helpers/d
 const repo = resolve(import.meta.dirname, '../..')
 const surrogate = join(import.meta.dirname, 'helpers', 'launcher-electron.mjs')
 const model = 'gpt-6-luna'
-const effort = 'low'
+const effort = 'high'
 
 function run(exe, args, { env, cwd }) {
   const child = spawnSync(exe, args, { env, cwd, windowsHide: true, encoding: 'utf8', timeout: 90000 })
@@ -89,7 +89,7 @@ async function waitState(stateRoot, expected) {
   }
 }
 
-async function withDesktop(lab, generation, exercise) {
+async function withDesktop(lab, { registerProject }, exercise) {
   const { root, workspace, codexHome, env, exe, info } = lab
   const stateRoot = join(root, 'state')
   const child = spawn(process.execPath, [
@@ -101,9 +101,10 @@ async function withDesktop(lab, generation, exercise) {
   const exit = new Promise(resolveExit => child.once('exit', resolveExit))
   let peer, session
   try {
-    peer = await readControlInfo(info, { controlIndex: generation, timeoutMs: 30000 })
+    peer = await readControlInfo(info, { timeoutMs: 30000 })
     const launch = await waitState(stateRoot, 'open')
     assert.equal(launch.service.pid, peer.readyPid)
+    assert.equal(launch.desktop.exe, process.execPath)
     assert.ok(launch.desktop.peerPid > 0 && launch.desktop.pid > 0)
     assert.notEqual(launch.desktop.peerPid, launch.desktop.pid)
     assert.ok(!JSON.stringify(launch).includes('127.0.0.1:2'))
@@ -116,23 +117,23 @@ async function withDesktop(lab, generation, exercise) {
       return session
     }
     await connect()
-    const project = generation === 0
+    const project = registerProject
       ? (await session.call('project/create', {
         name: 'Installed launcher lab', roots: [{ path: workspace }], idempotencyKey: randomUUID(),
       })).project
-      : (await session.call('project/list', {})).data.find(item => item.name === 'Installed launcher lab')
+      : null
     const { threadId } = await createDesktopThread({
-      session, projectId: project.id, workspaceRoot: workspace, name: 'Controller',
+      session, projectId: project?.id, workspaceRoot: workspace, name: 'Controller',
       model, effort, modelProvider: 'mock',
     })
     const status = await session.call('mcpServerStatus/list', { threadId })
     const plugin = status.data.find(item => item.name === 'superworker')
     assert.equal(plugin?.pluginId, PLUGIN_ID)
     assert.equal(plugin.runtimeStatus, 'connected')
-    const call = async (word, args, extra = {}, { from = threadId, refused = false } = {}) => {
+    const call = async (word, args, { from = threadId, refused = false } = {}) => {
       const result = await session.call('mcpServer/tool/call', {
         threadId: from, server: 'superworker', tool: 'superworker',
-        arguments: { word, args, cwd: workspace, ...extra },
+        arguments: { word, args, cwd: workspace },
       }, { timeoutMs: 30000 })
       const text = result.content.map(item => item.text ?? '').join('')
       assert.equal(result.isError === true, refused, word + ': ' + text.slice(0, 600))
@@ -164,14 +165,11 @@ async function prepare({ call }, cycle) {
   assert.ok(node)
   await call('config', ['set', 'host', 'codex', '--node', node])
   await call('config', ['set', 'model', model, '--host', 'codex', '--effort', effort, '--node', node])
-  await call('node', ['docs'], { docs: { [node]: {
-    intention: '# One isolated desktop turn', spec: '# Reply OK through the installed plugin',
-  } } })
   await call('hold', [node, '--cycle', cycle])
   return { cycle, node }
 }
 
-test('installed Codex accepts a peer claim, settles plainly, and advances to the next host',
+test('installed Codex delivers by cwd when the surrogate lacks --open-project, then advances to the next host',
   { skip: process.platform !== 'win32' && 'Windows installer and desktop surrogate' }, async () => {
     const base = mkdtempSync(join(process.env.LOCALAPPDATA, 'sw-'))
     const mock = startMockModel()
@@ -186,7 +184,7 @@ test('installed Codex accepts a peer claim, settles plainly, and advances to the
       const port = await door.listen()
       await writeDoorFile(doors, doorRecord({ pid: process.pid, port, token: door.token }))
       lab.env.SW_DSH_DOORS_DIR = doors
-      await withDesktop(lab, 0, async ({ session, connect, call, peer, log, launcherPid }) => {
+      await withDesktop(lab, { registerProject: false }, async ({ session, connect, call, peer, log, launcherPid }) => {
         const waitFor = async (fn, label) => {
           const end = Date.now() + 15000
           while (!await fn()) {
@@ -246,27 +244,37 @@ test('installed Codex accepts a peer claim, settles plainly, and advances to the
 
         const returning = await connect()
         // A second dispatch refuses via Core's started marker.
-        const repeated = await call('dispatch', [cycle, '--json'], {}, { refused: true })
+        const repeated = await call('dispatch', [cycle, '--json'], { refused: true })
         assert.match(repeated, /already had its session started/i)
         const idle = returning.waitEvent('thread/status/changed', {
           predicate: p => p.threadId === threadId && p.status?.type === 'idle',
         })
         mock.releaseAll()
         await idle
+        const projects = (await returning.call('project/list', {})).data
+        // The surrogate executable is node.exe. It rejects --open-project, so no
+        // service-only project should be left behind to collide with a future GUI add.
+        assert.equal(projects.length, 0)
+        const { thread } = await returning.call('thread/read', { threadId, includeTurns: true })
+        assert.equal(thread.projectId, null)
+        assert.equal(thread.cwd.toLowerCase(), workspace.toLowerCase())
+        assert.deepEqual(thread.turns.map(turn => turn.status), ['completed'])
+        const recent = await returning.call('thread/list', { sortKey: 'recency_at', useStateDbOnly: true })
+        assert.ok(recent.data.some(t => t.id === threadId))
         assert.equal(JSON.stringify(mock.requests[0].input).includes('delivery token'), false)
 
         const source = { from: threadId }
         await call('handoff', [cycle, node, 'completed', '-s', 'Delivered', '-o',
-          '{"deliverable":"OK","acceptance":"one relay turn","touched":"none"}'], {}, source)
+          '{"deliverable":"OK","acceptance":"one relay turn","touched":"none"}'], source)
         assert.equal(door.state.opens.length, 0)
-        const preview = await call('settle', [node, '--dry-run', '--json'], {}, source)
+        const preview = await call('settle', [node, '--dry-run', '--json'], source)
         assert.match(preview, /"dry_run":\s*true/)
         assert.equal(door.state.opens.length, 0)
         // settle only records completion; it does not auto-relay behind the caller's back.
-        await call('settle', [node, '--json'], {}, source)
+        await call('settle', [node, '--json'], source)
         assert.equal(door.state.opens.length, 0)
         // The worker explicitly invokes advance (sw-conduct Step 9).
-        const advanced = await call('advance', ['--cycle', cycle, '--json'], {}, source)
+        const advanced = await call('advance', ['--cycle', cycle, '--json'], source)
         assert.equal(door.state.opens.length, 1, advanced)
         assert.ok(door.state.opens[0].prompt.includes(ids[1]))
         assert.deepEqual(await host.conductor.startedHolding({ cycle }), [ids[1]])
@@ -291,7 +299,7 @@ test('installed plugin dispatches once through the launcher and handles desktop 
     try {
       applyPrivateAcl(base)
       const lab = await install(base, mock)
-      await withDesktop(lab, 0, async desktop => {
+      await withDesktop(lab, { registerProject: true }, async desktop => {
         const { session, call, launchId } = desktop
         assert.equal(await controlCommand(desktop.peer.port, 'drop'), 'dropped')
         await waitState(desktop.stateRoot, 'desktop-lost')
@@ -309,7 +317,7 @@ test('installed plugin dispatches once through the launcher and handles desktop 
         assert.ok(threadId)
         assert.equal(sent.spawned, threadId)
         await mock.whenRequests(1)
-        const duplicate = await call('dispatch', [current.cycle, '--json'], {}, { refused: true })
+        const duplicate = await call('dispatch', [current.cycle, '--json'], { refused: true })
         assert.match(duplicate, /already had its session started/i)
         const idle = session.waitEvent('thread/status/changed', {
           predicate: params => params.threadId === threadId && params.status?.type === 'idle',
@@ -317,13 +325,14 @@ test('installed plugin dispatches once through the launcher and handles desktop 
         mock.releaseAll()
         await idle
         const { thread } = await session.call('thread/read', { threadId, includeTurns: true })
+        assert.equal(thread.projectId, desktop.project.id)
         assert.equal(thread.turns.length, 1)
         assert.equal(thread.turns[0].status, 'completed')
         assert.equal(JSON.stringify(mock.requests[0].input).includes('delivery token'), false)
         const source = { from: threadId }
         await call('handoff', [current.cycle, current.node, 'completed', '-s', 'Delivered', '-o',
-          '{"deliverable":"OK","acceptance":"single turn","touched":"none"}'], {}, source)
-        await call('settle', [current.node, '--json'], {}, source)
+          '{"deliverable":"OK","acceptance":"single turn","touched":"none"}'], source)
+        await call('settle', [current.node, '--json'], source)
         assert.equal(existsSync(join(lab.workspace, '.superworker', 'meta', 'desktop-delivery')), false)
         assert.match(await call('dag', ['info', current.node]), /completed/)
         assert.equal(mock.requests.length, 1)

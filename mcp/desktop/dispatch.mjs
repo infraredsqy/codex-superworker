@@ -83,28 +83,25 @@ function projectRootsOf(project) {
 }
 
 /**
- * Resolve the desktop project that owns `workspaceRoot`. A correctly associated worktree counts
- * (the project may hold the repository's main root). Zero matches, several matches, a stale
- * (vanished) root or a failed association check are all explicit refusals — never a best guess.
+ * Read-only lookup. A checkout can have its own project or share the main repository's.
  */
 export async function resolveProject({ session, workspaceRoot, repoRoot }) {
   const association = verifyWorktreeAssociation({ workspaceRoot, repoRoot })
   if (!association.ok) throw new DesktopDispatchError('workspace-association', association.reason)
-  const answer = await session.call('project/list', {})
-  const projects = Array.isArray(answer?.data) ? answer.data : []
-  const allowRoots = [resolve(workspaceRoot), resolve(repoRoot)].filter((root, index, list) => list.findIndex((other) => sameFilePath(other, root)) === index)
+  const projectRoot = realpathSync.native(repoRoot)
+  const allowRoots = [resolve(workspaceRoot), resolve(repoRoot), projectRoot]
   const matches = []
-  for (const project of projects) {
-    const roots = projectRootsOf(project)
-    const matchedRoot = allowRoots.find((allowed) => roots.find((root) => sameFilePath(root, allowed)))
-    if (matchedRoot !== undefined) matches.push({ project, matchedRoot })
-  }
-  if (matches.length === 0) {
-    throw new DesktopDispatchError(
-      'no-project',
-      `no desktop project holds ${workspaceRoot} (or its repo root ${repoRoot}); the target must exist as a project before any session is created — never auto-create one`,
-    )
-  }
+  let cursor
+  do {
+    const page = await session.call('project/list', cursor ? { cursor } : {})
+    for (const project of page.data) {
+      const roots = projectRootsOf(project)
+      const matchedRoot = allowRoots.find(allowed => roots.some(root => sameFilePath(root, allowed)))
+      if (matchedRoot !== undefined) matches.push({ project, matchedRoot })
+    }
+    cursor = page.nextCursor
+  } while (cursor)
+  if (matches.length === 0) return { projectId: null, projectRoot, association }
   if (matches.length > 1) {
     throw new DesktopDispatchError(
       'ambiguous-project',
@@ -119,6 +116,34 @@ export async function resolveProject({ session, workspaceRoot, repoRoot }) {
     throw new DesktopDispatchError('stale-project-root', `the matched project's root no longer exists on disk: ${matchedRoot}`)
   }
   return { projectId: project.id, projectName: project.name ?? null, matchedRoot, association }
+}
+
+/** Ask the desktop to add its own sidebar entry. A direct project/create on the service
+ * misses the desktop's local project list. Never delay the dispatch for a folder dialog. */
+export async function projectIdForDispatch({ session, workspaceRoot, repoRoot, openProject, timeoutMs = 3000 }) {
+  const { projectId, projectRoot: root } = await resolveProject({ session, workspaceRoot, repoRoot })
+  if (projectId !== null || !openProject) return projectId
+
+  // Subscribe before opening. Simultaneous requests can create unrelated projects too.
+  const ready = Promise.withResolvers()
+  const off = session.on('project/changed', async ({ changeType, projectId: id }) => {
+    if (changeType !== 'created' || !id) return
+    try {
+      const { project } = await session.call('project/read', { projectId: id }, { timeoutMs })
+      if (project?.id === id && projectRootsOf(project).some(path => sameFilePath(path, root))) ready.resolve(id)
+    } catch { /* The desktop may have discarded an unrelated project already. */ }
+  })
+  const timer = setTimeout(() => ready.reject(new Error('no matching project notification')), timeoutMs)
+  try {
+    Promise.resolve(openProject(root)).catch(ready.reject)
+    return await ready.promise
+  } catch (error) {
+    console.warn('[superworker] --open-project: %s. Opening the chat without a project.', error.message)
+    return null
+  } finally {
+    clearTimeout(timer)
+    off()
+  }
 }
 
 function isDirExists(path) {
@@ -221,14 +246,14 @@ export async function readServiceIdentity(session) {
  */
 export async function createDesktopThread({
   session,
-  projectId,
+  projectId = null,
+  threadPermissions,
   workspaceRoot,
   model,
   effort,
   modelProvider = null,
   name,
 }) {
-  if (typeof projectId !== 'string' || projectId === '') throw new DesktopDispatchError('bad-target', 'projectId is required')
   if (typeof workspaceRoot !== 'string' || workspaceRoot === '') throw new DesktopDispatchError('bad-target', 'workspaceRoot is required')
   if (modelProvider !== null && (typeof modelProvider !== 'string' || modelProvider === '')) {
     throw new DesktopDispatchError('bad-target', 'modelProvider must be a non-empty string or null (null omits the field; the served config then answers the provider)')
@@ -239,7 +264,8 @@ export async function createDesktopThread({
   const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : undefined
   const selectedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
   const started = await session.call('thread/start', {
-    projectId,
+    ...threadPermissions,
+    ...(projectId === null ? {} : { projectId }),
     cwd: resolve(workspaceRoot),
     ephemeral: false,
     ...(selectedModel === undefined ? {} : { model: selectedModel, allowProviderModelFallback: false }),
@@ -253,7 +279,7 @@ export async function createDesktopThread({
   if (selectedModel !== undefined && started?.model !== selectedModel) {
     throw new DesktopDispatchError('bad-start', `thread/start answered model ${JSON.stringify(started?.model ?? null)}, expected ${JSON.stringify(selectedModel)}`)
   }
-  if (started?.thread?.projectId !== projectId) {
+  if (projectId !== null && started?.thread?.projectId !== projectId) {
     throw new DesktopDispatchError('bad-start', `thread/start answered projectId ${JSON.stringify(started?.thread?.projectId ?? null)}, expected ${JSON.stringify(projectId)}`)
   }
   await session.call('thread/name/set', { threadId, name })

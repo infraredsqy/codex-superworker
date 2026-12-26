@@ -1,6 +1,6 @@
 {
   "name": "codex-superworker",
-  "version": "0.1.2",
+  "version": "0.1.5",
   "private": true,
   "type": "module",
   "description": "SuperWorker as a local Codex plugin: bundled superworker-core engine and skills, symmetric superworker stdio tool.",
@@ -11,8 +11,8 @@
     "sync": "node scripts/sync.mjs",
     "verify": "node scripts/verify.mjs",
     "pack": "node scripts/pack.mjs",
-    "test": "node --test --test-force-exit tests/sync.test.mjs tests/sync-worktree.test.mjs tests/mcp.test.mjs tests/host-differences.test.mjs tests/planning.test.mjs tests/dsh-entry.test.mjs tests/antigravity-entry.test.mjs tests/desktop-delivery.test.mjs tests/desktop-worktree.test.mjs tests/desktop/dispatch.test.mjs tests/desktop/session.test.mjs tests/desktop/inbound-door.test.mjs tests/cross-host-regression.test.mjs tests/cycle-advance.test.mjs tests/diagnostics/diagnose.test.mjs tests/dsh/ tests/install/installer.test.mjs tests/install/installer-recovery.test.mjs",
-    "test:desktop": "node --test --test-force-exit tests/desktop/launcher.test.mjs tests/desktop/dispatch.test.mjs tests/desktop/session.test.mjs tests/desktop/inbound-door.test.mjs",
+    "test": "node --test --test-force-exit tests/sync.test.mjs tests/sync-worktree.test.mjs tests/mcp.test.mjs tests/host-differences.test.mjs tests/planning.test.mjs tests/dsh-entry.test.mjs tests/antigravity-entry.test.mjs tests/desktop-delivery.test.mjs tests/desktop-worktree.test.mjs tests/desktop/dispatch.test.mjs tests/desktop/permissions.test.mjs tests/desktop/session.test.mjs tests/desktop/inbound-door.test.mjs tests/cross-host-regression.test.mjs tests/cycle-advance.test.mjs tests/diagnostics/diagnose.test.mjs tests/dsh/ tests/install/installer.test.mjs tests/install/installer-recovery.test.mjs",
+    "test:desktop": "node --test --test-force-exit tests/desktop/launcher.test.mjs tests/desktop/dispatch.test.mjs tests/desktop/permissions.test.mjs tests/desktop/session.test.mjs tests/desktop/inbound-door.test.mjs",
     "test:desktop:lab": "node --test --test-force-exit tests/desktop/desktop-delivery-lab.test.mjs tests/desktop/launcher-lab.test.mjs tests/desktop/permission-inheritance-lab.test.mjs",
     "test:diagnostics:lab": "node --test --test-force-exit tests/diagnostics/diagnose-lab.test.mjs",
     "test:install:after-exit": "node --test --test-force-exit tests/install/after-exit.test.mjs",

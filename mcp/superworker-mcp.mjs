@@ -154,7 +154,7 @@ export function hostGitRunner() {
 }
 
 async function readPluginMetadata() {
-  let version = '0.1.2'
+  let version = '0.1.5'
   let language = 'zh'
   try {
     const manifest = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'plugin.json'), 'utf8'))

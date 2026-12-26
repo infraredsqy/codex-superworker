@@ -17,7 +17,9 @@
 
 ### 执行审批与权限继承
 
-插件省略建聊天和发起轮次的权限与审批字段，由共享 App Server 按目标工作区解析生效默认配置。桌面当前聊天的权限覆盖可能不同。执行中若宿主发出审批请求，由用户在原聊天中处理。详见[权限继承](docs/permission-inheritance.md)。
+实际派发到 Codex 时，插件从本次启动的 `CODEX_HOME/.codex-global-state.sqlite` 只读查询当前账号的本机新聊天偏好，在建聊时传递相应权限预设。若你希望改变后续派单的权限，请在 Codex 的空白新聊天中选择所需模式。已有聊天的单独设置不用于推断新聊天权限。
+
+目标项目有独立权限设置、宿主管理策略不允许该预设，或无法确认选择时，插件沿用共享 App Server 的生效配置。执行中若宿主发出审批请求，由用户在原聊天中处理。详见[权限继承](docs/permission-inheritance.md)。
 
 ### 何时必须停下请用户介入
 
@@ -39,7 +41,7 @@
 
 | 平台 | 默认安装根 / 自建入口 | 默认状态根（仅独立启动启动器时） | 已验证范围（实测层级） | 原生工具限制与已知边界 | 未知 / 待现场验收 |
 | --- | --- | --- | --- | --- | --- |
-| **Windows**（参考实现） | `%LOCALAPPDATA%\SuperWorker`；开始菜单 `SuperWorker Desktop.lnk`（经 `%LOCALAPPDATA%\SuperWorker\bin\open-desktop.vbs` 隐藏启动） | `%LOCALAPPDATA%\superworker-desktop`（**安装器安装后改为 `<安装根>/state`**） | **模拟 + 隔离 CLI 实测**：启动器状态机、私有目录 `icacls` 独占 ACL、C# 命名管道转 `AF_UNIX` 中继（上限 `< 88` UTF-8 字节）、作业对象随 helper 死亡回收服务、进程句柄退出通知；安装器真实 `.lnk` 创建/回读、真实 `codex plugin` 注册/升级/中断恢复/卸载、`--after-exit` 脱离受管进程树（`Win32_Process.Create`）升级与可选重开；诊断双独立服务对照与单次 `inProgress` 活跃轮次保守提示 | 共享模式下 **`codex_app` 原生工具不可用**（安装层在位，但清单默认 `enabled: false` 且依赖桌面进程树注入 `CODEX_APP_TOOLS_PIPE_PATH` 等环境变量，共享连接注册面无 `codex_app`）；需要原生工具请使用普通入口。Node 在 Windows 上无法直连 `AF_UNIX`，需由启动器编译 C# helper（`DesktopLink.cs`）。`--after-exit` 仅在显式启用且脱离本安装目录时运行，不支持 `--purge-drift` | 真实桌面快捷方式双击链（`wscript`/`vbs` → `node` → 启动器 → 桌面）、真实日常桌面一次性退出后升级与重开、Electron 单实例、托盘与任务栏/开始菜单真实呈现、真实桌面侧栏呈现、真实桌面审批弹窗与 `resume` 行为、用户亲手停止语义 |
+| **Windows**（参考实现） | `%LOCALAPPDATA%\SuperWorker`；开始菜单 `SuperWorker Desktop.lnk`（经 `%LOCALAPPDATA%\SuperWorker\bin\open-desktop.vbs` 隐藏启动） | `%LOCALAPPDATA%\superworker-desktop`（**安装器安装后改为 `<安装根>/state`**） | 已实测日常桌面退出后升级与自动重开、侧栏建聊、文件夹信任提示、新聊天权限继承及三宿主接力。隔离验证还覆盖启动器状态机、私有目录 `icacls` 独占 ACL、C# 命名管道转 `AF_UNIX` 中继（上限 `< 88` UTF-8 字节）、作业对象随 helper 死亡回收服务、进程句柄退出通知；安装器真实 `.lnk` 创建/回读、真实 `codex plugin` 注册/升级/中断恢复/卸载、`--after-exit` 脱离受管进程树（`Win32_Process.Create`）升级与可选重开；诊断双独立服务对照与单次 `inProgress` 活跃轮次保守提示 | 共享模式下 **`codex_app` 原生工具不可用**（安装层在位，但清单默认 `enabled: false` 且依赖桌面进程树注入 `CODEX_APP_TOOLS_PIPE_PATH` 等环境变量，共享连接注册面无 `codex_app`）；需要原生工具请使用普通入口。Node 在 Windows 上无法直连 `AF_UNIX`，需由启动器编译 C# helper（`DesktopLink.cs`）。`--after-exit` 仅在显式启用且脱离本安装目录时运行，不支持 `--purge-drift` | 真实桌面快捷方式双击链（`wscript`/`vbs` → `node` → 启动器 → 桌面）、Electron 单实例、托盘与任务栏/开始菜单真实呈现、不同权限下的审批与 `resume` 交互 |
 | **macOS**（样例形态） | `~/Library/Application Support/SuperWorker`；`~/Applications/SuperWorker Desktop.app` | `$XDG_RUNTIME_DIR/superworker-desktop` 或 `~/Library/Application Support/superworker-desktop`（安装后为 `<安装根>/state`） | **仅模拟/单元测试**：应用包定位校验、直接子进程启动、自定义启动链、Unix 套接字端点形状、样例诊断记录。公共层测试不代表原生 GUI 可用 | **未交付** Windows 作业对象等价物（启动器被硬杀时可能留下服务进程，优雅退出会回收）；不支持 `open -a` 等分离式启动（启动器会拒绝非 `direct` 模式）；直连适配器尚未向启动器报告对端到达；**不支持** `--after-exit` / `--reopen-shared` / `--reopen-only`（报 `after-exit-unsupported`）；共享形态下原生工具预计受限但未做原生实机验证 | 全部原生桌面验收：应用激活与新启动区别、环境继承、关窗与退出应用、Dock/权限与更新、`codex_app` 行为 |
 | **Linux**（样例形态） | `${XDG_DATA_HOME:-~/.local/share}/superworker`；`${XDG_DATA_HOME:-~/.local/share}/applications/superworker-desktop.desktop` | `$XDG_RUNTIME_DIR/superworker-desktop` 或 `~/.local/state/superworker-desktop`（安装后为 `<安装根>/state`） | **WSL2 仅验证公共层与服务协议；原生桌面仅模拟/单元测试**：`.desktop` 解析与 `Exec` 引号回环校验、直接子进程启动、自定义启动链、样例诊断记录 | **未交付**作业对象等价物（硬杀启动器可能留下服务）；各桌面环境的单实例激活差异未实测；直连适配器尚未向启动器报告对端到达；**不支持** `--after-exit` / `--reopen-shared` / `--reopen-only`（报 `after-exit-unsupported`）；原生工具未做原生实机验证 | 全部原生 Linux GUI 验收：单实例激活、安装包限制、套接字访问权限、进程退出、`codex_app` 行为 |
 

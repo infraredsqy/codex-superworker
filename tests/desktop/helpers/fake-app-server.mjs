@@ -10,6 +10,7 @@
  * server state a second client would see.
  */
 import { randomUUID } from 'node:crypto'
+import { account } from './permission-state.mjs'
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value))
@@ -98,6 +99,16 @@ export function createFakeAppServer({ codexHome, projects = [], models = [], ski
     switch (method) {
       case 'server/diagnostics':
         return { process: { id: 4242 }, codexHome }
+      case 'account/read':
+        return account
+      case 'config/read':
+        return { config: {}, origins: {} }
+      case 'configRequirements/read':
+        return { requirements: null }
+      case 'windowsSandbox/readiness':
+        return { status: 'ready' }
+      case 'permissionProfile/list':
+        return { data: [':workspace', ':danger-full-access', ':read-only'].map(id => ({ id, allowed: true })) }
       case 'project/list':
         return { data: clone(projects) }
       case 'project/read': {
@@ -114,7 +125,7 @@ export function createFakeAppServer({ codexHome, projects = [], models = [], ski
         const id = `thread-${server.threads.size + 1}`
         const record = threadRecord({
           id,
-          projectId: params.projectId,
+          projectId: params.projectId ?? null,
           cwd: params.cwd,
           model: params.model,
           effort: params.config?.model_reasoning_effort ?? null,
@@ -255,6 +266,10 @@ export function createFakeAppServer({ codexHome, projects = [], models = [], ski
     codexHome,
     server,
     createTransport: makeTransport,
+    addProject(project) {
+      projects.push(project)
+      broadcast({ method: 'project/changed', params: { changeType: 'created', projectId: project.id } })
+    },
     /** Push a server-initiated event to every connected client (verification harness only). */
     emitEvent(method, params) {
       broadcast({ method, params })

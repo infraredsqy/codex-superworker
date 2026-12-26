@@ -45,6 +45,6 @@ node --test --test-force-exit tests/desktop/launcher-lab.test.mjs
 
 Windows 另跑 `node --test --test-force-exit tests/desktop/installed-launcher-lab.test.mjs`。该用例从独立包安装，真实 App Server 自行加载安装缓存中的 MCP，覆盖交付、结算和卸载。桌面和模型仍为替身。
 
-全档覆盖冷启动、身份绑定、单次派发、断连重连、退出回收和独立服务隔离。桌面替身可核对同服务的创建和命名事件。真实侧栏呈现需要单独实机验收。
+全档覆盖冷启动、身份绑定、单次派发、断连重连、退出回收和独立服务隔离。桌面替身可核对同服务的创建和命名事件。真实桌面上的项目归组与接力见 [EXP3 实机接力](desktop-session.md#exp3-实机接力)。
 
 运行要求：`SW_CODEX_EXE` 或 `%LOCALAPPDATA%\OpenAI\Codex\bin` 下有 CLI；启动器状态根默认 `%LOCALAPPDATA%\superworker-desktop`（可用 `--state-root` 覆盖），需在系统临时目录与仓库之外、路径 ≤88 字节（守卫会拒绝并说明）。

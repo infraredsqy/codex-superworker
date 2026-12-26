@@ -20,7 +20,7 @@ SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superw
 
 ## 平台与当前验证边界
 
-- **Windows**：已完成模拟与隔离 CLI 实测（共享启动器、私有 ACL 与中继、用户级安装/升级/一次性退出后升级与重开/中断恢复/卸载、只读诊断与活跃轮次保守提示）。真实日常桌面 GUI 的双击启动链、托盘、侧栏呈现与审批弹窗仍待现场验收。共享模式下桌面原生 `codex_app` 工具不可用，普通入口保留该能力。
+- **Windows**：已实测退出后升级并自动重开、侧栏建聊和新聊天权限继承。三宿主 [EXP3 实机接力](docs/desktop-session.md#exp3-实机接力) 一次启动完成 9 个节点。快捷方式双击链与托盘仍待单独验收。共享模式下桌面原生 `codex_app` 工具不可用，普通入口保留该能力。
 - **macOS / Linux**：仅完成公共层/样例形态的模拟与单元测试（WSL2 仅验证公共层与服务协议）；**未完成原生桌面验收，尚未交付硬杀启动器时的作业对象等价物，直连适配器尚未向启动器报告对端到达，且不支持 `--after-exit` / `--reopen-shared` / `--reopen-only`**。
 
 完整平台矩阵、已知限制、实测诊断输出与恢复步骤见 [INSTALL.md](INSTALL.md)。
@@ -32,8 +32,9 @@ SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superw
 - **MCP 单一入口**：`superworker` 工具把 Core 的全部词直接透传给 `superworker-core`（含 `init`、`plan`、`dag`、`cycle`、`config`、`hold`、`dispatch`、`advance`、`handoff`、`settle`、`session`、`instruction`、`issue`、`spark`、`hosts`、`version`、`doctor` 等），不设命令白名单、不设 `authorize` / `delivery` / `docs` 额外参数，也不做 `settle` 隐式自动接力。
 - **模型与档位（三端对称）**：本机自派发（`host === drivingHost`）允许省略模型与档位，继承宿主默认配置；跨宿主入站门牌默认要求显式模型（可通过配置/环境变量 `SW_CODEX_REQUIRE_EXPLICIT_MODEL` 调整），档位始终可选。
 - **节点生命周期归 Core**：Core 的 `meta/sessions/<node>.json` 记录派发会话信息，Core 的 `started` 标记与 `relay-faults` 负责并发防重与故障留痕；Codex 不再维护平行的影子账本、额外交付令牌或独立恢复命令。
-- **接收其他宿主的工作**：从共享入口打开 Codex 后，DSH 或 Antigravity 可把已认领的 Codex 节点交给共享门牌，Codex 创建聊天并发送首轮。共享 App Server 决定目标工作区的生效权限和审批策略。详见[权限继承](docs/permission-inheritance.md)。
-- **工作树解析**：`cwd` 传工作区根目录的绝对路径；若是 linked git worktree，MCP 自动解析回主仓库 `.superworker/` 台账。
+- **接收其他宿主的工作**：从共享入口打开 Codex 后，DSH 或 Antigravity 可把已认领的 Codex 节点交给共享门牌，Codex 创建聊天并发送首轮。
+- **新聊天权限**：本机派单和跨宿主入站都跟随当前账号在 Codex **新聊天**中保存的本机权限选择。项目单独配置了权限、宿主有限制或无法确认选择时，沿用共享服务的生效配置。插件不修改用户设置，也不替用户审批。详见[权限继承](docs/permission-inheritance.md)。
+- **工作目录与项目**：无需提前添加项目。首次派单找不到匹配项目时，插件请 Codex 桌面打开主仓库目录，窗口可能切到该项目。已有项目直接复用。若未能及时归组，聊天仍在选定目录执行，可在「最近」中查找。关联工作树共用主仓库的 `.superworker/` 台账。
 
 详见[平等宿主接力约定](docs/cycle-advance-contract.md)和[技能说明](docs/host-differences.md)。
 

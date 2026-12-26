@@ -7,6 +7,7 @@ import { startCodexDoor } from '../../launcher/inbound-door.mjs'
 import { createDesktopExecutor } from '../../mcp/desktop/executor.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
 import { createFakeAppServer, fakeModel, fakeProject } from './helpers/fake-app-server.mjs'
+import { saveChoice } from './helpers/permission-state.mjs'
 import { createSampleWorkspace } from '../helpers/sample.mjs'
 import { VENDOR_ROOT } from '../helpers/upstream.mjs'
 
@@ -29,7 +30,8 @@ async function makeDoor(t, { requireExplicitModel = true } = {}) {
       fakeModel({ id: 'hidden-model', efforts: ['low'], hidden: true }),
     ],
   })
-  const connect = () => connectDesktopSession({
+  const connect = ({ grants } = {}) => connectDesktopSession({
+    grants,
     transport: desktop.createTransport({ kind: 'proxy', shared: true }),
     clientName: 'door-test',
     expectedCodexHome: codexHome,
@@ -59,8 +61,30 @@ async function makeDoor(t, { requireExplicitModel = true } = {}) {
     })
     return { status: res.status, body: await res.json() }
   }
-  return { root, homeDir, node, record, desktop, call }
+  return { root, homeDir, codexHome, node, record, desktop, call }
 }
+
+test('inbound requests cannot supply permissions and follow the current desktop choice', async t => {
+  const fx = await makeDoor(t)
+  saveChoice(fx.codexHome, { mode: 'auto', legacy: 'auto' })
+  const body = {
+    cwd: fx.root, cycle: 'demo', node: fx.node, prompt: 'Run', model: 'gpt-6-luna',
+    permissions: ':danger-full-access', approvalPolicy: 'never', sandbox: 'danger-full-access',
+  }
+  const opened = await fx.call('/open', { method: 'POST', body })
+  assert.equal(opened.body.ok, true, JSON.stringify(opened.body))
+  const messages = fx.desktop.server.received
+  const start = messages.find(m => m.method === 'thread/start').params
+  assert.equal(start.permissions, ':workspace')
+  assert.equal(start.approvalPolicy, 'on-request')
+  assert.equal(start.sandbox, undefined)
+  assert.equal(messages.filter(m => m.method === 'turn/start').length, 1)
+  for (const msg of messages.filter(m => ['thread/settings/update', 'turn/start'].includes(m.method))) {
+    assert.equal(msg.params.permissions, undefined)
+    assert.equal(msg.params.approvalPolicy, undefined)
+    assert.equal(msg.params.approvalsReviewer, undefined)
+  }
+})
 
 test('inbound door serves auth-gated /health, /models (including hidden), and symmetric /open', async (t) => {
   const fx = await makeDoor(t, { requireExplicitModel: true })

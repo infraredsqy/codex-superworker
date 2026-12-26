@@ -848,6 +848,7 @@ export async function previewInstall({
     `the launcher locks the private state dir ${join(rootPath, STATE_DIR)} to the current user at first launch (platform ACL)`,
     `one desktop entry is created: ${preview.entryPlan.path} (${preview.entryPlan.kind})`,
     home.ok ? `the Codex plugin is registered into ${home.codexHome} (marketplace ${MARKETPLACE} + plugin ${PLUGIN_ID})` : 'the Codex plugin registration is blocked (see wouldRefuse)',
+    'At dispatch, SuperWorker reads the current account’s saved Codex desktop preferences from .codex-global-state.sqlite (read-only). New chats can inherit Full Access, subject to project and host policies.',
   )
   if (desktopLoopbackProxy) {
     preview.permissions.push('the service will use only the verified Windows desktop main process’s single HTTP loopback --proxy-server value; missing or ambiguous values block startup. No proxy value is saved.')

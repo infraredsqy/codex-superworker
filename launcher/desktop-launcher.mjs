@@ -245,7 +245,7 @@ export class DesktopLauncher {
       await this.transition('open', null, {
         recordPatch: {
           service: { ...this.record.service, pid: this._service.child.pid, startedAt: new Date().toISOString() },
-          desktop: { ...this.record.desktop, pid: this._desktopPid, peerPid: this._peerPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
+          desktop: { ...this.record.desktop, exe: located.executablePath, pid: this._desktopPid, peerPid: this._peerPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
         },
       })
       // Advertise this verified desktop only. The caller's Core owns the workspace,

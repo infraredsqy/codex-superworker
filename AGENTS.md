@@ -1,5 +1,7 @@
 # AGENTS.md — SuperWorker 安装与恢复入口路标
 
+**开发与评审先读[三宿主设计原则](docs/host-principles.md)**。改派发、重试、权限或面板时，先区分共享规则和宿主自身的职责。
+
 本文件是面向安装、诊断、升级与卸载 Agent 的简短入口。**唯一的详细安装与恢复指南是根目录的 [INSTALL.md](INSTALL.md)**。
 
 ## 给安装 Agent 的最短路径
