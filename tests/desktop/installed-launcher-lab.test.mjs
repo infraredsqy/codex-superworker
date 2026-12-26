@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -25,7 +25,7 @@ import { makeLabEnv, startMockModel } from './helpers/lab.mjs'
 import { controlCommand, readControlInfo, writeHome } from './helpers/launcher-control.mjs'
 
 const repo = resolve(import.meta.dirname, '../..')
-const surrogate = join(import.meta.dirname, 'helpers', 'launcher-surrogate.mjs')
+const surrogate = join(import.meta.dirname, 'helpers', 'launcher-electron.mjs')
 const model = 'gpt-6-luna'
 const effort = 'low'
 
@@ -54,8 +54,12 @@ async function install(base, mock) {
     join(artifact, 'install', 'install.mjs'), action, '--json', '--root', root,
     '--codex-home', codexHome, '--codex-exe', exe, ...args,
   ], { env, cwd: artifact }))
-  const chain = [process.execPath, surrogate, join(root, 'app', 'mcp', 'desktop', 'wsclient.mjs'), codexHome, info]
-  const entry = ['--entry-exe', process.execPath, '--entry-chain', JSON.stringify(chain)]
+  // The real original shortcut sets the proxy outside the saved launch chain.
+  const bootstrap = join(base, 'bootstrap.cjs')
+  writeFileSync(bootstrap, `require('node:child_process').spawn(process.execPath,
+    [...process.argv.slice(2), '--proxy-server=127.0.0.1:2'], { windowsHide: true, stdio: 'ignore' })`)
+  const chain = [process.execPath, bootstrap, surrogate, join(root, 'app', 'mcp', 'desktop', 'wsclient.mjs'), codexHome, info]
+  const entry = ['--entry-exe', process.execPath, '--entry-chain', JSON.stringify(chain), '--desktop-loopback-proxy']
   assert.deepEqual(cli('preview', entry).wouldRefuse, [])
   const installation = cli('install', entry)
   assert.equal(installation.action, 'installed')
@@ -103,6 +107,9 @@ async function withDesktop(lab, generation, exercise) {
     peer = await readControlInfo(info, { controlIndex: generation, timeoutMs: 30000 })
     const launch = await waitState(stateRoot, 'open')
     assert.equal(launch.service.pid, peer.readyPid)
+    assert.ok(launch.desktop.peerPid > 0 && launch.desktop.pid > 0)
+    assert.notEqual(launch.desktop.peerPid, launch.desktop.pid)
+    assert.ok(!JSON.stringify(launch).includes('127.0.0.1:2'))
     const transport = await createProxyTransport({ exe, sock: launch.endpoints.sockPath, env })
     session = await connectDesktopSession({
       clientName: 'installed-lab', transport, expectedCodexHome: codexHome,

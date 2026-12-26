@@ -217,12 +217,13 @@ export function inspectInstalledLaunch(binding, expected = null) {
       !sameFilePath(record.service?.exe, exe) || !sameFilePath(record.codexHome, codexHome) ||
       !sameFilePath(record.endpoints.sockPath, join(dir, 'rpc.sock')) ||
       !/^[a-f0-9]{32}$/.test(record.desktop?.connectionId ?? '') ||
-      pointer.pid !== record.launcherPid || !alive(pointer.pid) || !alive(record.desktop?.pid) || !alive(record.service?.pid)) {
+      pointer.pid !== record.launcherPid || !alive(pointer.pid) || !alive(record.desktop?.pid) ||
+      !alive(record.desktop.peerPid) || !alive(record.service?.pid)) {
     return { ok: false, code: 'launch-mismatch', reason: 'this launch no longer matches the installed CLI, home, endpoint or live desktop processes; reopen the shared desktop' }
   }
   const identity = {
     launchId: record.launchId, epoch, servicePid: record.service.pid, desktopPid: record.desktop.pid,
-    launcherPid: record.launcherPid, version: record.service.version,
+    peerPid: record.desktop.peerPid, launcherPid: record.launcherPid, version: record.service.version,
   }
   if (expected && Object.keys(identity).some(k => identity[k] !== expected[k])) return changed()
   return { ...loaded, identity }

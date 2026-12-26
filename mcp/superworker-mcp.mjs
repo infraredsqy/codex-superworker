@@ -11,12 +11,8 @@
  * intention/spec documents, and the claim write `hold` that pins the selected task) by calling
  * the bundled DSH engine in this process. One authorized delivery exists beside the planning
  * surface: `dispatch <cycle>` with the explicit `authorize` payload naming exactly one held node
- * opens that one node's session through the bundled DSH executor at the local DSH inbound door —
- * an acceptance receipt only, never a settlement. Every other word or sub-verb — launch, relay,
- * close-out, settlement — is refused here by the policy, before the engine or any child process
- * is touched: help flags and `help:true` never authorize a refused word, an unauthorized real
- * dispatch is refused like every other side-effect word, and there is no sidecar discovery for
- * forwarding, no HTTP forwarding, no queue and no placeholder record.
+ * selects the local DSH or Antigravity door, or the two-step Codex desktop delivery.
+ * Only desktop nodes can close out here and require the delivery credential.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -27,6 +23,7 @@ import { DESKTOP_HOST_WORD, createDesktopExecutor, deliveryRecordPathOf, patchDe
 import { verifyWorktreeAssociation } from './desktop/dispatch.mjs'
 import { sameFilePath } from './desktop/session.mjs'
 import { createDshExecutor, defaultDshDeps } from './dsh/dsh-dispatch.mjs'
+import { createAntigravityExecutor } from './antigravity-dispatch.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
 import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
@@ -94,7 +91,7 @@ const SIDE_EFFECT_WORDS = new Set([
 ])
 
 /** The bare flag that carries the user's visible confirmation on the send step of a desktop
- * delivery. It never takes a value and never rides a dsh line. */
+ * delivery. It never takes a value and never rides an external delivery. */
 const DESKTOP_VISIBLE_FLAG = '--visible'
 
 /** The machine-wide drill switch (`DSH_CONDUCT_SPAWN_DRY_RUN`), read with the engine's own rule:
@@ -109,7 +106,7 @@ const INPUT_SCHEMA = {
   properties: {
     word: {
       type: 'string',
-      description: 'The SuperWorker word to answer or run ("help" answers the index). Only the planning words are accepted: read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers), the plugin-side helper word "node" with its "docs" sub-verb, and the delivery-scoped close-out words "handoff"/"settle" for a desktop-delivered node (they need the delivery credential); omitted with help:true answers the index.',
+      description: 'The SuperWorker word to answer or run ("help" answers the index). Accepted words include authorized single-node dispatch, hold, read-only words, the planning-write sub-verbs (dag add/dag depend, cycle create, config set at the project/cycle/node layers), the plugin-side helper word "node" with its "docs" sub-verb, and the delivery-scoped close-out words "handoff"/"settle" for a desktop-delivered node (they need the delivery credential); omitted with help:true answers the index.',
     },
     args: {
       type: 'array',
@@ -126,7 +123,7 @@ const INPUT_SCHEMA = {
     },
     authorize: {
       type: 'object',
-      description: 'The dispatch authorization, only beside word:"dispatch" without --dry-run: { "node": "<node id>" } names exactly one node the user explicitly picked. One authorization covers that one node; the node must be pinned (held) by the named cycle and route at the dsh host (one-step door open) or the codex host (two-step desktop delivery: create, visible confirmation, then the same line with --visible sends the single turn). Without this payload a real dispatch is refused; the rehearsal never takes it.',
+      description: 'The dispatch authorization, only beside word:"dispatch" without --dry-run: { "node": "<node id>" } names exactly one node the user explicitly picked. One authorization covers that one node; the node must be pinned (held) by the named cycle and route at the dsh or antigravity host (one-step local door open, Antigravity requires a listed model ID with grade included) or the codex host (two-step desktop delivery: create, visible confirmation, then the same line with --visible sends the single turn). Without this payload a real dispatch is refused; the rehearsal never takes it.',
       additionalProperties: false,
       required: ['node'],
       properties: {
@@ -542,9 +539,9 @@ function helpArgvOf(args = {}) {
 /** The planning-surface allowed/refused notice placed ahead of upstream help reference text. */
 export function planningHelpNotice(language = 'zh') {
   if (typeof language === 'string' && language.toLowerCase().startsWith('en')) {
-    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal `dispatch <cycle> --dry-run` — and it writes the plan itself: `cycle create` (create a line), `dag add` (one node or a `--from-file` batch, birth coloring with `--cycle`), `dag depend` (wire dependency edges), `config set` (selection knobs at the project, `--cycle <id>` or `--node <id>` layer; `--global` writes the user home and is refused), and `node docs` (the plugin helper word: its `docs` field writes `.superworker/nodes/<id>/intention.md` / `spec.md` for not-yet-started nodes), plus `hold <node> --cycle <line>` (pin the selected task onto the line; it opens no session). Planning writes act only on the workspace passed in `cwd`; a `--from-file` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: `dispatch <cycle>` must carry the `authorize` payload (`{ "node": "<node id>" }`, naming exactly one held node) — one authorization covers that one node, and the request\'s own host word picks the face: the `dsh` host opens the chat through the shared engine claim, material and DSH executor path against the local DSH inbound door, while the `codex` host (the driving host) runs a two-step desktop delivery — the first call creates and names one new chat on the running desktop (no model request yet, and the shared service must have broadcast the creation), then, after the user confirms the chat is visible in the sidebar, the same line plus the bare `--visible` flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: `handoff` and `settle` answer only when they carry the `delivery` credential (`{ "token": "..." }` — the token the dispatched chat received in its prompt, checked against the workspace\'s delivery record), so one chat can close out exactly its own node and nothing else; every other `handoff`/`settle` call is refused with the same face as the other side-effect words. Every other word and sub-verb is refused — including `init`, `register`, `migrate`, `advance`, `dispatch` without the `authorize` payload, `clean-temp`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config unset`, `config set --global`, `dag update`, `dag rm`, `dag split`, `dag status`, `dag approve`, `dag revive`, `dag undepend`, `cycle start`, `cycle add`, `cycle pause`, `cycle resume`, `cycle rename`, `cycle close`, `cycle retry`, `cycle rm`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop`, and every unlisted write/dispatch sub-verb: launch, unattended relay and close-out beyond the scoped delivery credential are downstream work this entry does not do — no session is opened (outside the authorized single-node dispatch), nothing is queued, nothing is forwarded. A help request for a refused word or sub-verb is refused as well. Host and model listings are planning reads only: listing a model does not mean execution capability exists; without the user\'s explicit authorization this entry dispatches nothing. The upstream engine help below is a read-only reference; installing the plugin, reading help or probing the workspace never authorizes running tasks.'
+    return '> **Codex planning-entry help (takes precedence over the upstream reference below)**: this production entry is a planning surface. It reads back — help (`help:true` / `word:"help"`), `version`, `doctor` (without `--fix`), `plan` (graph reading: upstream / ready items / next step / blocking reasons), `dag list|info|context|search|open|validate|help`, `cycle list|current|show|preflight`, `config list|get|describe`, `session show|list`, `instruction list`, `spark list`, `hosts` (discover reachable hosts first) and `hosts --models <host>` (targeted model catalog of one named host only, never fanned out), plus the no-side-effect rehearsal `dispatch <cycle> --dry-run` — and it writes the plan itself: `cycle create` (create a line), `dag add` (one node or a `--from-file` batch, birth coloring with `--cycle`), `dag depend` (wire dependency edges), `config set` (selection knobs at the project, `--cycle <id>` or `--node <id>` layer; `--global` writes the user home and is refused), and `node docs` (the plugin helper word: its `docs` field writes `.superworker/nodes/<id>/intention.md` / `spec.md` for not-yet-started nodes), plus `hold <node> --cycle <line>` (pin the selected task onto the line; it opens no session). Planning writes act only on the workspace passed in `cwd`; a `--from-file` batch must be an absolute path inside that workspace. Real dispatch opens only on an explicit user authorization: `dispatch <cycle>` must carry the `authorize` payload (`{ "node": "<node id>" }`, naming exactly one held node) — one authorization covers that one node, and the request\'s own host word picks the face: the `dsh` and `antigravity` hosts open one chat through the shared engine claim and their own local doors (Antigravity needs a listed model ID with grade included, no separate effort), while the `codex` host (the driving host) runs a two-step desktop delivery — the first call creates and names one new chat on the running desktop (no model request yet, and the shared service must have broadcast the creation), then, after the user confirms the chat is visible in the sidebar, the same line plus the bare `--visible` flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check, and nothing is ever re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: `handoff` and `settle` answer only when they carry the `delivery` credential (`{ "token": "..." }` — the token the dispatched chat received in its prompt, checked against the workspace\'s delivery record), so one chat can close out exactly its own node and nothing else; every other `handoff`/`settle` call is refused with the same face as the other side-effect words. Every other word and sub-verb is refused — including `init`, `register`, `migrate`, `advance`, `dispatch` without the `authorize` payload, `clean-temp`, `merge-ledger`, `roster`, `issue`, `doctor --fix`, `config unset`, `config set --global`, `dag update`, `dag rm`, `dag split`, `dag status`, `dag approve`, `dag revive`, `dag undepend`, `cycle start`, `cycle add`, `cycle pause`, `cycle resume`, `cycle rename`, `cycle close`, `cycle retry`, `cycle rm`, `instruction add`, `instruction resolve`, `instruction rm`, `instruction revive`, `spark add`, `spark promote`, `spark done`, `spark drop`, and every unlisted write/dispatch sub-verb: launch, unattended relay and close-out beyond the scoped delivery credential are downstream work this entry does not do — no session is opened (outside the authorized single-node dispatch), nothing is queued, nothing is forwarded. A help request for a refused word or sub-verb is refused as well. Host and model listings are planning reads only: listing a model does not mean execution capability exists; without the user\'s explicit authorization this entry dispatches nothing. The upstream engine help below is a read-only reference; installing the plugin, reading help or probing the workspace never authorizes running tasks.'
   }
-  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 `dispatch <cycle> --dry-run`；规划写入——建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目 / `--cycle <id>` / `--node <id>` 层；`--global` 写用户主目录，一律拒绝）、节点意图与规格 `node docs`（插件辅助词：用 `docs` 字段为未开跑节点写 `.superworker/nodes/<id>/intention.md` 与 `spec.md`）、认领选中任务 `hold <node> --cycle <线名>`（把选中的点钉到线上，不开会话）。规划写入只作用于 `cwd` 指定的工作区；`--from-file` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：`dispatch <cycle>` 必须带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，由请求自己的宿主词选择通道：`dsh` 宿主走共享引擎的认领、材料与 DSH 执行器，由本机 DSH 入站门牌接单；`codex` 宿主（驱动宿主）走两步桌面交付——第一次调用在正在运行的桌面上新建并命名一个聊天（尚无模型请求，且共享服务须已广播创建事件），待用户确认该聊天在桌面侧栏可见后，同一行再加裸旗标 `--visible` 才发出唯一一轮。回执只是接单回执、不是完成结算，回执不完整时保持待核对，绝不自动重发、不轮询。桌面派发节点的收尾是唯一放开的结算：`handoff` 与 `settle` 只在携带 `delivery` 凭据（`{ "token": "..." }`，即被派聊天在提示里收到的交付令牌，入口对照工作区的交付记录核验）时放行，一个聊天只能收尾它自己那个节点；其余任何 `handoff`/`settle` 调用都与其余副作用词一样被拒绝。其余词与子词一律被拒绝——包括 `init`、`register`、`migrate`、`advance`、不带 `authorize` 授权载荷的 `dispatch`、`clean-temp`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config unset`、`config set --global`、`dag update`、`dag rm`、`dag split`、`dag status`、`dag approve`、`dag revive`、`dag undepend`、`cycle start`、`cycle add`、`cycle pause`、`cycle resume`、`cycle rename`、`cycle close`、`cycle retry`、`cycle rm`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词：起跑、无人值守接力与超出交付凭据范围的收尾结算是下游工作，本入口不做——不开会话（用户明确授权的单节点派发除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
+  return '> **Codex 规划入口帮助（优先于下方上游参考）**：本生产入口是规划面。读回——帮助（`help:true` / `word:"help"`）、`version`、`doctor`（不含 `--fix`）、`plan`（读图：上游 / 就绪项 / 下一步 / 阻塞原因）、`dag list|info|context|search|open|validate|help`、`cycle list|current|show|preflight`、`config list|get|describe`、`session show|list`、`instruction list`、`spark list`、`hosts`（先发现可达宿主）与 `hosts --models <host>`（只向点名宿主定向查询模型，不群发拉取），外加无副作用的派发预演 `dispatch <cycle> --dry-run`；规划写入——建线 `cycle create`、建点与批量建点 `dag add`（含 `--from-file` 批量与 `--cycle` 出生染线）、连边 `dag depend`、选型写入 `config set`（仅项目 / `--cycle <id>` / `--node <id>` 层；`--global` 写用户主目录，一律拒绝）、节点意图与规格 `node docs`（插件辅助词：用 `docs` 字段为未开跑节点写 `.superworker/nodes/<id>/intention.md` 与 `spec.md`）、认领选中任务 `hold <node> --cycle <线名>`（把选中的点钉到线上，不开会话）。规划写入只作用于 `cwd` 指定的工作区；`--from-file` 批量文件必须是该工作区内的绝对路径。真实派发只在用户明确授权时开放：`dispatch <cycle>` 必须带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）——一次授权只覆盖这一个节点，由请求自己的宿主词选择通道：`dsh` 和 `antigravity` 都走共享引擎的认领与材料，由各自的本机入站门牌接单（Antigravity 必须选目录中的模型 ID，档位随 ID，不另配 effort）；`codex` 宿主（驱动宿主）走两步桌面交付——第一次调用在正在运行的桌面上新建并命名一个聊天（尚无模型请求，且共享服务须已广播创建事件），待用户确认该聊天在桌面侧栏可见后，同一行再加裸旗标 `--visible` 才发出唯一一轮。回执只是接单回执、不是完成结算，回执不完整时保持待核对，绝不自动重发、不轮询。桌面派发节点的收尾是唯一放开的结算：`handoff` 与 `settle` 只在携带 `delivery` 凭据（`{ "token": "..." }`，即被派聊天在提示里收到的交付令牌，入口对照工作区的交付记录核验）时放行，一个聊天只能收尾它自己那个节点；其余任何 `handoff`/`settle` 调用都与其余副作用词一样被拒绝。其余词与子词一律被拒绝——包括 `init`、`register`、`migrate`、`advance`、不带 `authorize` 授权载荷的 `dispatch`、`clean-temp`、`merge-ledger`、`roster`、`issue`、`doctor --fix`、`config unset`、`config set --global`、`dag update`、`dag rm`、`dag split`、`dag status`、`dag approve`、`dag revive`、`dag undepend`、`cycle start`、`cycle add`、`cycle pause`、`cycle resume`、`cycle rename`、`cycle close`、`cycle retry`、`cycle rm`、`instruction add`、`instruction resolve`、`instruction rm`、`instruction revive`、`spark add`、`spark promote`、`spark done`、`spark drop` 及未列出的写入/派发子词：起跑、无人值守接力与超出交付凭据范围的收尾结算是下游工作，本入口不做——不开会话（用户明确授权的单节点派发除外）、不排队、不转发。对未开放的词或子词请求帮助也会被拒绝。宿主与模型清单只是规划读数：列得出模型不代表已具备执行能力，更不代表已派发；未经用户的明确授权本入口不派发任何任务。下方是随包上游引擎的帮助原文，仅作只读参照，不代表这些能力已经开放；安装插件、读取帮助或探查工作区都不构成运行任务的授权。'
 }
 
 /**
@@ -585,7 +582,7 @@ export function hostGitRunner() {
 }
 
 async function readPluginMetadata() {
-  let version = '0.1.0'
+  let version = '0.1.2'
   let language = 'zh'
   try {
     const manifest = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'plugin.json'), 'utf8'))
@@ -790,26 +787,6 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
   const desktopExecutorOf = (projectRoot, threadCwd) => {
     return createDesktopExecutor({ workspaceRoot: projectRoot, threadCwd, ...desktop })
   }
-  /**
-   * The routing executor the engine receives: the request's own host word picks the face —
-   * `dsh` at the local DSH door, `codex` (the driving host) as a new chat on the running
-   * desktop. Any other host is refused before anything is claimed or created.
-   */
-  const routingExecutorOf = (projectRoot, desktopExecutor) => {
-    const dsh = executorOf(projectRoot)
-    return {
-      adapter: dsh.adapter,
-      async dispatch(request = {}) {
-        const host = typeof request.host === 'string' ? request.host.trim() : ''
-        if (host === 'dsh') return dsh.dispatch(request)
-        if (host === DESKTOP_HOST_WORD) return desktopExecutor.dispatch(request)
-        throw new Error(
-          `dispatch-refused host-unsupported: this entry delivers only at the dsh host (the local DSH inbound door) and the ${DESKTOP_HOST_WORD} host (a new chat on the running desktop), and the request names ${host === '' ? 'no host' : `"${host}"`} — nothing was dispatched`,
-        )
-      },
-    }
-  }
-
   async function callTool(rawArguments) {
     const validated = validateToolArguments(rawArguments)
     if (!validated.ok) return { result: toolError(`Invalid arguments for superworker: ${validated.error}. Nothing was run.`) }
@@ -983,14 +960,13 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
     // The one authorized delivery: `dispatch <cycle>` with `authorize: { node }`. The shared
     // engine runs the whole path — the dispatch plan read, the claim placeholder, the launch
     // material, the host/selection resolution and the executor — and this entry binds the
-    // executor to two faces by the request's own host word: `dsh` at the local DSH door, and
-    // `codex` (the driving host) as a two-step desktop delivery. The same read-only gates as the
+    // executor to the previewed route. The same read-only gates as the
     // rehearsal judge the line first, so a missing selection or an unsupported host is refused
     // before the claim.
     if (policy.scope === 'dispatch') {
       if (args.authorize === undefined) {
         return { result: toolError(
-          'Refused by the Codex SuperWorker planning entry: `dispatch` without `--dry-run` would open real sessions and is refused without an explicit dispatch authorization; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed without one. To dispatch the selected task, pass the `authorize` payload naming exactly one held node ({ "node": "<node id>" }) — one authorization covers one node, routed at the dsh host (the local DSH door) or the codex host (a new chat on the running desktop), and judged by the same gates as the rehearsal. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
+          'Refused by the Codex SuperWorker planning entry: `dispatch` without `--dry-run` would open real sessions and is refused without an explicit dispatch authorization; only the no-side-effect rehearsal `dispatch <cycle> --dry-run` is exposed without one. To dispatch the selected task, pass the `authorize` payload naming exactly one held node ({ "node": "<node id>" }) — one authorization covers one node, routed at the dsh or antigravity host (its local door) or the codex host (a new chat on the running desktop), and judged by the same gates as the rehearsal. Nothing was changed, no session was opened, nothing was queued or forwarded to another host.',
         ) }
       }
       const drill = envSpawnDrillSwitch(dshEnv ?? process.env)
@@ -1006,7 +982,17 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       const authorizedNode = args.authorize.node
       const desktopExecutor = desktopExecutorOf(projectRoot, dir.path)
       const handle = engine.open(projectRoot, {
-        executor: routingExecutorOf(projectRoot, desktopExecutor),
+        executor: {
+          async dispatch(request) {
+            // The engine resolves selection again under the same dispatch. Never retarget
+            // the authorized delivery if another writer changed the route after preview.
+            if (request.node !== authorizedNode || request.cycle !== preview.cycle ||
+                request.host !== preview.host || request.model !== preview.model || request.effort !== preview.effort) {
+              throw new Error('dispatch-refused selection changed after preview, check the selected node again')
+            }
+            return executor.dispatch(request)
+          },
+        },
         pluginsDir,
         packageRoot: vendorRoot,
         drivingHost: 'codex',
@@ -1138,11 +1124,15 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         ].join('\n')
         return { result: asJson ? { content: [{ type: 'text', text: `${JSON.stringify({ action: 'already_open', cycle: line.cycle, node_id: authorizedNode }, null, 2)}\n` }] } : { content: [{ type: 'text', text }] } }
       }
-      // The rehearsal gates, run as a question first: the same plan read, the same host and
-      // selection resolution the real dispatch will use — a missing selection (a host left
-      // unselected or naming anything but dsh) or a blocked schedule refuses before the claim.
+      // Read the same gates and route as the rehearsal before binding a single executor.
       const preview = await handle.conductor.dispatchPreview({ cycle: line.cycle, node: authorizedNode, ...(line.model === undefined ? {} : { model: line.model }) })
+      let executor
+      const unresolved = (await engine.readRelayFaults(projectRoot))[authorizedNode]
+      if (unresolved?.code === 'antigravity-dispatch-unknown') {
+        return { result: toolError('dispatch pending check (待核对): reconcile the previous Antigravity delivery with its session and audit record before proceeding. No new session was opened.') }
+      }
       if (preview.host === DESKTOP_HOST_WORD) {
+        executor = desktopExecutor
         const association = verifyWorktreeAssociation({ workspaceRoot: dir.path, repoRoot: projectRoot, requireBacklink: true })
         if (!association.ok) {
           return { result: toolError(`desktop-dispatch-refused workspace-association: ${association.reason}. Nothing was created.`) }
@@ -1157,8 +1147,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
             `dispatch refused before the claim (nothing was created): the engine's own gates block this node on cycle ${line.cycle}\n${preview.blocked.map((reason) => `  - ${reason}`).join('\n')}`,
           ) }
         }
-        const faults = await engine.readRelayFaults(projectRoot)
-        const priorFault = faults[authorizedNode]
+        const priorFault = unresolved
         const priorFaultNote = priorFault === undefined ? null : `note: this node still carries an unresolved dispatch fault (code ${priorFault.code}, last at ${priorFault.at}, count ${priorFault.count}) — verify it against the delivery record before treating any new dispatch as fresh`
         let receipt
         try {
@@ -1215,14 +1204,15 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         ].join('\n')
         return { result: { content: [{ type: 'text', text }] } }
       }
-      if (preview.host !== 'dsh') {
+      const host = preview.host
+      if (host !== 'dsh' && host !== 'antigravity') {
         return { result: toolError(
-          `dispatch refused before the claim (nothing was dispatched, nothing was claimed): the authorized node routes at ${preview.host === undefined ? 'no host' : `the host "${preview.host}"`}; this entry delivers only at the dsh host (the local DSH inbound door) and the ${DESKTOP_HOST_WORD} host (a new chat on the running desktop). Name the selection first — config set host dsh|codex --node ${authorizedNode} — or rehearse with dispatch ${line.cycle} --dry-run.`,
+          `dispatch refused before the claim (nothing was dispatched, nothing was claimed): the authorized node routes at ${preview.host === undefined ? 'no host' : `the host "${preview.host}"`}; this entry delivers only at the dsh, antigravity and codex hosts. Name the selection first — config set host dsh|antigravity|codex --node ${authorizedNode} — or rehearse with dispatch ${line.cycle} --dry-run.`,
         ) }
       }
       if (dispatchVisibleFlagOf(argv)) {
         return { result: toolError(
-          `dispatch refused before the claim (nothing was dispatched): --visible belongs to the desktop delivery of a ${DESKTOP_HOST_WORD}-routed node, and this node routes at dsh — the DSH path opens its session in one step and has no send step. Nothing was dispatched, nothing was claimed.`,
+          `dispatch refused before the claim (nothing was dispatched): --visible belongs to the desktop delivery of a ${DESKTOP_HOST_WORD}-routed node, and this node routes at ${host} — the external host opens its session in one step and has no send step. Nothing was dispatched, nothing was claimed.`,
         ) }
       }
       if (preview.ready !== true) {
@@ -1232,11 +1222,15 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       }
       // An unresolved dispatch fault on this node rides the answer as a warning: the doubt stays
       // pending check until a successful dispatch or a settle washes it — never silently dropped.
-      const faults = await engine.readRelayFaults(projectRoot)
-      const priorFault = faults[authorizedNode]
-      const priorFaultNote = priorFault === undefined ? null : `note: this node still carries an unresolved dispatch fault (code ${priorFault.code}, last at ${priorFault.at}, count ${priorFault.count}) — verify it against the DSH record before treating any new dispatch as fresh`
+      const label = host === 'dsh' ? 'DSH' : 'Antigravity'
+      const auditPath = join(projectRoot, '.superworker', 'meta', host + '-dispatch-audit.jsonl')
+      const priorFault = unresolved
+      const priorFaultNote = priorFault === undefined ? null : `note: this node still carries an unresolved dispatch fault (code ${priorFault.code}, last at ${priorFault.at}, count ${priorFault.count}) — verify it against the ${label} record before treating any new dispatch as fresh`
       let receipt
       try {
+        executor = host === 'dsh' ? executorOf(projectRoot)
+          : createAntigravityExecutor({ probe, workspaceRoot: projectRoot, auditFile: auditPath })
+        if (host === 'antigravity') await executor.prepare(preview)
         receipt = await handle.conductor.dispatch({
           cycle: line.cycle,
           node: authorizedNode,
@@ -1244,36 +1238,39 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         })
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        if (/^dsh-dispatch-unknown\b/.test(message)) {
+        if (message.startsWith(host + '-dispatch-unknown ') ||
+            (host === 'antigravity' && executor?.adapter.auditTrail().at(-1)?.outcome === 'opened')) {
           let faultWriteWarning = null
           try {
             await engine.recordRelayFault(projectRoot, {
               node: authorizedNode,
               cycle: line.cycle,
-              code: 'dsh-dispatch-unknown',
+              code: host + '-dispatch-unknown',
               detail: message,
               source: 'codex-superworker-mcp',
-              host: 'dsh',
+              host,
             })
           } catch (faultError) {
             faultWriteWarning = `the relay-fault record could not be written (${faultError instanceof Error ? faultError.message : String(faultError)}); the doubt lives in this answer and in the executor's audit trail only`
           }
-          const trail = executorOf(projectRoot).adapter.auditTrail()
-          const last = trail[trail.length - 1]
+          const last = executor.adapter.auditTrail().at(-1)
           const auditWriteWarning = last?.auditWriteFailed === true
-            ? 'the audit line could not be appended to its file in this workspace; the checking clue survives in this process\u2019s in-memory trail only'
+            ? `the audit line could not be appended to ${auditPath}. Keep this answer for reconciliation.`
             : null
           const text = [
-            'dispatch outcome UNKNOWN: whether the DSH host opened a chat is unsettled — the node stays pending check (待核对)',
+            last?.outcome === 'opened'
+              ? `dispatch outcome UNKNOWN: the ${label} session ${last.sessionId} opened but recording the claim failed — pending check (待核对)`
+              : `dispatch outcome UNKNOWN: whether the ${label} host opened a chat is unsettled — the node stays pending check (待核对)`,
+            ...(host === 'antigravity' && last ? [`dispatch ${last.dispatchId} for ${last.node}, model ${last.model}, check ${auditPath}`] : []),
             message,
             ...(priorFaultNote !== null ? [priorFaultNote] : []),
             ...(faultWriteWarning !== null ? [faultWriteWarning] : []),
             ...(auditWriteWarning !== null ? [auditWriteWarning] : []),
-            'this entry never re-dispatches on its own: a second dispatch is a fresh, explicit decision made after checking the DSH record and the audit line',
+            `this entry never re-dispatches on its own: check the ${label} record and the audit line before any fresh decision`,
           ].join('\n')
           return { result: toolError(text) }
         }
-        if (/^dsh-dispatch-refused\b/.test(message)) {
+        if (message.startsWith(host + '-dispatch-refused ')) {
           return { result: toolError([
             'dispatch refused — provably nothing was dispatched (a retry after fixing the named reason is safe):',
             message,
@@ -1292,11 +1289,9 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       // The audit line of this very dispatch is one of its checking clues: when its append
       // failed (the audit target unwritable), the opened answer says so — the disclosure rides
       // the text and the JSON `warnings` alike and is never swallowed on the happy path.
-      const auditPath = join(projectRoot, '.superworker', 'meta', 'dsh-dispatch-audit.jsonl')
-      const openedTrail = executorOf(projectRoot).adapter.auditTrail()
-      const openedLastAudit = openedTrail[openedTrail.length - 1]
+      const openedLastAudit = executor.adapter.auditTrail().at(-1)
       const auditWriteWarning = openedLastAudit?.auditWriteFailed === true
-        ? `the audit line could not be appended to ${auditPath}; the checking clues of this dispatch live in this process\u2019s in-memory trail and the DSH-side records only`
+        ? `the audit line could not be appended to ${auditPath}; the checking clues of this dispatch live in the receipt and the ${label}-side records only`
         : null
       const notes = [
         ...(Array.isArray(receipt.warnings) ? receipt.warnings : []),
@@ -1317,6 +1312,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
       const text = [
         `dispatch opened: ${receipt.node_id} "${receipt.node_title}" on cycle ${receipt.cycle}`,
         `session: ${session.sessionId} (host: ${session.host})`,
+        ...(host === 'antigravity' ? [`model: ${session.model}`] : []),
         `prompt material: ${receipt.prompt}`,
         'receipt: acceptance only — the host opened the chat; settlement is the execution host\u2019s close-out, and this planning entry settles nothing',
         'read the result back with plan / cycle show / session list once the execution host has filed its ticket — this entry does not poll',
@@ -1437,7 +1433,7 @@ export function createMcpHandler({ vendorRoot = DEFAULT_VENDOR_ROOT, homeDir, la
         tools: [{
           name: TOOL_NAME,
           title: 'SuperWorker (planning)',
-          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node delivers that one node by its own host word — the dsh host opens the chat through the shared engine and the bundled DSH executor at the local DSH door, while the codex host (the driving host) runs a two-step desktop delivery: the first call creates and names one new chat on the running desktop with no model request (the shared service must have broadcast the creation), and after the user confirms the chat is visible in the sidebar the same line plus the bare --visible flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: handoff and settle answer only when they carry the delivery credential ({ "token": "..." } — the token the dispatched chat received in its prompt, verified against the workspace's delivery record), so one chat closes out exactly its own node; every other handoff/settle call is refused. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, an authorize payload is refused on any line that is not a real dispatch, and a delivery credential is refused on any line that is not handoff/settle. Launch, unattended relay and close-out beyond the scoped delivery credential (advance, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/pause/resume/rename/close/retry/rm, instruction/spark writes, config unset, config set --global, doctor --fix, init/register/migrate, clean-temp, merge-ledger, roster, issue) are refused here before the engine or any child process is touched: no session is opened outside the authorized single-node dispatch, nothing is queued, nothing is forwarded, and an authorized dispatch never silently degrades into a drill when DSH_CONDUCT_SPAWN_DRY_RUN is on.`,
+          description: `${what}. One planning tool for the active workspace passed in cwd. It reads the plan back (help, workspace checks version/doctor without --fix, the read-only query allowlist, host discovery with targeted per-host model catalogs via hosts / hosts --models <host>, selection preflight via cycle preflight, and the no-side-effect dispatch rehearsal dispatch <cycle> --dry-run) and it writes the plan itself: cycle create (create a line), dag add (one node or a --from-file batch, birth coloring with --cycle), dag depend (wire dependency edges), config set (selection knobs at the project, --cycle or --node layer of this workspace; --global writes the user home and is refused), hold (pin the selected task onto a line; opens no session), and the plugin helper word node with args ["docs"] plus a docs field ({ node id: { intention?, spec? } }) writing .superworker/nodes/<id>/intention.md and spec.md for not-yet-started nodes. Real dispatch opens only on an explicit user authorization: dispatch <cycle> with an authorize payload ({ "node": "<node id>" }) naming exactly one held node delivers that one node by its own host word — the dsh and antigravity hosts open the chat through the shared engine and their local doors (Antigravity requires a listed model ID, no separate effort), while the codex host (the driving host) runs a two-step desktop delivery: the first call creates and names one new chat on the running desktop with no model request (the shared service must have broadcast the creation), and after the user confirms the chat is visible in the sidebar the same line plus the bare --visible flag starts the single turn. Receipts are acceptance receipts, never settlements; an unclear receipt stays pending check and nothing is re-dispatched automatically or polled. The close-out of a desktop-delivered node is the one scoped settlement: handoff and settle answer only when they carry the delivery credential ({ "token": "..." } — the token the dispatched chat received in its prompt, verified against the workspace's delivery record), so one chat closes out exactly its own node; every other handoff/settle call is refused. help:true answers the allowed/refused notice plus the upstream reference for the index, an open word, or an open sub-verb (node answers its own plugin-authored page); a help request for a refused word or sub-verb is refused as well. Planning writes act only on the selected workspace: a --from-file batch must be an absolute path inside it, a docs payload is refused on any line that is not node docs, an authorize payload is refused on any line that is not a real dispatch, and a delivery credential is refused on any line that is not handoff/settle. Launch, unattended relay and close-out beyond the scoped delivery credential (advance, dispatch without the authorize payload, dag rm/update/split/status/approve/revive/undepend, cycle start/add/pause/resume/rename/close/retry/rm, instruction/spark writes, config unset, config set --global, doctor --fix, init/register/migrate, clean-temp, merge-ledger, roster, issue) are refused here before the engine or any child process is touched: no session is opened outside the authorized single-node dispatch, nothing is queued, nothing is forwarded, and an authorized dispatch never silently degrades into a drill when DSH_CONDUCT_SPAWN_DRY_RUN is on.`,
           inputSchema: INPUT_SCHEMA,
           annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
         }],

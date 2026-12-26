@@ -95,7 +95,7 @@ const HELPER_SCRIPT = [
   '    switch ($parts[0]) {',
   "      'enable-backend' { $link.EnableBackend() }",
   "      'watch-service' { $job.Watch([int]$parts[1]); [Console]::WriteLine('service-watched ' + $parts[1]) }",
-  "      'watch-desktop' { [SwProcessWatch]::Watch([int]$parts[1], 'desktop') }",
+  "      'watch-desktop' { $identity = $parts[1].Split(' '); [SwProcessWatch]::Watch([int]$identity[0], [long]$identity[1], 'desktop') }",
   "      'quit' { break }",
   '    }',
   '  }',
@@ -337,27 +337,67 @@ export function buildLaunchChain({ entry, env }) {
   return { command: entry.chainCommand, workingDirectory: entry.workingDirectory ?? null, env }
 }
 
-// Opt-in only. The original bootstrap has already admitted this exact pipe peer.
-// Its command line remains local to the helper; only the single loopback endpoint
-// can leave the helper, and the value is never part of the launch record.
-export function desktopLoopbackProxy(pid) {
-  const fail = () => { throw new Error('cannot verify the desktop loopback proxy; no shared service was started') }
-  if (!Number.isSafeInteger(pid) || pid <= 0) fail()
-  const script = [
-    "$ErrorActionPreference = 'Stop'",
-    "$cmd = (Get-CimInstance Win32_Process -Filter 'ProcessId=" + pid + "').CommandLine",
-    "if (!$cmd) { exit 1 }",
-    String.raw`$options = [regex]::Matches($cmd, '(?i)(?:^|\s)"?--proxy-server(?:=|\s+)"?([^"\s]+)"?(?=\s|$)')`,
-    "if ($options.Count -ne 1 -or [regex]::Matches($cmd, '(?i)--proxy-server').Count -ne 1) { exit 1 }",
-    "$endpoint = $options[0].Groups[1].Value",
-    "if ($endpoint -notmatch '^(?:http://)?(?:127[.]0[.]0[.]1|localhost):[0-9]{1,5}$') { exit 1 }",
-    "[Console]::Write($endpoint)",
-  ].join('\n')
-  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], {
+// Keep process arguments inside this lookup. The pipe authenticates the peer, but
+// Electron's Node utility is a child of the process that owns startup and exit.
+const DESKTOP_LOOKUP = String.raw`
+$ErrorActionPreference = 'Stop'
+function Read-DesktopProcess([int]$processId) {
+  $live = [Diagnostics.Process]::GetProcessById($processId)
+  $null = $live.Handle
+  $row = Get-CimInstance Win32_Process -Filter "ProcessId=$processId"
+  if (!$row.CommandLine -or $row.ExecutablePath -ine $env:SW_EXPECTED_DESKTOP -or
+      $live.HasExited -or $live.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId -or
+      $live.MainModule.FileName -ine $env:SW_EXPECTED_DESKTOP -or
+      [Math]::Abs($live.StartTime.ToFileTimeUtc() - $row.CreationDate.ToFileTimeUtc()) -ge 10 -or
+      ([DateTimeOffset]$live.StartTime).ToUnixTimeMilliseconds() -lt [long]$env:SW_LAUNCH_AFTER) { exit 1 }
+  $owner = Invoke-CimMethod -InputObject $row -MethodName GetOwnerSid
+  if ($owner.ReturnValue -ne 0 -or $owner.Sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { exit 1 }
+  return @{ live = $live; args = $row.CommandLine; parent = $row.ParentProcessId }
+}
+$peer = Read-DesktopProcess ([int]$env:SW_PIPE_PEER)
+if ($peer.live.StartTime.ToFileTimeUtc() -ne [long]$env:SW_PEER_START) { exit 1 }
+$main = $peer
+$type = '(?i)(?:^|\s)"?--type\b'
+$subtype = '(?i)(?:^|\s)"?--utility-sub-type\b'
+if ($peer.args -match $type -or $peer.args -match $subtype) {
+  if ([regex]::Matches($peer.args, $type).Count -ne 1 -or
+      [regex]::Matches($peer.args, $subtype).Count -ne 1 -or
+      $peer.args -notmatch '(?:^|\s)"?--type=utility"?(?=\s|$)' -or
+      $peer.args -notmatch '(?:^|\s)"?--utility-sub-type=node\.mojom\.NodeService"?(?=\s|$)') { exit 1 }
+  $main = Read-DesktopProcess $peer.parent
+  if ($main.args -match $type -or $main.args -match $subtype -or
+      $main.live.Id -eq $peer.live.Id -or $main.live.StartTime -gt $peer.live.StartTime) { exit 1 }
+}
+$endpoint = $null
+if ($env:SW_REQUIRE_LOOPBACK -eq '1') {
+  $cmd = $main.args
+  $options = [regex]::Matches($cmd, '(?i)(?:^|\s)"?--proxy-server(?:=|\s+)"?([^"\s]+)"?(?=\s|$)')
+  if ($options.Count -ne 1 -or [regex]::Matches($cmd, '(?i)--proxy-server').Count -ne 1) { exit 2 }
+  $endpoint = $options[0].Groups[1].Value
+  if ($endpoint -notmatch '^(?:http://)?(?:127[.]0[.]0[.]1|localhost):[0-9]{1,5}$') { exit 2 }
+}
+if ($main.live.HasExited -or $peer.live.HasExited) { exit 1 }
+[Console]::Write((@{ pid = $main.live.Id; started = [string]$main.live.StartTime.ToFileTimeUtc(); endpoint = $endpoint } | ConvertTo-Json -Compress))
+`
+
+export function resolveDesktopProcess({ peerPid, peerStart, executablePath, launchAfter, requireLoopback }) {
+  const fail = () => { throw new Error('cannot verify the Windows desktop process for this pipe peer; no shared service was started') }
+  if (!Number.isSafeInteger(peerPid) || peerPid <= 0 || !isAbsolute(executablePath) ||
+      !Number.isSafeInteger(launchAfter) || launchAfter < 0 || !/^\d{17,19}$/.test(peerStart)) fail()
+  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', DESKTOP_LOOKUP], {
     encoding: 'utf8', windowsHide: true, timeout: 10000,
+    env: {
+      ...process.env, SW_PIPE_PEER: String(peerPid), SW_PEER_START: peerStart,
+      SW_EXPECTED_DESKTOP: executablePath, SW_LAUNCH_AFTER: String(launchAfter),
+      SW_REQUIRE_LOOPBACK: requireLoopback ? '1' : '0',
+    },
   })
+  if (result.status === 2) throw new Error('cannot verify the desktop loopback proxy; no shared service was started')
   if (result.status !== 0) fail()
-  return loopbackProxyEnv(result.stdout)
+  let identity
+  try { identity = JSON.parse(result.stdout) } catch { fail() }
+  if (!Number.isSafeInteger(identity?.pid) || identity.pid <= 0 || !/^\d{17,19}$/.test(identity.started)) fail()
+  return { pid: identity.pid, started: identity.started, proxy: requireLoopback ? loopbackProxyEnv(identity.endpoint) : null }
 }
 
 export function loopbackProxyEnv(endpoint) {

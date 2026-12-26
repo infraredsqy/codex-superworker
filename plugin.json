@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-superworker",
-  "version": "0.1.0",
-  "description": "SuperWorker for Codex: the DSH engine and skills bundled locally with one planning superworker stdio tool (planning writes in the selected workspace; it never launches, dispatches or relays).",
+  "version": "0.1.2",
+  "description": "SuperWorker for Codex: the DSH engine and skills bundled locally with one planning superworker stdio tool (workspace planning and explicitly authorized single-node dispatch).",
   "author": {
     "name": "codex-superworker"
   },
@@ -15,8 +15,8 @@
     "com.openai": {
       "interface": {
         "displayName": "SuperWorker",
-        "shortDescription": "Plan SuperWorker pipelines locally: build the graph and read it back; never launches or dispatches.",
-        "longDescription": "Bundles the DSH SuperWorker engine, plugins, activation guides and skills for Codex. The single superworker tool answers help, workspace checks, read-only pipeline queries and the planning writes (line/node/edge creation, node documents, per-workspace selection knobs). Claiming, launching, real dispatch, close-out and relay are refused in this phase.",
+        "shortDescription": "Plan pipelines and dispatch one selected node to DSH, Antigravity or Codex with approval.",
+        "longDescription": "Bundles the DSH SuperWorker engine, plugins, activation guides and skills for Codex. The single superworker tool answers help, workspace checks, read-only pipeline queries and the planning writes (line/node/edge creation, node documents, per-workspace selection knobs). Hold one node and authorize its delivery to DSH, Antigravity or Codex. No automatic launch or relay.",
         "developerName": "codex-superworker",
         "category": "Productivity",
         "capabilities": [

@@ -415,7 +415,7 @@ export async function startDesktopLab({ simulateLaunch = false } = {}) {
     })
     record.state = 'open'
     record.service.pid = server.serverPid
-    record.desktop = { pid: process.pid, connectionId: launchId }
+    record.desktop = { pid: process.pid, peerPid: process.pid, connectionId: launchId }
     writeFileSync(join(dir, 'launch-record.json'), JSON.stringify(record))
     writeFileSync(join(root, 'current-launch.json'), JSON.stringify({ launchId, dir, pid: process.pid }))
   }

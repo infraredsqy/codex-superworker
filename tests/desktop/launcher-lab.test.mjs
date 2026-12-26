@@ -160,6 +160,48 @@ function killTree(pid) {
   return spawnSync('kill', ['-9', String(pid)], { timeout: 5000 })
 }
 
+test('Windows Electron utility connects while the main process owns the proxy and lifetime',
+  { skip: process.platform !== 'win32' }, async () => {
+    const lab = await bootLab('electron')
+    const { launcher, config } = lab
+    config.entry.chainCommand[1] = join(import.meta.dirname, 'helpers', 'launcher-electron.mjs')
+    config.entry.chainCommand.push('--proxy-server=127.0.0.1:2')
+    config.service.desktopLoopbackProxy = true
+    let info
+    try {
+      await launcher.start()
+      info = await readControlInfo(lab.controlInfo)
+      const main = launcher._chain.child
+      const peer = launcher.events.find(e => e.type === 'desktop-peer').payload.pid
+      assert.notEqual(peer, main.pid)
+      assert.equal(launcher.record.desktop.pid, main.pid)
+      assert.equal(launcher.record.desktop.peerPid, peer)
+      assert.equal(launcher._serviceEnv.HTTPS_PROXY, 'http://127.0.0.1:2')
+      assert.ok(!JSON.stringify([launcher.record, launcher.events]).includes('127.0.0.1:2'))
+      await controlCommand(info.port, 'drop')
+      await launcher.waitUntilState('desktop-lost')
+      await controlCommand(info.port, 'reconnect')
+      await launcher.waitUntilState('open')
+      assert.equal(launcher.record.desktop.pid, main.pid, 'a new peer event cannot replace the main PID')
+      await controlCommand(info.port, 'crash').catch(() => {})
+      info = null
+      await launcher.waitUntilState('desktop-lost')
+      await sleep(450)
+      assert.equal(launcher.state, 'desktop-lost')
+      assert.equal(main.exitCode, null)
+      assert.equal(launcher._service.child.exitCode, null)
+      main.kill()
+      await launcher.waitUntilState('closed')
+      assert.equal(existsSync(join(lab.root, POINTER_NAME)), false)
+    } finally {
+      if (info) await controlCommand(info.port, 'quit').catch(() => {})
+      launcher._chain?.child?.kill()
+      if (launcher.state !== 'closed') await launcher.shutdown()
+      await lab.mock.close()
+      cleanupRoot(lab.root)
+    }
+  })
+
 test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/recover, true exit recycles, control service isolated', async () => {
   const lab = await bootLab('life')
   if (process.platform === 'win32') {

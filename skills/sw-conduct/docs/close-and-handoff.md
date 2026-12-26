@@ -2,7 +2,7 @@
 
 > 本文件由同步脚本按 overlay 生成。上游同名文档中关于关节点写入与 `advance` 接力的步骤在本阶段不可执行；只读语义保留在下方。
 
-**Codex 第一阶段收尾与接力默认拒绝，收尾只有一条例外**：`advance`、`dag approve`、`dag revive` 等在本阶段一律被拒绝；宿主不会自动运行 `advance`，也不会开下一棒。例外：**桌面派发的节点**（规划入口 `dispatch` 带 `authorize` 载荷、路由在 `codex` 宿主的授权交付，见 `sw-route` 的 `cycle-launch.md`）由被派聊天自己收尾——先 `handoff` 再 `settle`，且必须在工具调用里携带 `delivery` 交付令牌（该聊天提示里收到的那个；入口对照工作区交付记录核验，只放行它自己那个节点）。无令牌、令牌不符、其他节点或规划端主动收尾一律拒绝；DSH 派发（`dsh` 宿主）的收尾结算仍归 DSH 侧执行宿主。不要绕过这些拒绝，也不要改用命令行、DSH、Antigravity 或后台服务绕过。
+**Codex 第一阶段收尾与接力默认拒绝，收尾只有一条例外**：`advance`、`dag approve`、`dag revive` 等在本阶段一律被拒绝；宿主不会自动运行 `advance`，也不会开下一棒。例外：**桌面派发的节点**（规划入口 `dispatch` 带 `authorize` 载荷、路由在 `codex` 宿主的授权交付，见 `sw-route` 的 `cycle-launch.md`）由被派聊天自己收尾——先 `handoff` 再 `settle`，且必须在工具调用里携带 `delivery` 交付令牌（该聊天提示里收到的那个；入口对照工作区交付记录核验，只放行它自己那个节点）。无令牌、令牌不符、其他节点或规划端主动收尾一律拒绝；`dsh` 和 `antigravity` 的收尾结算归各自的执行宿主。不要绕过这些拒绝，也不要改用命令行、DSH、Antigravity 或后台服务绕过。
 
 ## 本阶段只汇报只读结果
 

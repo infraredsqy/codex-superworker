@@ -30,6 +30,8 @@ import { resolveCodexExe } from '../../launcher/platforms/common.mjs'
 import { makeLabEnv } from '../desktop/helpers/lab.mjs'
 import { PLUGIN_ID } from '../../install/install.mjs'
 
+const pluginVersion = JSON.parse(readFileSync(new URL('../../plugin.json', import.meta.url), 'utf8')).version
+
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 /** Resolve the real Codex executable the way the product does (no guessing beyond it). */
@@ -148,7 +150,7 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   const installResult = parseCliJson(installed.stdout)
   assert.equal(installResult.action, 'installed')
   const manifest = JSON.parse(readFileSync(join(root, 'install-manifest.json'), 'utf8'))
-  assert.equal(manifest.version, '0.1.0')
+  assert.equal(manifest.version, pluginVersion)
   assert.equal(manifest.registration.state, 'registered')
   assert.equal(manifest.registration.marketplaceOwned, true, 'this install added the marketplace itself')
   const config = JSON.parse(readFileSync(installResult.launcherConfigPath, 'utf8'))
@@ -171,7 +173,7 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   const listed = listedPlugin()
   assert.equal(listed?.installed, true)
   assert.equal(listed?.enabled, true)
-  assert.equal(listed?.version, '0.1.0')
+  assert.equal(listed?.version, pluginVersion)
 
   // The original entry is untouched by install.
   assert.deepEqual(readFileSync(originalEntry), originalBefore)
@@ -186,7 +188,7 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   const preview = runCli(['preview', ...entryArgs])
   assert.equal(preview.status, 0, preview.stderr || preview.stdout)
   const previewOut = parseCliJson(preview.stdout)
-  assert.equal(previewOut.installed?.version, '0.1.0')
+  assert.equal(previewOut.installed?.version, pluginVersion)
   assert.match(previewOut.permissions.join(' '), /HTTP loopback/)
   assert.deepEqual(previewOut.wouldRefuse, [])
   const changedPolicy = runCli(['preview', ...entryArgs.slice(0, -1)])

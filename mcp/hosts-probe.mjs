@@ -150,6 +150,11 @@ function doorCandidateOf(record, requireKind, fallbackHost) {
     token,
     address,
     namedHost: namedHost ?? fallbackHost,
+    // Reading catalogs is deliberately more permissive than writing to a sidecar.
+    antigravityV1: record.protocolVersion === '1' && token.length >= 16 && (
+      (record.kind === 'superworker-door' && record.host === AG_STYLE_DOOR_HOST && record.address === address) ||
+      (record.kind === 'superworker-sidecar' && record.plugin === 'antigravity-superworker' && record.host === address)
+    ),
     startedAt: nonEmptyString(record.startedAt) ?? '',
   }
 }
@@ -203,7 +208,7 @@ function defaultEffortOf(value) {
  * exists, only for that declared door, and only on an unambiguous single bare entry — a lenient
  * recognition of how the target host resolves its own routes, never a cross-provider borrow.
  */
-function resolveRouteOf(reading, routeWord, declaredDoorHost) {
+export function resolveRouteOf(reading, routeWord, declaredDoorHost) {
   const exact = reading.models.find((model) => model.id === routeWord)
   if (exact !== undefined) return { entry: exact, how: 'exact' }
   if (reading.defaultModel !== null && reading.defaultModel.id === routeWord) {
@@ -290,6 +295,7 @@ async function probeDoorCandidate(candidate, timeoutMs) {
     // The door record's own declared host word (its convention name, not the runtime /health
     // body's): the only routing semantics a probe may key on a name.
     declaredDoorHost: candidate.namedHost,
+    antigravityV1: candidate.antigravityV1 && body.host === AG_STYLE_DOOR_HOST && body.protocolVersion === '1',
     probeSource: 'door',
   }
 }

@@ -27,7 +27,9 @@ public sealed class SwDesktopLink : IDisposable {
     readonly string path, peerExecutable;
     readonly CancellationTokenSource stop = new CancellationTokenSource();
     int active;
+    readonly object identityLock = new object();
     int lockedPid;
+    long lockedStart;
     public readonly string Name = "swd-" + Guid.NewGuid().ToString("N");
     // A //localhost/pipe path can report a redirector PID. URL parsing also removes a plain
     // /./ segment. Use the local Windows device namespace, exactly like the experiment.
@@ -75,23 +77,24 @@ public sealed class SwDesktopLink : IDisposable {
                 if (!GetNamedPipeClientProcessId(p.SafePipeHandle, out uint id)) return;
                 int pid = (int)id;
                 Stage = "peer-executable";
-                string exe;
-                using (var peer = Process.GetProcessById(pid)) {
-                    exe = peer.MainModule?.FileName ?? "";
-                }
-                // Only the validated desktop executable of THIS launch may attach, and once a
-                // peer locked the launch, only that same PID may (re)connect. A different
-                // process — a second desktop, a stray local process — is cut off immediately.
-                if (!String.Equals(exe, peerExecutable, StringComparison.OrdinalIgnoreCase)
-                    || (Interlocked.CompareExchange(ref lockedPid, pid, 0) != 0 && lockedPid != pid)) {
-                    Stage = "peer-rejected";
-                    Emit("peer-rejected " + pid + " " + exe);
-                    return;
+                using var peer = Process.GetProcessById(pid);
+                string exe = peer.MainModule?.FileName ?? "";
+                long started = peer.StartTime.ToFileTimeUtc();
+                // The pipe belongs to one process incarnation, even if Windows recycles a PID.
+                lock (identityLock) {
+                    if (peer.HasExited || !String.Equals(exe, peerExecutable, StringComparison.OrdinalIgnoreCase)
+                        || (lockedPid != 0 && (lockedPid != pid || lockedStart != started))) {
+                        Stage = "peer-rejected";
+                        Emit("peer-rejected " + pid + " " + exe);
+                        return;
+                    }
+                    lockedPid = pid;
+                    lockedStart = started;
                 }
                 PeerPid = pid;
                 Stage = "waiting-for-service";
                 PeerArrived.Set();
-                Emit("peer " + pid + " " + exe);
+                Emit("peer " + pid + " " + started + " " + exe);
                 // Wait for the launcher to confirm the service identity before opening the relay.
                 await enabled.Task.WaitAsync(cancel.Token);
                 Stage = "service-connect";
@@ -171,11 +174,13 @@ public sealed class SwServiceJob : IDisposable {
 // Exit notification by process handle wait: window close, tray, or a dropped connection are
 // not exits. A missing PID is an immediate exit event, never a silent pass.
 public sealed class SwProcessWatch {
-    public static void Watch(int pid, string label) {
+    public static void Watch(int pid, long started, string label) {
         _ = Task.Run(async () => {
             try {
                 using var p = Process.GetProcessById(pid);
-                if (!p.HasExited) await p.WaitForExitAsync();
+                // Pin the handle before checking creation time so PID reuse cannot extend a launch.
+                _ = p.Handle;
+                if (!p.HasExited && p.StartTime.ToFileTimeUtc() == started) await p.WaitForExitAsync();
             } catch { /* already gone between spawn and watch */ }
             Console.WriteLine(label + "-exited " + pid);
         });

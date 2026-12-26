@@ -110,7 +110,7 @@ node install/install.mjs preview `
 - `--entry-workdir <dir>`：启动链的工作目录。
 - `--codex-exe <path>`：显式指定 Codex 可执行文件。
 - `--codex-home <dir>` 指定已有配置目录。省略时优先使用 `CODEX_HOME`，未设置则使用用户主目录下的 `.codex`。核对预览中的 `codex.codexHome` 和 `codex.exe` 与日常环境相符，安装、桌面和服务会共用这份配置。
-- `--desktop-loopback-proxy` 仅适用于 Windows。若原启动脚本单独给桌面传递本机 HTTP 代理，预览和安装命令都要加这个开关。安装器仅保存开关，启动时再核验桌面身份并读取它唯一的 `--proxy-server=127.0.0.1:<端口>` 或 `--proxy-server=localhost:<端口>`，允许显式 `http://` 前缀。只接受无凭据的本地 HTTP 代理。服务进程的 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY` 使用该地址，`NO_PROXY` 为 `127.0.0.1,localhost,::1`。缺失、重复、无法核验或形态不符时拒绝启动服务。
+- `--desktop-loopback-proxy` 仅适用于 Windows。若原启动脚本单独给桌面传递本机 HTTP 代理，预览和安装命令都要加这个开关。安装器仅保存开关，启动时先核验桌面主进程，再从主进程读取唯一的 `--proxy-server=127.0.0.1:<端口>` 或 `--proxy-server=localhost:<端口>`，允许显式 `http://` 前缀。只接受无凭据的本地 HTTP 代理。服务进程的 `HTTP_PROXY`、`HTTPS_PROXY` 和 `ALL_PROXY` 使用该地址，`NO_PROXY` 为 `127.0.0.1,localhost,::1`。缺失、重复、无法核验或形态不符时拒绝启动服务。
 
 默认情况下桌面启动链和服务继承共同父进程的代理环境。启动脚本在子进程内的改动无法传回父进程。无法确认原代理策略时停下核对，不要绕过网络检查，也不要把代理值或凭据写进 `--entry-chain`。
 
@@ -162,7 +162,7 @@ node install/install.mjs install `
 
 - **幂等重装**沿用原启动策略并校验 `app/` 树、修复缺失的自建入口和复验注册。更换配置目录、CLI 或代理模式请重新审阅安装方案，重装无法就地改绑。重装遇到用户改动或陌生文件时会拒绝，清理前先按第 1 节核对。
 - **不同版本**：如果 `<root>` 已装有另一份构建，`install` 会拒绝并提示改走 `upgrade`。
-- **插件注册状态检查**：运行 `codex plugin list --json`，确认 `codex-superworker@superworker-local` 为 `installed=true, enabled=true`。如果安装了自定义 `--codex-home`，查询时带上相同的 `CODEX_HOME`。
+- **插件注册状态检查**：运行 `codex plugin list --marketplace superworker-local --json`，确认 `codex-superworker@superworker-local` 为 `installed=true, enabled=true`。如果安装了自定义 `--codex-home`，查询时带上相同的 `CODEX_HOME`。
 
 ## 7. 启动、重复点击与完整退出影响
 
@@ -173,7 +173,7 @@ node install/install.mjs install `
 3. **普通入口仍可用**：普通入口继续保留规划与 DSH 能力，以及桌面原生 `codex_app` 工具；但如果从普通入口请求本机桌面派单，无法接入共享启动器。不要在普通桌面已经运行时启动共享入口——存在冲突时会拒绝并保持原状，不会自动关闭你的桌面。
 4. **生命周期与完整退出的影响**：
    - 最小化、关窗但留在托盘、连接短暂断开、派发端退出或 MCP 重启，都**不会**结束本次共享服务。
-   - **桌面短暂掉线**（`desktop-lost`）时暂停新派单，仅允许原桌面（同一 PID）重连后恢复。
+   - **桌面短暂掉线**（`desktop-lost`）时暂停新派单，仅允许原连接进程重连后恢复。Windows 上负责连接的 Electron 子进程退出时，服务会保留到桌面主进程退出。若连接进程已经更换，请在保存工作后完整退出再重开共享入口。
    - **桥或服务先异常退出**（`faulted`）时停止新派单，不会自动重启或补发，必须重新打开桌面。
    - **桌面主进程真正退出**时，启动器会立即回收本次专属服务、连接桥、私有目录与锁。**这可能会打断正在执行的任务**；再次打开会创建全新的服务实例（新 `launchId` / epoch，旧确认全部作废），重开后只能按可用历史核对，不能保证原任务仍在运行。
    - **升级、卸载或恢复原入口**统一等桌面完全退出后再进行。
@@ -262,7 +262,7 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
 
 ### 8.4 验收信号（分开看，不要混为一谈）
 
-1. **安装可用**：`install-manifest.json` 存在，`codex plugin list --json` 显示 `codex-superworker@superworker-local` 已安装启用。
+1. **安装可用**：`install-manifest.json` 存在，`codex plugin list --marketplace superworker-local --json` 显示 `codex-superworker@superworker-local` 已安装启用。
 2. **入口可用**：诊断 `entry` 项为 `shared-service-available`（表示启动器活着且记录了已校验的桌面 PID，**不宣称窗口可见**）。
 3. **连接已建立**：诊断 `connection` 项为 `shared-service-available`（真实经 per-client proxy 桥接入，钉死 `codexHome` 并通过 `server/diagnostics` 核对服务 PID）。
 4. **聊天可见**：诊断 `visibility` **永远是 `unverified`**；必须由用户在桌面侧栏亲眼确认，才算通过。
@@ -291,7 +291,7 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
      ```
 
    - 如果 `recover` 返回 `action: "refused"`（无法解释的文件系统状态）或警告存在无 journal 的陌生 `staging-*` / `app-backup-*`：立刻停手，原样交给用户人工检查，不要强删。**注意：`recover` 返回拒绝态（`ok: false, action: "refused"`）时 CLI 进程退出码仍为 `0`**，务必检查 `--json` 输出中的 `ok` 与 `action` 字段，切勿只看退出码 `0` 判断恢复成功。
-   - 如果换装完成但插件注册刷新失败，台账会把注册标为 `pending`。修复原 Codex CLI 后，使用同一个新版发布件和原安装参数重新运行 `install`，包括原有的 `--desktop-loopback-proxy` 选择。核对 `registration.state` 为 `registered`，再用 `codex plugin list --json` 确认插件已启用。重装即使仍为 `pending` 也可能返回退出码 `0`。
+   - 如果换装完成但插件注册刷新失败，台账会把注册标为 `pending`。修复原 Codex CLI 后，使用同一个新版发布件和原安装参数重新运行 `install`，包括原有的 `--desktop-loopback-proxy` 选择。核对 `registration.state` 为 `registered`，再用 `codex plugin list --marketplace superworker-local --json` 确认插件已启用。重装即使仍为 `pending` 也可能返回退出码 `0`。
 3. 升级完成后，重新打开共享入口并按第 8 节重跑诊断（注意：若新版本变更了 `codex-cli` 或 `codex-app-tools` 版本，需按第 2 节重新核验兼容性）。
 
 ## 10. 卸载与恢复日常使用
@@ -311,7 +311,7 @@ SuperWorker environment diagnosis — win32 @ <临时样例目录>
    - 如果插件或市场移除无法确认（`registration-left`），**产品根会保留不删**以防产生悬挂注册。请先从报错文本（`--json` 的 `error` 字段；CLI 无独立 `manualCommand` 顶层键）给出的手动移除命令中执行，移除插件（及市场）后再重跑 `uninstall`。
 3. **恢复原入口核对**：卸载完成后，请用户用原来的日常桌面入口打开 Codex，确认：
    - 原入口快捷方式/应用包本身未被改动；
-   - `codex plugin list --json` 中不再有 `codex-superworker@superworker-local`；
+   - `codex plugin list --marketplace superworker-local --json` 中不再有 `codex-superworker@superworker-local`；
    - 日常规划、DSH 和桌面原生工具照常工作。
 
 ## 11. 维护者与排查延伸文档

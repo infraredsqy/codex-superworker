@@ -34,6 +34,8 @@ import { parseDesktopExec } from '../../launcher/platforms/posix.mjs'
 import { POINTER_NAME } from '../../launcher/desktop-launcher.mjs'
 import { cleanupKept, kept, makeFakeCodex, makeIso, packArtifact, sha256File, writeSampleDarwinBundle, writeSampleLinuxEntry } from './helpers/install-fixtures.mjs'
 
+const pluginVersion = JSON.parse(readFileSync(new URL('../../plugin.json', import.meta.url), 'utf8')).version
+
 function makeFakeWinShell() {
   const links = new Map()
   const quoted = (command) => [...command.matchAll(/'((?:[^']|'')*)'/g)].map((match) => match[1].replace(/''/g, "'"))
@@ -99,7 +101,7 @@ after(() => {
 test('verifyArtifact: a clean artifact is accepted with its identity; non-artifacts refuse', async () => {
   const good = verifyArtifact(artifact)
   assert.equal(good.ok, true, good.reason)
-  assert.equal(good.version, '0.1.0')
+  assert.equal(good.version, pluginVersion)
   assert.equal(typeof good.digest, 'string')
   assert.ok(good.files['launcher/desktop-launcher.mjs'])
   assert.ok(good.files['install/install.mjs'])
@@ -150,7 +152,7 @@ test('preview writes nothing anywhere and names the concrete blocking reasons', 
     platform: 'linux',
   })
   assert.equal(preview.artifact.ok, true)
-  assert.equal(preview.artifact.version, '0.1.0')
+  assert.equal(preview.artifact.version, pluginVersion)
   assert.equal(preview.entryValidation.ok, true, preview.entryValidation.reason)
   const refusalText = preview.wouldRefuse.join('\n')
   assert.match(refusalText, /Codex home directory does not exist yet/)
@@ -236,7 +238,7 @@ test('fresh install lays out the root, validates the original entry, records own
   assert.equal(result.action, 'installed')
 
   const manifest = readInstallManifest(iso.root)
-  assert.equal(manifest.version, '0.1.0')
+  assert.equal(manifest.version, pluginVersion)
   assert.equal(manifest.artifactDigest, artifactDigest)
   assert.equal(manifest.codexHome, iso.codexHome)
   assert.equal(manifest.registration.state, 'registered')
@@ -408,7 +410,7 @@ test('upgrade switches after the staged copy verifies and re-registers the new b
   const callsBefore = fake.calls.length
   const upgraded = await upgradeProduct({ from: artifactV2, root: iso.root, codexExe: 'fake-codex', env: { HOME: iso.home, XDG_DATA_HOME: iso.dataHome }, platform: 'linux', runCodex: fake.runner })
   assert.equal(upgraded.ok, true)
-  assert.deepEqual([upgraded.from, upgraded.to], ['0.1.0', '9.8.8-next'])
+  assert.deepEqual([upgraded.from, upgraded.to], [pluginVersion, '9.8.8-next'])
   const manifest = readInstallManifest(iso.root)
   assert.equal(manifest.version, '9.8.8-next')
   assert.equal(manifest.artifactDigest, artifactV2Digest)
@@ -446,7 +448,7 @@ test('upgrade names user-modified app content before switching; --purge-drift co
     (error) => error.code === 'app-drift' && /mcp\.json/.test(error.message) && /--purge-drift/.test(error.message),
   )
   // Nothing was switched: the old build is still active, no journal/staging/backup appeared.
-  assert.equal(readInstallManifest(iso.root).version, '0.1.0')
+  assert.equal(readInstallManifest(iso.root).version, pluginVersion)
   assert.equal(existsSync(join(iso.root, APP_DIR, 'plugin.json')), true)
   assert.equal(existsSync(join(iso.root, JOURNAL_NAME)), false)
   assert.equal(readdirSync(iso.root).filter((name) => name.startsWith('staging-') || name.startsWith('app-backup-')).length, 0)
@@ -590,7 +592,7 @@ test('uninstall after upgrade keeps working and reinstall after uninstall succee
   const again = await installProduct(options)
   assert.equal(again.ok, true)
   assert.equal(again.action, 'installed')
-  assert.equal(readInstallManifest(iso.root).version, '0.1.0')
+  assert.equal(readInstallManifest(iso.root).version, pluginVersion)
 })
 
 test('uninstall keeps a user-modified recorded entry and reports the remaining references', async () => {
@@ -671,6 +673,39 @@ test('a failed registration marks pending, keeps the product, and the next insta
   assert.equal(repaired.ok, true)
   assert.equal(repaired.action, 'already-installed')
   assert.equal(readInstallManifest(iso.root).registration.state, 'registered')
+})
+
+test('a local marketplace list timeout preserves ownership through repair and uninstall', async () => {
+  for (const marketPreAdded of [false, true]) {
+    const iso = makeIso('local-list')
+    const cli = makeFakeCodex({ marketPreAdded })
+    let timedOut = false
+    const runCodex = (call) => {
+      if (call.args[0] === 'plugin' && call.args[1] === 'list') {
+        assert.deepEqual(call.args, ['plugin', 'list', '--marketplace', 'superworker-local', '--json'])
+        if (!timedOut) {
+          timedOut = true
+          return { status: null, error: 'ETIMEDOUT' }
+        }
+      }
+      return cli.runner(call)
+    }
+    const options = {
+      from: artifact, root: iso.root, entryShortcut: writeSampleLinuxEntry(iso), codexHome: iso.codexHome,
+      codexExe: 'fake-codex', platform: 'linux', runCodex,
+      env: { HOME: iso.home, USERPROFILE: iso.home, XDG_DATA_HOME: iso.dataHome },
+    }
+    await assert.rejects(() => installProduct(options), { code: 'registration-pending' })
+    const pending = readInstallManifest(iso.root).registration
+    assert.match(pending.reason, /ETIMEDOUT/)
+    assert.equal(pending.marketplaceOwned, !marketPreAdded)
+    const repaired = await installProduct(options)
+    assert.equal(repaired.registration.state, 'registered')
+    assert.equal(repaired.registration.reason, undefined)
+    assert.equal(repaired.registration.marketplaceOwned, !marketPreAdded)
+    await uninstallProduct(options)
+    assert.equal(cli.state.marketRemoved, !marketPreAdded)
+  }
 })
 
 test('entry refusals pass through verbatim from the launcher\u2019s own checks (never bypassed)', async () => {

@@ -28,7 +28,7 @@ import {
   newLaunchId, probeExeVersion, serializeRecord, serviceCommand,
 } from '../../launcher/platforms/common.mjs'
 import {
-  desktopLoopbackProxy, loopbackProxyEnv, createLaunchDir as win32CreateLaunchDir, locateEntry as win32LocateEntry,
+  resolveDesktopProcess, loopbackProxyEnv, createLaunchDir as win32CreateLaunchDir, locateEntry as win32LocateEntry,
   openBridge as win32OpenBridge, splitQuotedArgs, watchHelperReady as win32WatchHelperReady,
 } from '../../launcher/platforms/win32.mjs'
 import { parseDesktopEntryFile, parseDesktopExec } from '../../launcher/platforms/posix.mjs'
@@ -477,7 +477,7 @@ test('installation binding: refuse stale launches, changed desktops and path sub
     })
     record.state = 'open'
     record.service.pid = process.pid
-    record.desktop = { pid: process.pid, connectionId: launchId }
+    record.desktop = { pid: process.pid, peerPid: process.pid, connectionId: launchId }
     const publish = patch => writeFileSync(join(dir, RECORD_NAME), serializeRecord({ ...record, ...patch }))
     publish({})
     const current = inspectInstalledLaunch(binding)
@@ -486,11 +486,14 @@ test('installation binding: refuse stale launches, changed desktops and path sub
       { endpoints: { sockPath: join(root, 'rpc.sock') } },
       { codexHome: dir }, { launcherPid: -1 },
       { desktop: { ...record.desktop, pid: -1 } },
+      { desktop: { ...record.desktop, peerPid: -1 } },
       { service: { ...record.service, exe: join(root, 'unknown') } },
     ]) {
       publish(patch)
       assert.equal(inspectInstalledLaunch(binding).code, 'launch-mismatch')
     }
+    publish({ desktop: { ...record.desktop, peerPid: process.ppid } })
+    assert.equal(inspectInstalledLaunch(binding, current.identity).code, 'launch-changed')
     publish({ state: 'desktop-lost' })
     assert.equal(inspectInstalledLaunch(binding, current.identity).code, 'desktop-lost')
     publish({ desktop: { ...record.desktop, connectionId: newLaunchId() } })
@@ -511,14 +514,31 @@ test('loopback proxy accepts a single HTTP local endpoint without credentials or
   }
 })
 
-test('Windows loopback proxy is read only from the designated peer and errors omit argument values',
+test('Windows checks process identity before reading the single main-process proxy and never leaks arguments',
   { skip: process.platform !== 'win32' }, async () => {
-    for (const args of [['--proxy-server=127.0.0.1:1'], ['--proxy-server=local.test:42'], ['--proxy-server=localhost:1', '--proxy-server=localhost:2']]) {
+    const valid = '--proxy-server=127.0.0.1:1'
+    for (const args of [[valid], ['--proxy-server=local.test:42'], [valid, '--proxy-server=localhost:2'],
+      ['--type=renderer', valid], ['--type=utility', '--utility-sub-type=network.mojom.NetworkService', valid],
+      ['--type=utility', '--utility-sub-type=node.mojom.NodeService', valid]]) {
+      const launchAfter = Date.now()
       const peer = spawn(process.execPath, ['-e', 'setInterval(() => {}, 20000)', '--', ...args], { windowsHide: true, stdio: 'ignore' })
       try {
         await once(peer, 'spawn')
-        if (args[0].endsWith('127.0.0.1:1')) assert.equal(desktopLoopbackProxy(peer.pid).HTTP_PROXY, 'http://127.0.0.1:1')
-        else assert.throws(() => desktopLoopbackProxy(peer.pid), error => /cannot verify/.test(error.message) && !error.message.includes('local.test'))
+        const time = spawnSync('pwsh', ['-NoProfile', '-Command', `(Get-Process -Id ${peer.pid}).StartTime.ToFileTimeUtc()`],
+          { encoding: 'utf8', windowsHide: true })
+        assert.equal(time.status, 0)
+        const spec = { peerPid: peer.pid, peerStart: time.stdout.trim(), executablePath: process.execPath, launchAfter, requireLoopback: true }
+        const lookup = overrides => resolveDesktopProcess({ ...spec, ...overrides })
+        if (args.length === 1 && args[0] === valid) {
+          assert.equal(lookup().proxy.HTTP_PROXY, 'http://127.0.0.1:1')
+          assert.equal(lookup({ requireLoopback: false }).proxy, null)
+          for (const mismatch of [{ peerStart: String(BigInt(spec.peerStart) + 1n) },
+            { executablePath: process.execPath + '.other' }, { launchAfter: Date.now() + 60000 }]) {
+            assert.throws(() => lookup(mismatch), /cannot verify/)
+          }
+        } else {
+          assert.throws(() => lookup(), error => /cannot verify/.test(error.message) && !/local.test|127\.0\.0\.1/.test(error.message))
+        }
       } finally { peer.kill() }
     }
   })

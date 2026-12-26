@@ -37,7 +37,7 @@
 
 单一 `superworker` 工具就是这条链的公共入口：`dispatch <cycle>` 带 `authorize` 载荷（`{ "node": "<节点 id>" }`，点名恰好一个已认领节点）时，入口以 `createDshExecutor` 为工作区构建执行器（`workspaceRoot` 解析到 cwd 的主树根、审计文件固定在 `<主树>/.superworker/meta/dsh-dispatch-audit.jsonl`），把它交给随包引擎的 conductor，由引擎完成认领占位、落材、宿主/选型解析，最后由本适配器对门牌发出唯一的 `/open`。一次授权只覆盖点名的一个节点；`hold` 负责认领，`--dry-run` 预演与真实派发同门同判，缺选型（宿主未选或尚未选到 `dsh`）在认领前拒绝，门牌要求显式模型而模型空缺在发单前拒绝。
 
-**双通道路由**（节点⑤起）：入口交给引擎的是一个按请求宿主词分流的路由执行器——`dsh` 走本适配器，`codex`（驱动宿主）走桌面交付执行器（`mcp/desktop/executor.mjs`，两步桌面交付，见 [desktop-session.md](desktop-session.md) 的「桌面交付接线」节）；其余宿主在预览门就被拒绝，引擎不会拿到。两条通道共享同一套授权语义：一次授权一个节点、回执只是接单、回执不明保持待核对、绝不自动重发。DSH 通道的边界不受影响：`--visible` 属于桌面通道，出现在 dsh 路由的派发行上会被点名拒绝。
+**按宿主路由**：入口交给引擎的是一个按请求宿主词分流的路由执行器——`dsh` 走本适配器，`antigravity` 走 [Antigravity 本机门牌](antigravity-dispatch.md)，`codex`（驱动宿主）走桌面交付执行器（`mcp/desktop/executor.mjs`，两步桌面交付，见 [desktop-session.md](desktop-session.md) 的「桌面交付接线」节）；其余宿主在预览门就被拒绝，引擎不会拿到。三个宿主共享同一套授权语义：一次授权一个节点、回执只是接单、回执不明保持待核对、绝不自动重发。DSH 通道的边界不受影响：`--visible` 属于桌面通道，出现在 dsh 路由的派发行上会被点名拒绝。
 
 ```js
 // 入口内的实际接线（mcp/superworker-mcp.mjs，授权派发分支）：

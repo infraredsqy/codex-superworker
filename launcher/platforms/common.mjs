@@ -133,7 +133,7 @@ export function initialLaunchRecord({ launchId, launcherPid, platform, codexHome
     codexHome: resolve(codexHome),
     endpoints: { sockPath, ...service?.endpoints },
     service: { exe: resolve(service.exe), version: service.version ?? null, pid: null, startedAt: null },
-    desktop: { pid: null, exe: null, connectedAt: null, disconnectedAt: null },
+    desktop: { pid: null, peerPid: null, exe: null, connectedAt: null, disconnectedAt: null },
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   }

@@ -399,27 +399,26 @@ export function registerPlugin({ exe, appDir, codexHome, env = process.env, runC
   if (marketParsed?.marketplaceName !== MARKETPLACE) {
     return { ok: false, step: 'marketplace-add', reason: `the marketplace registered under an unexpected name: ${JSON.stringify(marketParsed?.marketplaceName ?? null)} (expected ${MARKETPLACE})` }
   }
+  // Retain the CLI's ownership evidence even if plugin add or verification fails.
+  // A retry will see an existing marketplace regardless of who originally added it.
+  const marketplaceOwned = marketParsed.alreadyAdded === false
   const install = runCodex({ exe, args: ['plugin', 'add', PLUGIN_ID, '--json'], env: childEnv })
   if (install.status !== 0) {
-    return { ok: false, step: 'plugin-add', reason: `codex plugin add failed (exit ${install.status}): ${excerpt(install.stderr || install.stdout || install.error)}` }
+    return { ok: false, marketplaceOwned, step: 'plugin-add', reason: `codex plugin add failed (exit ${install.status}): ${excerpt(install.stderr || install.stdout || install.error)}` }
   }
   const installParsed = parseCliJson(install.stdout)
   if (installParsed?.pluginId !== PLUGIN_ID) {
-    return { ok: false, step: 'plugin-add', reason: `codex plugin add returned an unexpected plugin id: ${JSON.stringify(installParsed?.pluginId ?? null)} (expected ${PLUGIN_ID})` }
+    return { ok: false, marketplaceOwned, step: 'plugin-add', reason: `codex plugin add returned an unexpected plugin id: ${JSON.stringify(installParsed?.pluginId ?? null)} (expected ${PLUGIN_ID})` }
   }
-  const list = runCodex({ exe, args: ['plugin', 'list', '--json'], env: childEnv })
-  if (list.status !== 0) {
-    return { ok: false, step: 'plugin-list', reason: `codex plugin list failed (exit ${list.status}): ${excerpt(list.stderr || list.stdout || list.error)}` }
-  }
-  const listParsed = parseCliJson(list.stdout)
-  const listed = (Array.isArray(listParsed?.installed) ? listParsed.installed : []).find((entry) => entry?.pluginId === PLUGIN_ID)
-  if (listed?.installed !== true || listed?.enabled !== true) {
-    return { ok: false, step: 'plugin-list', reason: `the plugin is not installed+enabled in codex plugin list: ${JSON.stringify(listed ?? null)}` }
+  const listed = listRegistered({ exe, codexHome, env, runCodex })
+  if (!listed.ok || !listed.installed || !listed.enabled) {
+    return { ok: false, marketplaceOwned, step: 'plugin-list', reason: listed.reason ?? `the plugin is not installed+enabled in codex plugin list: ${JSON.stringify(listed)}` }
   }
   log(`[install] plugin registered: ${PLUGIN_ID} v${listed.version ?? installParsed?.version ?? '?'} (marketplace alreadyAdded=${marketParsed.alreadyAdded === true})`)
   return {
     ok: true,
     state: 'registered',
+    marketplaceOwned,
     marketplaceName: marketParsed.marketplaceName,
     alreadyAdded: marketParsed.alreadyAdded === true,
     pluginId: installParsed.pluginId,
@@ -477,10 +476,12 @@ export function unregisterPlugin({ exe, codexHome, env = process.env, runCodex =
 }
 
 function listRegistered({ exe, codexHome, env = process.env, runCodex = defaultRunCodex }) {
-  const list = runCodex({ exe, args: ['plugin', 'list', '--json'], env: registrationEnv(env, codexHome) })
+  // An unfiltered list waits for unrelated remote marketplaces, even for a local install.
+  const list = runCodex({ exe, args: ['plugin', 'list', '--marketplace', MARKETPLACE, '--json'], env: registrationEnv(env, codexHome) })
   if (list.status !== 0) return { ok: false, reason: `codex plugin list failed (exit ${list.status}): ${excerpt(list.stderr || list.stdout || list.error)}` }
   const parsed = parseCliJson(list.stdout)
-  const listed = (Array.isArray(parsed?.installed) ? parsed.installed : []).find((entry) => entry?.pluginId === PLUGIN_ID)
+  if (!Array.isArray(parsed?.installed)) return { ok: false, reason: 'codex plugin list returned no installed array' }
+  const listed = parsed.installed.find((entry) => entry?.pluginId === PLUGIN_ID)
   return { ok: true, installed: listed?.installed === true, enabled: listed?.enabled === true, version: listed?.version ?? null }
 }
 
@@ -519,10 +520,11 @@ async function refreshRegistration({ manifest, root, env, runCodex, log }) {
     return { ...registration, state: 'pending', reason: `could not resolve the codex executable for registration: ${error.message}` }
   }
   const result = registerPlugin({ exe, appDir: join(root, APP_DIR), codexHome: manifest.codexHome, env, runCodex, log })
+  const marketplaceOwned = registration.marketplaceOwned ?? result.marketplaceOwned
   if (!result.ok) {
-    return { ...registration, codexExe: exe, state: 'pending', reason: result.reason }
+    return { ...registration, codexExe: exe, marketplaceOwned, state: 'pending', reason: result.reason }
   }
-  return { ...registration, codexExe: exe, state: result.state, marketplaceName: result.marketplaceName, alreadyAdded: result.alreadyAdded, pluginId: result.pluginId, version: result.version, installedPath: result.installedPath }
+  return { codexExe: exe, state: result.state, marketplaceOwned, marketplaceName: result.marketplaceName, alreadyAdded: result.alreadyAdded, pluginId: result.pluginId, version: result.version, installedPath: result.installedPath }
 }
 
 // Older installs had neither the service executable nor shortcut expectations in launcher.json.
@@ -848,7 +850,7 @@ export async function previewInstall({
     home.ok ? `the Codex plugin is registered into ${home.codexHome} (marketplace ${MARKETPLACE} + plugin ${PLUGIN_ID})` : 'the Codex plugin registration is blocked (see wouldRefuse)',
   )
   if (desktopLoopbackProxy) {
-    preview.permissions.push('the service will use only the verified Windows desktop peer’s single HTTP loopback --proxy-server value; missing or ambiguous values block startup. No proxy value is saved.')
+    preview.permissions.push('the service will use only the verified Windows desktop main process’s single HTTP loopback --proxy-server value; missing or ambiguous values block startup. No proxy value is saved.')
   }
   try {
     preview.currentReferences = entryPlatform.scanEntries({ env, root: rootPath, shell })
@@ -1011,8 +1013,8 @@ export async function installProduct({
     entry: located,
     entries: [entryRecord],
     registration: registration.ok
-      ? { codexExe: resolvedCodexExe, state: registration.state, marketplaceOwned: registration.alreadyAdded !== true, marketplaceName: registration.marketplaceName, alreadyAdded: registration.alreadyAdded, pluginId: registration.pluginId, version: registration.version, installedPath: registration.installedPath }
-      : { codexExe: resolvedCodexExe, state: 'pending', reason: registration.reason },
+      ? { codexExe: resolvedCodexExe, state: registration.state, marketplaceOwned: registration.marketplaceOwned, marketplaceName: registration.marketplaceName, alreadyAdded: registration.alreadyAdded, pluginId: registration.pluginId, version: registration.version, installedPath: registration.installedPath }
+      : { codexExe: resolvedCodexExe, marketplaceOwned: registration.marketplaceOwned, state: 'pending', reason: registration.reason },
   }
   writeInstallManifest(rootPath, manifest)
   if (!registration.ok) {
@@ -1308,7 +1310,7 @@ install / preview:
   --entry-chain <json>       original entry as a custom chain (JSON array of command parts)
   --entry-exe <path>         the desktop executable (always required; validates the pipe peer)
   --entry-workdir <dir>      working directory for the launch chain
-  --desktop-loopback-proxy   Windows only: require a single HTTP loopback proxy on the verified desktop peer
+  --desktop-loopback-proxy   Windows only: require a single HTTP loopback proxy on the verified desktop main process
   --codex-exe <path>         codex executable (default: resolved from PATH / the Codex install)
   --codex-home <dir>         existing Codex home (default: CODEX_HOME or .codex under the user profile)
 uninstall:

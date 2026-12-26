@@ -90,6 +90,7 @@ export class DesktopLauncher {
     this._chain = null
     this._service = null
     this._serviceEnv = null
+    this._peerPid = null
     this._desktopPid = null
     this._linked = false
     this._faulted = false
@@ -216,10 +217,19 @@ export class DesktopLauncher {
       })
       this._chain = this.#spawnChain(platform, chain)
 
-      await this.#awaitDesktopPeer(timeouts.desktopArriveMs)
-      this.#wireDesktopExit(platform)
+      const peer = await this.#awaitDesktopPeer(timeouts.desktopArriveMs)
+      const requireLoopback = this.config.service?.desktopLoopbackProxy === true
+      if (requireLoopback && platform.id !== 'win32') throw new Error('desktop loopback proxy detection requires Windows')
+      const desktop = platform.id === 'win32'
+        ? platform.resolveDesktopProcess({
+            peerPid: peer.pid, peerStart: peer.started, executablePath: located.executablePath,
+            launchAfter: Date.parse(this.record.createdAt), requireLoopback,
+          })
+        : { pid: peer.pid }
+      this._desktopPid = desktop.pid
+      this.#wireDesktopExit(platform, desktop.started)
 
-      await this.#startService(platform, { exe, codexHome, sockPath })
+      await this.#startService(platform, { exe, codexHome, sockPath, proxy: desktop.proxy })
       await this.#confirmServiceIdentity({ exe, codexHome, sockPath, env: this._serviceEnv, timeoutMs: timeouts.serviceReadyMs })
 
       // Identity confirmed: only now does the relay open toward the validated peer.
@@ -229,7 +239,7 @@ export class DesktopLauncher {
       await this.transition('open', null, {
         recordPatch: {
           service: { ...this.record.service, pid: this._service.child.pid, startedAt: new Date().toISOString() },
-          desktop: { ...this.record.desktop, pid: this._desktopPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
+          desktop: { ...this.record.desktop, pid: this._desktopPid, peerPid: this._peerPid, connectionId: this.launchId, connectedAt: new Date().toISOString() },
         },
       })
       return this
@@ -264,11 +274,13 @@ export class DesktopLauncher {
     const rest = space < 0 ? '' : line.slice(space + 1)
     switch (kind) {
       case 'peer': {
-        // The executable path may contain spaces: split off only the pid prefix.
-        const pidSpace = rest.indexOf(' ')
-        this._desktopPid = Number(pidSpace < 0 ? rest : rest.slice(0, pidSpace))
-        const exe = pidSpace < 0 ? '' : rest.slice(pidSpace + 1)
-        this.emit({ type: 'desktop-peer', payload: { pid: this._desktopPid, exe } })
+        // Windows pins a process incarnation. A reconnect never changes the owner.
+        const match = /^(\d+) (?:(\d{17,19}) )?(.+)$/.exec(rest)
+        if (!match) break
+        const [, rawPid, started, exe] = match
+        if (this._peerPid !== null) break
+        this._peerPid = Number(rawPid)
+        this.emit({ type: 'desktop-peer', payload: { pid: this._peerPid, started, exe } })
         break
       }
       case 'connected': {
@@ -323,14 +335,14 @@ export class DesktopLauncher {
     }
   }
 
-  async #awaitDesktopPeer(timeoutMs) {
-    await new Promise((resolvePeer, rejectPeer) => {
+  #awaitDesktopPeer(timeoutMs) {
+    return new Promise((resolvePeer, rejectPeer) => {
       const timer = setTimeout(() => {
         off()
         rejectPeer(Object.assign(new Error(`no desktop peer arrived within ${timeoutMs}ms; no service was started — check the original launch chain output`), { code: 'desktop-timeout' }))
       }, timeoutMs)
       const off = this.onEvent((event) => {
-        if (event.type === 'desktop-peer') { clearTimeout(timer); off(); resolvePeer() }
+        if (event.type === 'desktop-peer') { clearTimeout(timer); off(); resolvePeer(event.payload) }
         if (event.type === 'state' && event.payload.state === 'faulted') {
           clearTimeout(timer)
           off()
@@ -340,22 +352,19 @@ export class DesktopLauncher {
     })
   }
 
-  #wireDesktopExit(platform) {
+  #wireDesktopExit(platform, started) {
     if (platform.id === 'win32') {
-      // The peer pid is the real desktop main process; exit notification comes from the
-      // helper's process-handle wait, so tray and window-close do not end the service.
-      this._bridge.command?.(`watch-desktop ${this._desktopPid}`)
+      // Watch the desktop main process even if its utility drops the connection or exits.
+      this._bridge.command?.(`watch-desktop ${this._desktopPid} ${started}`)
     } else {
       this._chain?.child?.once('exit', () => { void this.#desktopExited() })
     }
   }
 
-  async #startService(platform, { exe, codexHome, sockPath }) {
+  async #startService(platform, { exe, codexHome, sockPath, proxy }) {
     const { exe: serviceExe, args } = serviceCommand({ exe, sockPath })
     const env = buildServiceChildEnv({ codexHome, overrides: this.config.service?.env ?? null })
-    if (this.config.service?.desktopLoopbackProxy === true) {
-      if (platform.id !== 'win32') throw new Error('desktop loopback proxy detection requires Windows')
-      const proxy = platform.desktopLoopbackProxy(this._desktopPid)
+    if (proxy) {
       // Windows env keys are case-insensitive but Node deduplicates by spelling at spawn.
       for (const key of Object.keys(env)) if (Object.hasOwn(proxy, key.toUpperCase())) delete env[key]
       Object.assign(env, proxy)

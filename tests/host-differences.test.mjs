@@ -68,9 +68,11 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
   const route = readFileSync(join(REPO_ROOT, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/SKILL.md'), 'utf8')
   assert.match(route, /Codex 本入口只做规划与授权派发，不自动起跑/)
-  assert.match(route, /不得改用命令行、Antigravity 或后台服务代跑/)
+  assert.match(route, /不得改用命令行、其他宿主或后台服务代跑/)
   assert.match(route, /`cycle start`、`cycle add` 与 `advance` 都会被规划入口拒绝/)
   assert.match(route, /单节点交付在第一阶段由用户明确授权开放/)
+  assert.match(route, /hosts --models antigravity/)
+  assert.match(readFileSync(join(REPO_ROOT, 'skills/sw-route/docs/cross-host.md'), 'utf8'), /Antigravity 插件.*不另传 effort/)
   assert.match(route, /两步桌面交付：先建聊天并确认侧栏可见，再加 `--visible` 发送唯一一轮/)
   assert.match(route, /桌面派发节点的收尾（`handoff`\/`settle`）只在该聊天出示交付令牌时经工具放行/)
   assert.match(route, /`hold <node> --cycle <线名>` 认领选中的任务/)
@@ -127,9 +129,9 @@ test('Codex host differences are scripted and keep the start/relay restrictions 
   assert.match(readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/startup.md'), 'utf8'), /不执行上游|均不可执行|本阶段只做只读查询/)
   assert.match(readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/close-and-handoff.md'), 'utf8'), /在本阶段不可执行|本阶段只汇报只读结果/)
   const dshDispatchDoc = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/conduct-dsh-dispatch.md'), 'utf8')
-  assert.match(dshDispatchDoc, /Codex 第一阶段启用的是唯一工具里的\*\*单节点授权派发\*\*，按节点路由的宿主词分两通道/)
+  assert.match(dshDispatchDoc, /Codex 第一阶段启用的是唯一工具里的\*\*单节点授权派发\*\*，按节点路由的宿主词分三通道/)
   assert.match(dshDispatchDoc, /两步桌面交付/)
-  assert.match(dshDispatchDoc, /Sidecar 控制面、宿主接力、`DSH_CONDUCT_SPAWN_DRY_RUN` 演练、面板批量推进——一律不读取、不启用/)
+  assert.match(dshDispatchDoc, /直接调用 Sidecar 控制面、宿主接力、`DSH_CONDUCT_SPAWN_DRY_RUN` 演练、面板批量推进——一律不启用/)
 
   // The remaining actionable lines of the two skills and their directly referenced action docs
   // carry in-place phase-1 qualifiers instead of relying on the first-screen banner alone.
