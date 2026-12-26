@@ -29,7 +29,7 @@ SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superw
 
 三个宿主（DSH、Antigravity、Codex）直接读写同一份 `.superworker/` 台账，统一由随包 `superworker-core` 决定认领、预检、重试、交单、结算与接力。
 
-- **MCP 单一入口**：`superworker` 工具把 Core 的全部词直接透传给 `superworker-core`（含 `init`、`plan`、`dag`、`cycle`、`config`、`node`、`hold`、`dispatch`、`advance`、`handoff`、`settle`、`session`、`instruction`、`issue`、`spark`、`hosts`、`version`、`doctor` 等），不设命令白名单、不设 `authorize` / `delivery` 额外凭证参数，也不做 `settle` 隐式自动接力。执行 `node docs` 辅助词时可直接通过 `docs` 参数写入 `.superworker/nodes/<id>/intention.md` 与 `spec.md`。
+- **MCP 单一入口**：`superworker` 工具把 Core 的全部词直接透传给 `superworker-core`（含 `init`、`plan`、`dag`、`cycle`、`config`、`hold`、`dispatch`、`advance`、`handoff`、`settle`、`session`、`instruction`、`issue`、`spark`、`hosts`、`version`、`doctor` 等），不设命令白名单、不设 `authorize` / `delivery` / `docs` 额外参数，也不做 `settle` 隐式自动接力。
 - **模型与档位（三端对称）**：本机自派发（`host === drivingHost`）允许省略模型与档位，继承宿主默认配置；跨宿主入站门牌默认要求显式模型（可通过配置/环境变量 `SW_CODEX_REQUIRE_EXPLICIT_MODEL` 调整），档位始终可选。
 - **节点生命周期归 Core**：Core 的 `meta/sessions/<node>.json` 记录派发会话信息，Core 的 `started` 标记与 `relay-faults` 负责并发防重与故障留痕；Codex 不再维护平行的影子账本、额外交付令牌或独立恢复命令。
 - **接收其他宿主的工作**：从共享入口打开 Codex 后，DSH 或 Antigravity 可把已认领的 Codex 节点交给共享门牌，Codex 创建聊天并发送首轮。共享 App Server 决定目标工作区的生效权限和审批策略。详见[权限继承](docs/permission-inheritance.md)。
@@ -62,7 +62,7 @@ codex plugin list --marketplace superworker-local --json    # installed=true, en
 
 ## 单一 `superworker` 工具
 
-工具传 `word`、字符串数组 `args` 和绝对工作区 `cwd`；用 `help: true` 查看可用词与帮助。`docs` 仅用于 `node docs` 批量写入节点 `intention.md` / `spec.md`。无 `authorize`、`delivery` 等 Codex 私有参数。
+工具传 `word`、字符串数组 `args` 和绝对工作区 `cwd`；用 `help: true` 查看可用词与帮助。无 `authorize`、`delivery`、`docs` 等 Codex 私有参数。
 
 ## 同步、校验、打包
 
@@ -105,7 +105,7 @@ npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和
 `scripts/pack.mjs` 产物（发布件）目前携带以下安装与运行时文件：
 
 - `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
-- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/planning-writes.mjs` 支持 `node docs`，`mcp/hosts-probe.mjs` 提供宿主发现和模型查询。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
+- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
 - `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件与原样技能、溯源清单）。
 - `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
 - `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover`、Windows 一次性 `--after-exit` / `--reopen-shared` / `--reopen-only` 编排器与三平台入口适配，见 [docs/install.md](docs/install.md)）。
@@ -114,6 +114,6 @@ npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和
 
 以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
 
-- `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/host-adaptation.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包脚本。
+- `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包脚本。
 - `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:desktop`/`test:desktop:lab`/`test:peers`/`test:installed` 脚本。
 - `design/`、`experiments/`：工程设计与兼容性探针实验区，不随发布件分发。

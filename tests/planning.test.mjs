@@ -797,12 +797,13 @@ test('planning writes: line, batch nodes, edges, node documents and selection la
   assert.equal(ideasNow.nodes[freshIds[0]].mode, 'checkpoint', 'row mode landed')
   assert.deepEqual(ideasNow.nodes[freshIds[2]].mode, 'auto')
 
-  // 3. 编制节点意图和规格 through the helper word: exact bytes land under nodes/<id>/.
+  // 3. 编制节点意图和规格 directly on disk under nodes/<id>/.
   const intentionText = '# 意图\n\n用户拍板的目标：把规划写面打通，读回一致。\n'
   const specText = '# 规格\n\n落点：唯一工具；完成判定：拓扑与就绪计划读回一致。\n'
-  const docs = await mcpCall({ word: 'node', args: ['docs'], cwd: root, docs: { [freshIds[0]]: { intention: intentionText, spec: specText } } })
-  assert.equal(docs.isError, false, docs.text)
-  assert.match(docs.text, /node docs: wrote 2 document/)
+  const nodeDocsDir = join(root, '.superworker', 'nodes', freshIds[0])
+  mkdirSync(nodeDocsDir, { recursive: true })
+  writeFileSync(join(nodeDocsDir, 'intention.md'), intentionText)
+  writeFileSync(join(nodeDocsDir, 'spec.md'), specText)
   assert.equal(readFileSync(join(root, '.superworker', 'nodes', freshIds[0], 'intention.md'), 'utf8'), intentionText)
   assert.equal(readFileSync(join(root, '.superworker', 'nodes', freshIds[0], 'spec.md'), 'utf8'), specText)
   const search = await mcpCall({ word: 'dag', args: ['search', '完成判定', '--verbose'], cwd: root })

@@ -1,22 +1,17 @@
 /**
  * The deterministic sync core: read the chosen DSH superworker-core inputs (read-only), copy the
  * engine bundle and plugins, flatten the selected-language skills into Codex plugin `skills/`,
- * rewrite cross-skill links, apply the scripted Codex host adaptations, and return every managed
- * file with a provenance manifest. No timestamps or absolute upstream paths enter the output.
+ * rewrite cross-skill links, and return every managed file with a provenance manifest. No
+ * timestamps or absolute upstream paths enter the output.
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
-import {
-  SUPPORTED_LANGS,
-  bannerFor,
-  insertAfterFrontmatter,
-  patchesFor,
-  readReplacements,
-} from '../host-adaptation.mjs'
+import { fileURLToPath } from 'node:url'
 
-export { SUPPORTED_LANGS }
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
+export const SUPPORTED_LANGS = ['en', 'zh']
 
 export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -173,59 +168,11 @@ function rewriteSkillLinks(vendorFiles, chosen, files, originOf) {
   }
 }
 
-function applyHostAdaptations({ repoRoot, lang, targetRoot, files, originOf }) {
-  const adaptations = new Map()
-  const note = (destKey, id) => {
-    let list = adaptations.get(destKey)
-    if (list === undefined) {
-      list = []
-      adaptations.set(destKey, list)
-    }
-    list.push(id)
-  }
-
-  // Wholly rewritten host-action documents.
-  const replacements = readReplacements(lang, repoRoot)
-  for (const [rel, replacement] of [...replacements.entries()].sort((a, b) => byCodepoint(a[0], b[0]))) {
-    const destKey = `skills/${rel}`
-    if (!files.has(destKey)) {
-      throw new Error(`overlay replacement target is missing from upstream skills: ${destKey} (${replacement.relativeSource})`)
-    }
-    files.set(destKey, Buffer.from(replacement.bytes))
-    note(destKey, `overlay:${replacement.relativeSource}`)
-  }
-
-  // Optional banner on every delivered skill's SKILL.md.
-  const banner = bannerFor(lang)
-  if (banner) {
-    for (const destKey of [...files.keys()].filter((key) => /^skills\/[^/]+\/SKILL\.md$/.test(key)).sort(byCodepoint)) {
-      const updated = insertAfterFrontmatter(files.get(destKey).toString('utf8'), banner, destKey)
-      files.set(destKey, Buffer.from(updated, 'utf8'))
-      note(destKey, 'banner:planning-entry')
-    }
-  }
-
-  // Anchored patches: each anchor must occur exactly once before patching.
-  for (const patch of patchesFor(lang)) {
-    const bytes = files.get(patch.file)
-    if (bytes === undefined) throw new Error(`host adaptation ${patch.id}: target file missing: ${patch.file}`)
-    const text = bytes.toString('utf8')
-    const first = text.indexOf(patch.find)
-    if (first < 0) throw new Error(`host adaptation ${patch.id}: anchor not found in ${patch.file} (upstream text changed?)`)
-    if (text.indexOf(patch.find, first + patch.find.length) >= 0) {
-      throw new Error(`host adaptation ${patch.id}: anchor occurs more than once in ${patch.file}`)
-    }
-    files.set(patch.file, Buffer.from(text.slice(0, first) + patch.replace + text.slice(first + patch.find.length), 'utf8'))
-    note(patch.file, patch.id)
-  }
-  return { adaptations, replacements }
-}
-
 /**
  * Build everything the sync owns for one target root. The returned Map has every expected managed
  * output path (relative to targetRoot) mapped to its bytes, including `sync-manifest.json`.
  */
-export function buildSyncPlan({ repoRoot, targetRoot, upstreamRoot, lang }) {
+export function buildSyncPlan({ targetRoot, upstreamRoot, lang }) {
   if (!SUPPORTED_LANGS.includes(lang)) throw new Error(`unsupported language: ${lang} (expected ${SUPPORTED_LANGS.join(' or ')})`)
   const upstreamAbs = resolve(upstreamRoot)
   const coreDir = join(upstreamAbs, 'packages', 'superworker-core')
@@ -261,17 +208,12 @@ export function buildSyncPlan({ repoRoot, targetRoot, upstreamRoot, lang }) {
   }
   rewriteSkillLinks(vendorFiles, chosen, files, originOf)
 
-  const { adaptations, replacements } = applyHostAdaptations({ repoRoot, lang, targetRoot, files, originOf })
-
   const entries = []
   for (const destKey of [...files.keys()].sort(byCodepoint)) {
     if (!destKey.startsWith('vendor/superworker-core/') && !destKey.startsWith('skills/')) continue
     const bytes = files.get(destKey)
     const source = originOf.get(destKey)
-    const entry = { path: destKey, bytes: bytes.length, sha256: sha256(bytes), kind: source.kind, origin: source.origin }
-    const notes = adaptations.get(destKey)
-    if (notes !== undefined && notes.length > 0) entry.adaptations = notes
-    entries.push(entry)
+    entries.push({ path: destKey, bytes: bytes.length, sha256: sha256(bytes), kind: source.kind, origin: source.origin })
   }
 
   const manifest = {
@@ -283,17 +225,6 @@ export function buildSyncPlan({ repoRoot, targetRoot, upstreamRoot, lang }) {
       version: typeof pkg.version === 'string' ? pkg.version : '',
       commit: upstreamCommit(upstreamAbs),
       corePath: 'packages/superworker-core',
-    },
-    overlays: {
-      script: {
-        path: 'scripts/host-adaptation.mjs',
-        sha256: sha256(readFileSync(join(repoRoot, 'scripts', 'host-adaptation.mjs'))),
-      },
-      replacements: [...replacements.entries()].sort((a, b) => byCodepoint(a[0], b[0])).map(([rel, replacement]) => ({
-        path: replacement.relativeSource,
-        target: `skills/${rel}`,
-        sha256: sha256(replacement.bytes),
-      })),
     },
     skills: chosen.map((entry) => ({ method: entry.method, plugin: entry.plugin, lang: entry.lang })),
     files: entries,

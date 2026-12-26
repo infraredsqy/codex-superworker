@@ -73,7 +73,7 @@ test('the generated route and conduct guides match upstream verbatim', () => {
   assert.match(conduct, /advance --cycle/)
   const state = readFileSync(join(REPO_ROOT, 'skills/sw-conduct/docs/conduct-state.md'), 'utf8')
   assert.match(state, /cycle retry/)
-  assert.equal(manifest.overlays.replacements.length, 0)
+  assert.equal(manifest.overlays, undefined)
 })
 
 test('complete activation guides ship verbatim with the vendored plugins and their declared paths exist', () => {

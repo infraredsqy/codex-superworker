@@ -4,9 +4,7 @@
 
 ## 技能同步
 
-技能（`skills/`）直接从同语言的上游 `dsh-superworker` 原样同步，不插入宿主覆盖横幅，也不通过 `overlays/` 或文本补丁改写 `sw-route` / `sw-conduct` 等上游行为语义。执行聊天按上游 `sw-conduct` 完成任务、提交 `handoff`、`settle`、清理提交以及显式调用 `advance` 推进下一棒。
-
-`scripts/host-adaptation.mjs` 保留为空适配清单，以维持同步与校验流水线（`sync.mjs` / `verify.mjs`）结构简单一致。
+技能（`skills/`）直接通过 `scripts/sync.mjs` 从同语言的上游 `dsh-superworker` 原样同步，不插入宿主覆盖横幅，也不改写 `sw-route` / `sw-conduct` 等上游行为语义。执行聊天按上游 `sw-conduct` 完成任务、提交 `handoff`、`settle`、清理提交以及显式调用 `advance` 推进下一棒。
 
 ## 跨宿主差异
 

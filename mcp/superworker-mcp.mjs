@@ -4,7 +4,7 @@
  *
  * A thin shell mirroring `antigravity-superworker/mcp/superworker-mcp.mjs`: every Core word is
  * forwarded straight to `engine.answer(argv, io)` with Codex's unified host executor (`codex`,
- * `dsh`, `antigravity`). The only plugin-local helper word is `node docs`.
+ * `dsh`, `antigravity`).
  */
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
@@ -15,7 +15,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createHostExecutor } from './cycle-advance.mjs'
 import { gitMainRootOf } from './desktop/executor.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
-import { nodeHelpText, runNodeDocs } from './planning-writes.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(MODULE_DIR, '..')
@@ -45,11 +44,6 @@ const INPUT_SCHEMA = {
       type: 'string',
       description: 'Absolute path to the active workspace root (required for workspace-scoped commands).',
     },
-    docs: {
-      type: 'object',
-      description: 'Optional helper payload for word:"node", args:["docs"]: node id -> { "intention"?, "spec"? }.',
-      additionalProperties: { type: 'object' },
-    },
   },
   additionalProperties: false,
 }
@@ -75,8 +69,8 @@ export function validateToolArguments(raw) {
   const value = objectOf(raw)
   if (value === null) return { ok: false, error: 'superworker arguments must be a JSON object' }
   for (const key of Object.keys(value)) {
-    if (!['word', 'args', 'help', 'cwd', 'docs'].includes(key)) {
-      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd, docs)` }
+    if (!['word', 'args', 'help', 'cwd'].includes(key)) {
+      return { ok: false, error: `unknown superworker argument "${key}" (allowed: word, args, help, cwd)` }
     }
   }
   const out = {}
@@ -102,11 +96,6 @@ export function validateToolArguments(raw) {
   }
   if (out.args !== undefined && out.args.length > 0 && out.word === undefined) {
     return { ok: false, error: 'args were given without word' }
-  }
-  if (value.docs !== undefined) {
-    const payload = objectOf(value.docs)
-    if (payload === null) return { ok: false, error: 'docs must be a JSON object mapping node ids to { intention?, spec? }' }
-    out.docs = payload
   }
   return { ok: true, value: out }
 }
@@ -245,18 +234,6 @@ export function createMcpHandler({
     const helpOnly = isHelpOnly(args, argv)
     const metadata = await metadataPromise
     const chosenLanguage = language ?? metadata.language
-
-    if (argv[0] === 'node') {
-      if (helpOnly) return { content: [{ type: 'text', text: nodeHelpText(chosenLanguage) }] }
-      if (argv[1] !== 'docs') return toolError(`unknown node sub-verb "${argv[1] ?? ''}" (expected "node docs")`)
-      const dir = validateAbsoluteDirectory(args.cwd)
-      if (!dir.ok) return toolError(dir.error)
-      const projectRoot = resolveLedgerRoot(dir.path)
-      const written = runNodeDocs({ projectRoot, docs: args.docs })
-      return written.ok ? { content: [{ type: 'text', text: written.text }] } : toolError(written.error)
-    }
-
-    if (args.docs !== undefined) return toolError('docs is only supported for word:"node", args:["docs"]')
 
     const noCwdNeeded = helpOnly || CWD_FREE_WORDS.has(argv[0])
     let threadCwd

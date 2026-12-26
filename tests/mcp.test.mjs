@@ -56,7 +56,7 @@ test('tools/list exposes a clean symmetric tool schema without authorize or deli
   assert.equal(tool.inputSchema.properties.delivery, undefined)
   assert.ok(tool.inputSchema.properties.word)
   assert.ok(tool.inputSchema.properties.cwd)
-  assert.ok(tool.inputSchema.properties.docs)
+  assert.equal(tool.inputSchema.properties.docs, undefined)
 })
 
 test('MCP forwards full Core command surface with no allowlist, no authorize, and no implicit relay on settle', async (t) => {
@@ -80,11 +80,6 @@ test('MCP forwards full Core command surface with no allowlist, no authorize, an
   // dag update & approve (previously blocked by allowlist!)
   res = await fx.call({ cwd: fx.root, word: 'dag', args: ['update', n1, '--title', 'First task updated'] })
   assert.ok(!res.isError, res.content[0].text)
-
-  // node docs helper works without arbitrary held/walked refusal
-  res = await fx.call({ cwd: fx.root, word: 'node', args: ['docs'], docs: { [n1]: { spec: '# Spec\n' } } })
-  assert.ok(!res.isError, res.content[0].text)
-  assert.equal(existsSync(join(fx.root, '.superworker', 'nodes', n1, 'spec.md')), true)
 
   // cycle start, config set/unset, instruction add, issue list
   res = await fx.call({ cwd: fx.root, word: 'cycle', args: ['start', 'c1', '--nodes', `${n1},${n2}`] })
@@ -122,7 +117,7 @@ test('MCP forwards full Core command surface with no allowlist, no authorize, an
   assert.ok(!res.isError, res.content[0].text)
 })
 
-test('MCP rejects removed authorize and delivery fields cleanly', async (t) => {
+test('MCP rejects removed authorize, delivery, and docs fields cleanly', async (t) => {
   const fx = await makeWorkspace(t)
   const r1 = await fx.call({ cwd: fx.root, word: 'plan', authorize: { cycle: 'c1' } })
   assert.equal(r1.isError, true)
@@ -130,4 +125,7 @@ test('MCP rejects removed authorize and delivery fields cleanly', async (t) => {
   const r2 = await fx.call({ cwd: fx.root, word: 'settle', delivery: { token: 'abc' } })
   assert.equal(r2.isError, true)
   assert.match(r2.content[0].text, /unknown superworker argument/)
+  const r3 = await fx.call({ cwd: fx.root, word: 'node', args: ['docs'], docs: { a: { spec: 'x' } } })
+  assert.equal(r3.isError, true)
+  assert.match(r3.content[0].text, /unknown superworker argument/)
 })

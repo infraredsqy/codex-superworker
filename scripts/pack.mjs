@@ -4,7 +4,7 @@
  * local marketplace entry, the single-tool MCP server, vendored engine/plugins, synced skills,
  * the sync manifest, the shared desktop launcher, the user-level installer, the environment
  * diagnostics CLI and the agent-facing guides (AGENTS.md entry signpost, INSTALL.md install and
- * recovery guide). Development scripts, overlays and tests are intentionally excluded.
+ * recovery guide). Development scripts and tests are intentionally excluded.
  *
  * The output directory is written safely: a fresh path is created, an empty one filled, and an
  * existing one accepted only when it is this plugin's own prior pack output (its sync-manifest.json
@@ -15,8 +15,7 @@
  */
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
-import { REPO_ROOT } from './host-adaptation.mjs'
-import { verifyManifest } from './lib/sync-core.mjs'
+import { REPO_ROOT, verifyManifest } from './lib/sync-core.mjs'
 
 const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md', 'AGENTS.md', 'INSTALL.md']
 const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'docs', 'launcher', 'install', 'diagnostics']

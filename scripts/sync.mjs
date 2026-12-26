@@ -7,10 +7,8 @@
  *   node scripts/sync.mjs --upstream C:/path/to/dsh-superworker [--lang zh|en] [--root <dir>]
  *   node scripts/sync.mjs --upstream ... --check      # report missing / changed / extra only
  */
-import { existsSync, readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { REPO_ROOT, SUPPORTED_LANGS, readReplacements } from './host-adaptation.mjs'
-import { buildSyncPlan, diffPlan, writePlan } from './lib/sync-core.mjs'
+import { resolve } from 'node:path'
+import { REPO_ROOT, SUPPORTED_LANGS, buildSyncPlan, diffPlan, writePlan } from './lib/sync-core.mjs'
 
 function parseArgs(argv) {
   const out = {
@@ -54,10 +52,8 @@ async function main() {
     console.log('defaults: --upstream <repo>/../dsh-superworker  --lang zh  --root <repo>')
     return
   }
-  // Validate the overlay source is present before touching anything.
-  readReplacements(options.lang, REPO_ROOT)
   const targetRoot = resolve(options.root)
-  const plan = buildSyncPlan({ repoRoot: REPO_ROOT, targetRoot, upstreamRoot: options.upstream, lang: options.lang })
+  const plan = buildSyncPlan({ targetRoot, upstreamRoot: options.upstream, lang: options.lang })
   const managedCount = plan.manifest.files.length
 
   if (options.check) {

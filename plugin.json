@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-superworker",
   "version": "0.1.2",
-  "description": "SuperWorker for Codex: the DSH engine and skills bundled locally with one planning superworker stdio tool (workspace planning and explicitly authorized single-node dispatch).",
+  "description": "SuperWorker for Codex: plan, run, and advance multi-step .superworker/ agent pipelines across Codex, DSH, and Antigravity via one superworker MCP tool.",
   "author": {
     "name": "codex-superworker"
   },
@@ -15,8 +15,8 @@
     "com.openai": {
       "interface": {
         "displayName": "SuperWorker",
-        "shortDescription": "Plan pipelines and dispatch one selected node to DSH, Antigravity or Codex with approval.",
-        "longDescription": "Bundles the DSH SuperWorker engine, plugins, activation guides and skills for Codex. The single superworker tool answers help, workspace checks, read-only pipeline queries and the planning writes (line/node/edge creation, node documents, per-workspace selection knobs). Hold one node and authorize its delivery to DSH, Antigravity or Codex. No automatic launch or relay.",
+        "shortDescription": "Plan and run .superworker/ agent pipelines across Codex, DSH, and Antigravity.",
+        "longDescription": "Bundles the SuperWorker engine, plugins, activation guides, and upstream skills for Codex. Exposes the symmetric superworker MCP tool for full graph planning, execution, handoff, settlement, and cross-host relay across Codex, DSH, and Antigravity.",
         "developerName": "codex-superworker",
         "category": "Productivity",
         "capabilities": [

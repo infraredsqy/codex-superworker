@@ -7,8 +7,7 @@
  *   node scripts/verify.mjs [--root <plugin root>] [--json]
  */
 import { resolve } from 'node:path'
-import { REPO_ROOT } from './host-adaptation.mjs'
-import { verifyManifest } from './lib/sync-core.mjs'
+import { REPO_ROOT, verifyManifest } from './lib/sync-core.mjs'
 
 function parseArgs(argv) {
   const out = { root: REPO_ROOT, json: false }

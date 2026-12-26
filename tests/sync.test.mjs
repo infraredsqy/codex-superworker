@@ -109,8 +109,7 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   // Upstream skills sync verbatim with no scripted adaptations or overlays.
   assert.equal(byPath.get('skills/sw-route/SKILL.md').adaptations, undefined)
   assert.equal(byPath.get('skills/sw-conduct/SKILL.md').adaptations, undefined)
-  assert.equal(manifest.overlays.replacements.length, 0)
-  assert.equal(manifest.overlays.script.path, 'scripts/host-adaptation.mjs')
+  assert.equal(manifest.overlays, undefined)
 
   const cleanVerify = runNode('scripts/verify.mjs', ['--root', target, '--json'])
   assert.equal(cleanVerify.status, 0, cleanVerify.stderr)
@@ -275,7 +274,7 @@ test('sync supports English as well as Chinese pure upstream skills', (t) => {
   const manifest = JSON.parse(readFileSync(join(target, 'sync-manifest.json'), 'utf8'))
   assert.equal(manifest.language, 'en')
   assert.equal(manifest.skills.length, 9)
-  assert.equal(manifest.overlays.replacements.length, 0)
+  assert.equal(manifest.overlays, undefined)
   assert.ok(manifest.skills.every((skill) => skill.lang === 'en'))
   const route = readFileSync(join(target, 'skills/sw-route/SKILL.md'), 'utf8')
   const conduct = readFileSync(join(target, 'skills/sw-conduct/SKILL.md'), 'utf8')
@@ -326,7 +325,7 @@ test('repository pins LF for managed text files and git ignores none of the deli
     ...manifest.files.map((entry) => entry.path),
     'README.md', 'package.json', 'plugin.json', 'mcp.json', 'sync-manifest.json',
     '.gitattributes', '.gitignore',
-    'scripts/sync.mjs', 'scripts/verify.mjs', 'scripts/pack.mjs', 'scripts/host-adaptation.mjs', 'scripts/lib/sync-core.mjs',
+    'scripts/sync.mjs', 'scripts/verify.mjs', 'scripts/pack.mjs', 'scripts/lib/sync-core.mjs',
     'tests/sync.test.mjs', 'tests/helpers/upstream.mjs', 'docs/host-differences.md',
   ]
   const input = `${deliverables.join('\n')}\n`
