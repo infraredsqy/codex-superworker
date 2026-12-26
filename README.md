@@ -6,22 +6,23 @@ SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superw
 
 ## 用户速览（安装前先看这 5 件事）
 
-1. **能做什么**：在 Codex 里做规划查询与规划写入（建线、建点、连边、节点文档、选型）、认领选中任务，并在你明确授权后一次派发一个节点（`dsh` 和 `antigravity` 各交本机对应宿主，`codex` 路线在你确认可见后往共享桌面聊天发唯一一轮）；不自动起跑、不自动接力、不自动重发。
-2. **要改变哪个启动入口**：安装器**不会修改或删除你原来的 Codex 桌面入口**，只对原入口做只读校验，然后在用户目录下新建一个专属的共享入口（Windows 为开始菜单 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH 和桌面原生 `codex_app` 工具；需要从 Codex 桌面派单时，从自建的共享入口打开。
+1. **能做什么**：在 Codex 里做规划查询与规划写入（建线、建点、连边、节点文档、选型）、认领选中任务，并在你明确授权后一次派发一个节点（`dsh` 和 `antigravity` 各交本机对应宿主，`codex` 路线在你确认可见后往共享桌面聊天发唯一一轮）；当前不自动起跑、不自动接力、不自动重发。派发后的执行会消耗**对应目标宿主**的模型配额；诊断、`preview` 与 `--dry-run` 不消耗额度。
+2. **要改变哪个启动入口**：安装器**不会修改或删除你原来的 Codex 桌面入口**，只对原入口做只读校验，然后在用户目录下新建一个专属的共享入口（Windows 为开始菜单 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH、Antigravity 和桌面原生 `codex_app` 工具；需要从 Codex 桌面派单时，从自建的共享入口打开。
 3. **何时需要本人在场**：
-   - 安装/升级/卸载前，确认预览列出的安装路径、权限影响、现有入口引用与任何阻断原因（以及是否同意 `--purge-drift` 清理用户改动）；
-   - 桌面派发前，在侧栏亲眼确认新聊天已经出现（**可见确认**，然后才同意加 `--visible` 发送唯一一轮）；
+   - 安装、升级（含 Windows 一次性退出后升级/重开）、卸载前，确认预览列出的安装路径、权限影响、现有入口引用、配额影响与任何阻断原因（以及是否同意 `--purge-drift` 清理用户改动；`--after-exit` 不接受 `--purge-drift`）；
+   - 桌面派发前，在侧栏亲眼确认新聊天已经出现（**可见确认**，然后才同意加 `--visible` 发送唯一一轮；`dsh` / `antigravity` 通道不用 `--visible`）；
    - 运行期间出现工作区审批弹窗时，由你亲自决定接受或拒绝（**执行审批**，Agent 绝不代批）；
-   - 遇到身份不匹配、轮次搁浅、版本变化、原入口变化或异常退出时，决定重开、恢复或人工处理。
-4. **完整退出有什么影响**：最小化、关窗留在托盘、连接暂断、派发端退出或 MCP 重启都**不会**结束本次共享服务。只有桌面主进程**真正退出**时，启动器才回收本次专属服务与连接桥——这**可能打断正在执行的任务**，重新打开后只能按可用历史核对，不能保证任务仍在运行。升级、卸载和恢复原入口必须等桌面完全退出后再进行。
-5. **怎样用一句话委托 Agent 安装**（复制下面这句话发给没有开发背景的 Agent）：
+   - 诊断报「进行中的轮次」时，单次快照无法区分正常推进、等待审批与已停滞——先回原聊天确认，**确认前不要中断、退出或重装**；
+   - 遇到真正的连接身份不匹配（`codexHome` 或服务 PID 不符）、版本变化、旧连接、切换中断或原入口变化时，决定重开、恢复或人工处理。
+4. **完整退出与升级有什么影响**：最小化、关窗留在托盘、连接暂断、派发端退出或 MCP 重启都**不会**结束本次共享服务。只有桌面主进程**真正退出**时，启动器才回收本次专属服务与连接桥——这**可能打断正在执行的任务**，重新打开后只能按可用历史核对，不能保证任务仍在运行。升级、卸载和恢复原入口必须等桌面完全退出后再进行；Windows 上如需“退出后自动完成一次升级并可选重开共享入口”，可显式选用 `--after-exit`（详见 [INSTALL.md](INSTALL.md) 第 9 节），期间如果你先手动重开了普通入口或共享入口，编排器会保留现有窗口、绝不强杀。另外，**确认安装版本/插件注册正常**与**确认实际连接建立**是两件事，升级或重开后应分别核对。
+5. **怎样用一句话委托 Agent 安装或升级**（复制下面这句话发给没有开发背景的 Agent）：
 
-> 请只使用当前发布件目录，先阅读 `AGENTS.md` 和 `INSTALL.md`；跑一次诊断样例冒烟和 `install/install.mjs preview --json`，把将创建的文件/入口、权限影响、原入口校验和所有阻断原因发给我，等我确认后再安装。全程不要修改原桌面入口、不要静默提权、不要强杀桌面，也不要替我确认侧栏可见或审批任何命令。
+> 请只使用当前发布件目录，先阅读 `AGENTS.md` 和 `INSTALL.md`；跑一次诊断样例冒烟和 `install/install.mjs preview --json`，把将创建或替换的文件/入口、权限影响、原入口校验、配额影响和所有阻断原因发给我，等我确认后再安装或升级。全程不要修改原桌面入口、不要静默提权、不要强杀桌面，也不要替我确认侧栏可见、审批任何命令或在回执不明时自动重发。
 
 ## 平台与当前验证边界
 
-- **Windows**：已完成模拟与隔离 CLI 实测（共享启动器、私有 ACL 与中继、用户级安装/升级/中断恢复/卸载、只读诊断）；**真实日常桌面 GUI 的双击启动链、托盘、侧栏可见确认与审批弹窗仍待现场验收**。共享模式下桌面原生 `codex_app` 工具不可用，普通入口保留该能力。
-- **macOS / Linux**：仅完成公共层/样例形态的模拟与单元测试（WSL2 仅验证公共层与服务协议）；**未完成原生桌面验收，且尚未交付硬杀启动器时的作业对象等价物**。
+- **Windows**：已完成模拟与隔离 CLI 实测（共享启动器、私有 ACL 与中继、用户级安装/升级/一次性退出后升级与重开/中断恢复/卸载、只读诊断与活跃轮次保守提示）；**真实日常桌面 GUI 的双击启动链、托盘、侧栏可见确认与审批弹窗仍待现场验收**。共享模式下桌面原生 `codex_app` 工具不可用，普通入口保留该能力。
+- **macOS / Linux**：仅完成公共层/样例形态的模拟与单元测试（WSL2 仅验证公共层与服务协议）；**未完成原生桌面验收，尚未交付硬杀启动器时的作业对象等价物，直连适配器尚未向启动器报告对端到达，且不支持 `--after-exit` / `--reopen-shared` / `--reopen-only`**。
 
 完整平台矩阵、已知限制、实测诊断输出与恢复步骤见 [INSTALL.md](INSTALL.md)。
 
@@ -54,7 +55,7 @@ codex plugin list --marketplace superworker-local --json    # installed=true, en
 
 1. 在 Codex 对话输入框键入 `$` 调出技能选择器（或 `/skills` 列表），选择 `codex-superworker:sw-route`；它会插入带插件前缀的完整名称 `$codex-superworker:sw-route`。请保留这个限定名；上游 DSH 的 `/sw-route` 斜杠写法在 Codex 里不适用。
 2. 后面写规划请求，例如：`$codex-superworker:sw-route 查看当前依赖图，然后把这几件事整理成一条线（先给我方案确认）`。
-3. 本阶段 `sw-route` 可以经唯一工具完成规划写入（建线、建点/批量建点、连边、节点意图/规格、宿主与模型选型）、`hold` 认领与用户明确授权的单节点 DSH 派发，并读回就绪计划与交付结果；自动起跑（`cycle start`/`advance`）与收尾接力会被入口明确拒绝并如实告知，这不是技能未加载。
+3. 本阶段 `sw-route` 可以经唯一工具完成规划写入（建线、建点/批量建点、连边、节点意图/规格、宿主与模型选型）、`hold` 认领与用户明确授权的单节点派发（按节点路由宿主词分别走 `dsh`、[Antigravity](docs/antigravity-dispatch.md) 或两步 `codex` 桌面交付，接单回执 ≠ 完成结算，不自动重发）；自动起跑（`cycle start`/`advance`）与非交付令牌收尾会被入口明确拒绝并如实告知，这不是技能未加载。
 
 在源码检出根运行 `node tests/codex-isolated-acceptance.mjs` 会把打包产物装进一次性 `CODEX_HOME`，用真实 Codex 的插件目录、技能清单、`mcpServerStatus/list` 与 `mcpServer/tool/call` 验证 `codex-superworker:sw-route` 已识别且唯一工具 `superworker` 可调用，并在隔离工程里走通规划写入（建线、批量建点、连边、节点文档、选型）与读回；`hold` 认领与授权门经真实 Codex 验证——`hold` 写入生效，不带 `authorize` 载荷的真实派发在策略层被拒（不触任何门牌，可证未派单；经真 Codex 的授权派发刻意不跑，以免命中开发者本机真实 DSH 门牌）；对打包件自身的入口在进程内驱动，由隔离 DSH 替身接单并走完替身侧交单、结算与读回。该验收入口只在源码检出里提供；`scripts/pack.mjs` 打出的发布件目录不含 `tests/`。
 
@@ -105,10 +106,10 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 - `mcp/superworker-mcp.mjs`：Node stdio MCP 服务器（规划入口：读回与规划写白名单、授权派发按宿主词路由、桌面交付两步门与交付凭据收尾、拒绝策略）；`mcp/dsh/`：DSH 本机派单适配器（门牌记录、环回请求缝、`createDshDispatch`/`createDshExecutor`，见 [docs/dsh-dispatch.md](docs/dsh-dispatch.md)）；`mcp/desktop/`：桌面共享会话库与交付执行器（最小 RFC6455 客户端、stdio/proxy 传输、钉死 codexHome 的会话客户端、派发协议与 guard、`createDesktopExecutor` 两步桌面交付，见 [docs/desktop-session.md](docs/desktop-session.md)）；`mcp/planning-writes.mjs`：`node docs` 辅助词的实现（校验 `docs` 载荷、按节点 id 写节点文档并提供插件帮助页）；`mcp/hosts-probe.mjs`：宿主门牌扫描、定向模型目录与本机 Codex 目录读取（供 `hosts`、`cycle preflight` 和路由预演使用）。
 - `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件、整理后的技能、溯源清单）。
 - `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门与 `describeLaunch`/`verifySameLaunch`、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
-- `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover` 与三平台入口适配，见 [docs/install.md](docs/install.md)）。
-- `diagnostics/`：只读环境诊断 CLI（九态词汇表、无安装样例冒烟与 JSON 输出，复跑命令见 [diagnostics/README.md](diagnostics/README.md)）。
-- `AGENTS.md`：Agent 入口路标（安装/诊断/升级/卸载 Agent 的最短路径与硬性边界）；`INSTALL.md`：唯一详细安装与恢复指南（预检、权限、安装、启动与诊断、常见失败与恢复、平台矩阵、升级回滚与卸载）。
-- `docs/`：专题工程说明（含 `host-differences.md`、`desktop-session.md`、`dsh-dispatch.md`、`desktop-launcher.md`、`install.md`、`diagnostics.md`）；`README.md`：本说明。
+- `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover`、Windows 一次性 `--after-exit` / `--reopen-shared` / `--reopen-only` 编排器与三平台入口适配，见 [docs/install.md](docs/install.md)）。
+- `diagnostics/`：只读环境诊断 CLI（九态词汇表、活跃轮次保守提示、无安装样例冒烟与 JSON 输出，复跑命令见 [diagnostics/README.md](diagnostics/README.md)）。
+- `AGENTS.md`：Agent 入口路标（安装/诊断/升级/卸载 Agent 的最短路径与硬性边界）；`INSTALL.md`：唯一详细安装与恢复指南（预检、权限、安装、启动与诊断、常见情景走读、平台矩阵、升级回滚与卸载）。
+- `docs/`：专题工程说明（含 `host-differences.md`、`desktop-session.md`、`dsh-dispatch.md`、`antigravity-dispatch.md`、`desktop-launcher.md`、`install.md`、`diagnostics.md`）；`README.md`：本说明。
 
 以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
 
