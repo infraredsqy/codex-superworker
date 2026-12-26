@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path'
 import { once } from 'node:events'
 import {
   STATE_CODES, STATE_LABELS, TESTED_VERSIONS, adviceFor, buildReport, checkResult, classifyConnection,
-  classifyEntry, classifyNativeTools, classifyTurnScan, classifyVersion, classifyVisibility, summarize, unknownResult,
+  classifyEntry, classifyNativeTools, classifyTurnScan, classifyVersion, classifyVisibility, summarize, unknownResult, versionCore,
 } from '../../diagnostics/diagnose-lib.mjs'
 import { judgeConnectionLayer, probeInstallLayer, resolveAppToolsDir } from '../../diagnostics/native-tools.mjs'
 import { initialLaunchRecord, probeExeVersion, serializeRecord } from '../../launcher/platforms/common.mjs'
@@ -157,6 +157,22 @@ test('version classification: missing exe is a dependency fault; only a proven m
   const outOfBand = classifyVersion({ recordedVersion: 'other', currentVersion: 'other', exeExists: true })
   assert.equal(outOfBand.status, 'shared-service-available', 'a matching version is not a fault even out of band')
   assert.match(outOfBand.detail, /retest trigger/, 'the ⑦ band change is named as a retest trigger in the detail')
+  // The real probe/record format carries the CLI banner prefix ("codex-cli X"); the ⑦ band is the
+  // bare version. The rehearsal caught the band check misreporting the in-band case as a retest
+  // trigger because of that prefix, so the judged version is the version token itself.
+  const prefixedInBand = classifyVersion({
+    recordedVersion: `codex-cli ${TESTED_VERSIONS.codexCli}`,
+    currentVersion: `codex-cli ${TESTED_VERSIONS.codexCli}`,
+    exeExists: true,
+  })
+  assert.equal(prefixedInBand.status, 'shared-service-available')
+  assert.equal(prefixedInBand.detail.includes('retest trigger'), false, 'the banner prefix must not fake an out-of-band reading')
+  assert.match(prefixedInBand.detail, /tested band/, 'the prefixed in-band probe reads as in-band')
+  assert.equal(versionCore(`codex-cli ${TESTED_VERSIONS.codexCli}`), TESTED_VERSIONS.codexCli)
+  assert.equal(versionCore(TESTED_VERSIONS.codexCli), TESTED_VERSIONS.codexCli)
+  assert.equal(versionCore('v1'), 'v1', 'text without a version token is judged verbatim')
+  const mixedForm = classifyVersion({ recordedVersion: `codex-cli ${TESTED_VERSIONS.codexCli}`, currentVersion: TESTED_VERSIONS.codexCli, exeExists: true })
+  assert.equal(mixedForm.status, 'shared-service-available', 'the same version in recording and bare forms is not drift')
 })
 
 /* --------------------------------------------------------- connection / native */

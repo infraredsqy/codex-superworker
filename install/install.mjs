@@ -306,9 +306,10 @@ function assertNotRunning(root) {
 
 /**
  * The codex home this install registers into and pins into the launcher config: explicit
- * option, then CODEX_HOME, then the user profile's .codex. It must already exist — the
- * launcher refuses a missing codexHome, so creating user config directories is not this
- * installer's job; a missing home is a named block reason instead.
+ * option, then CODEX_HOME, then the user profile home as-is — no ".codex" is appended, so
+ * pass the real Codex home explicitly. It must already exist — the launcher refuses a
+ * missing codexHome, so creating user config directories is not this installer's job; a
+ * missing home is a named block reason instead.
  */
 export function resolveInstallCodexHome({ codexHome, env = process.env } = {}) {
   const home = codexHome ?? env.CODEX_HOME ?? (env.USERPROFILE || env.HOME)
@@ -1162,7 +1163,8 @@ install / preview:
   --entry-exe <path>         the desktop executable (always required; validates the pipe peer)
   --entry-workdir <dir>      working directory for the launch chain
   --codex-exe <path>         codex executable (default: resolved from PATH / the Codex install)
-  --codex-home <dir>         Codex home (default: CODEX_HOME or the user profile's .codex; must exist)
+  --codex-home <dir>         Codex home (default: CODEX_HOME or the user profile home as-is;
+                             no ".codex" is appended; must exist)
 uninstall:
   --purge-drift              explicit consent to remove user-modified content inside the root
                              (uninstall: delete it; upgrade: let the new build replace it)
@@ -1184,7 +1186,8 @@ async function runCli(argv = process.argv.slice(2)) {
     console.log(USAGE)
     return 0
   }
-  const log = (line) => console.log(line)
+  // --json keeps stdout machine-parseable: progress lines are stderr noise, JSON alone on stdout.
+  const log = options.json ? (line) => console.error(line) : (line) => console.log(line)
   const selfArtifact = resolve(dirname(fileURLToPath(import.meta.url)), '..')
   const from = options.from ?? selfArtifact
   try {

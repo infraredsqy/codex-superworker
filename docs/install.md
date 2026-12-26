@@ -1,6 +1,6 @@
 # 用户级安装、升级与卸载（install/，可逆交付）
 
-从**独立打包产物**（`scripts/pack.mjs` 的输出，内含插件、启动器与安装器）安装到隔离的用户级环境：Codex 插件注册 + 共享桌面启动器 + 一个本安装自建的桌面入口。设计依据 [windows-launcher.md](../design/windows-launcher.md) 与 [desktop-launcher.md](desktop-launcher.md)；面向用户与安装 Agent 的统一指南由独立验收节点交付，本文是工程组件说明。
+从**独立打包产物**（`scripts/pack.mjs` 的输出，内含插件、启动器与安装器）安装到隔离的用户级环境：Codex 插件注册 + 共享桌面启动器 + 一个本安装自建的桌面入口。设计依据 [windows-launcher.md](../design/windows-launcher.md) 与 [desktop-launcher.md](desktop-launcher.md)；面向用户与安装 Agent 的统一指南是随发布件交付的 [AGENTS.md](../AGENTS.md)（入口路标）与 [INSTALL.md](../INSTALL.md)（唯一详细指南），本文是工程组件说明。
 
 ## 组成
 

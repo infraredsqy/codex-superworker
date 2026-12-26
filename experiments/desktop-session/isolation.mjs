@@ -22,7 +22,10 @@ const RUNTIME_FILES = [
   'mcp/superworker-mcp.mjs', 'vendor/superworker-core/package.json',
   'vendor/superworker-core/dist/index.mjs', 'skills/sw-route/SKILL.md', 'skills/sw-conduct/SKILL.md',
 ]
-const PACKED_ENTRIES = new Set(['.agents', 'docs', 'mcp', 'skills', 'vendor', ...RUNTIME_FILES.filter((file) => !file.includes('/'))])
+const PACKED_ENTRIES = new Set([
+  '.agents', 'AGENTS.md', 'INSTALL.md', 'diagnostics', 'docs', 'mcp', 'skills', 'vendor',
+  ...RUNTIME_FILES.filter((file) => !file.includes('/')),
+])
 
 function lstatIfPresent(path) {
   try {

@@ -25,6 +25,6 @@
 
 Windows 全链路实测：隔离真实 CLI、真实共享服务、两台独立服务对照真实连接、错误身份、升级漂移、旧记录、原生受限与宿主互不影响。macOS/Linux 只有公共层判定与多平台样例记录的单元验证，**不得据单测宣称这两个平台可用**；原生桌面验收是各平台实机项。测试在 `tests/diagnostics/`：快档（进程内与隐藏窗口 CLI 子进程）、全档（隔离真实 CLI）、样例冒烟（`--sample win32|darwin|linux`，无安装依赖）；分层含义、实测计数与复跑命令见 [diagnostics/README.md](../diagnostics/README.md)。
 
-## 打包接入点（⑩）
+## 打包接入
 
-本目录**独立可打包**，产品内相对依赖只有两处——`launcher/`（连接判定与平台件）与 `mcp/desktop/`（只读连接面）。集成建议：整目录随包携带，安装入口提供一行命令 `node <包内路径>/diagnostics/diagnose.mjs --json <日志路径>`，故障上报附该 JSON；默认状态根与⑥一致，无需额外配置。本目录不改 `package.json` 与任何打包脚本（⑧/⑩职责）：`npm test` 是否纳入 `tests/diagnostics/`、安装入口如何露出诊断命令，由⑩接线时决定；干净环境验收的第一步可用样例冒烟 `node diagnostics/diagnose.mjs --sample win32`。
+本目录**独立可打包**，产品内相对依赖只有两处——`launcher/`（连接判定与平台件）与 `mcp/desktop/`（只读连接面）。整目录已随发布件交付（`scripts/pack.mjs` 纳入 `diagnostics/`），随包指南 [AGENTS.md](../AGENTS.md) 与 [INSTALL.md](../INSTALL.md) 提供两处入口：干净环境第一步的样例冒烟 `node diagnostics/diagnose.mjs --sample win32`，装后只读诊断 `node diagnostics/diagnose.mjs --state-root <安装根>/state --json <日志路径>`，故障上报附该 JSON；默认状态根与⑥一致，无需额外配置。本目录自身不改 `package.json` 与打包脚本，打包接线在仓库侧的 `scripts/pack.mjs`；诊断不在 `npm test` 内，复跑命令见 [diagnostics/README.md](../diagnostics/README.md)。

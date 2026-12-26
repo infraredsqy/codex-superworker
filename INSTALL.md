@@ -105,7 +105,7 @@ node install/install.mjs preview `
 - `--root <dir>`：自定义用户级产品根（不传则使用平台默认安装根）。
 - `--entry-workdir <dir>`：启动链的工作目录。
 - `--codex-exe <path>`：显式指定 Codex 可执行文件。
-- `--codex-home <dir>`：显式指定 Codex 配置目录（目录必须已存在；**当前请务必显式传入，不要省略**）。注意 `install/install.mjs --help` 写的是「缺省取 `CODEX_HOME` 或用户主目录下的 `.codex`」，但**当前实作 `resolveInstallCodexHome` 实际执行 `codexHome ?? env.CODEX_HOME ?? (env.USERPROFILE || env.HOME)`，未拼接 `.codex`**；若未设 `CODEX_HOME` 且省略此参数，会把整个用户主目录当作 `codexHome` 写入 `config/launcher.json` 并注册插件。在确认 `CODEX_HOME` 已指向正确目录之前，每次 `preview`/`install` 都应显式传入 `--codex-home`。
+- `--codex-home <dir>`：显式指定 Codex 配置目录（目录必须已存在；**当前请务必显式传入，不要省略**）。缺省只取 `CODEX_HOME` 环境变量，否则用用户主目录本身——**不会拼接 `.codex`**；若未设 `CODEX_HOME` 且省略此参数，会把整个用户主目录当作 `codexHome` 写入 `config/launcher.json` 并注册插件。在确认 `CODEX_HOME` 已指向正确目录之前，每次 `preview`/`install` 都应显式传入 `--codex-home`。
 
 > **小提示**：`install/install.mjs --help` 中的选项文案只写了 `.lnk`，但代码按平台将 `--entry-shortcut` 自动映射为：Windows → `shortcutPath`（`.lnk`）、macOS → `appPath`（`.app`）、Linux → `desktopFilePath`（`.desktop`）。
 

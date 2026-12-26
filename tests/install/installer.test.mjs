@@ -19,11 +19,12 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { once } from 'node:events'
 import {
   APP_DIR, CONFIG_DIR, JOURNAL_NAME, LAUNCHER_CONFIG_NAME, MANIFEST_NAME, PLUGIN_ID,
   installProduct, previewInstall, readInstallManifest, recoverInstall, uninstallProduct, upgradeProduct,
+  resolveInstallCodexHome,
   verifyArtifact,
 } from '../../install/install.mjs'
 import * as win32Platform from '../../install/platforms/win32.mjs'
@@ -110,6 +111,23 @@ test('verifyArtifact: a clean artifact is accepted with its identity; non-artifa
   const notArtifact = verifyArtifact(empty)
   assert.equal(notArtifact.ok, false)
   assert.match(notArtifact.reason, /missing required runtime entries/)
+})
+
+test('resolveInstallCodexHome: the profile fallback is the profile home as-is — no ".codex" appended (as --help states)', () => {
+  // The packaged guides warn to pass --codex-home explicitly because the bare-profile fallback
+  // is exactly that: the profile home itself. Lock it so help text and behavior cannot drift apart.
+  const prof = mkdtempSync(join(tmpdir(), 'sw-inst-prof-'))
+  const envHome = mkdtempSync(join(tmpdir(), 'sw-inst-envhome-'))
+  kept.push(prof, envHome)
+  const fallback = resolveInstallCodexHome({ env: { USERPROFILE: prof } })
+  assert.equal(fallback.ok, true, fallback.reason)
+  assert.equal(fallback.codexHome, resolve(prof))
+  const fromEnv = resolveInstallCodexHome({ env: { USERPROFILE: prof, CODEX_HOME: envHome } })
+  assert.equal(fromEnv.ok, true, fromEnv.reason)
+  assert.equal(fromEnv.codexHome, resolve(envHome))
+  const none = resolveInstallCodexHome({ env: {} })
+  assert.equal(none.ok, false)
+  assert.match(none.reason, /no --codex-home, no CODEX_HOME, no USERPROFILE\/HOME/)
 })
 
 test('preview writes nothing anywhere and names the concrete blocking reasons', async () => {

@@ -20,7 +20,7 @@ node diagnostics/diagnose.mjs [--state-root <dir>]        # 默认取平台默�
 | 状态码 | 含义 | 触发证据（举要） | 建议恢复（机器结果内含完整建议字段） |
 | --- | --- | --- | --- |
 | `missing-dependency` | 缺依赖 | 解析不到/记录的服务可执行文件缺失 | 走安装入口修复 Codex CLI 或用 `SW_CODEX_EXE` 明确指向；修复后重开共享入口 |
-| `version-drift` | 版本变化 | 记录的服务版本 ≠ 现探版本 | 重开共享桌面入口（新启动用当前版本建新服务）；版本离开⑦实测带时判据需整套复测 |
+| `version-drift` | 版本变化 | 记录与现探版本归一后的版本 token 不同（探针读数的 `codex-cli ` 前缀不参与判定） | 重开共享桌面入口（新启动用当前版本建新服务）；版本离开⑦实测带时判据需整套复测 |
 | `normal-entry` | 普通入口 | 无共享启动记录（默认口径） | 非故障：普通入口保留规划与 DSH；需要桌面派单时从共享入口打开 |
 | `desktop-not-open` | 桌面未开 | `--expect shared` 下无记录；或记录还在 starting 且无桌面端 | 从共享入口打开桌面（一次启动一个专属服务） |
 | `stale-launch` | 旧连接 | 指针存在但记录目录缺失/损坏；faulted/draining；记录端点拨不通 | 记录属于已结束的旧启动：重开共享入口；旧记录与旧确认作废，不自动接管 |
@@ -61,12 +61,12 @@ node diagnostics/diagnose.mjs [--state-root <dir>]        # 默认取平台默�
 - 输出无泄漏：机器结果不含环境对象、代理变量、令牌；只携带⑥记录本身公开的身份数据（launchId/状态/PID/版本/端点事实）。
 - 无法证明 GUI 渲染时绝不代替用户确认：聊天可见固定未知。
 
-## 打包接入点（给⑩）
+## 打包接入
 
 - 本目录**独立可打包**：`diagnose.mjs` + `diagnose-lib.mjs` + `native-tools.mjs` + `samples/`，相对依赖只有两处产品目录——`launcher/`（plugin-link 与平台件：指针/记录/状态门/同启动绑定/CLI 解析/版本探针）与 `mcp/desktop/`（session/transport 的只读连接面）。⑦的判定核心已按 `experiments/native-compat/native-compat-lib.mjs` 原文复制进 `native-tools.mjs`（改动须随 RESULTS.md 的版本复测触发器走），打包**不需要** experiments/。
-- 集成建议：把 `diagnostics/` 整目录随包携带，安装入口或 README 提供一行命令 `node <包内路径>/diagnostics/diagnose.mjs --json <日志路径>`；故障上报时附该 JSON。默认状态根与⑥一致（Win: `%LOCALAPPDATA%\superworker-desktop`；macOS: `~/Library/Application Support/superworker-desktop`；Linux: `XDG_RUNTIME_DIR` 或 `~/.local/state/superworker-desktop`），无需额外配置。
-- 本节点**不改** `package.json` 与任何打包脚本（⑧/⑩职责）：`npm test` 是否纳入 `tests/diagnostics/`、安装入口如何露出诊断命令，由⑩接线时决定；快档命令可直接用下方复跑命令。
-- 样例冒烟：`node diagnostics/diagnose.mjs --sample win32`（无需任何安装）可验证诊断本体工作并展示九态输出，适合⑩的干净环境验收第一步。
+- 整目录已随发布件交付（`scripts/pack.mjs` 纳入 `diagnostics/`），随包指南 [AGENTS.md](../AGENTS.md) 与 [INSTALL.md](../INSTALL.md) 提供命令：样例冒烟 `node diagnostics/diagnose.mjs --sample win32` 与装后只读诊断 `node diagnostics/diagnose.mjs --state-root <安装根>/state --json <日志路径>`；故障上报时附该 JSON。默认状态根与⑥一致（Win: `%LOCALAPPDATA%\superworker-desktop`；macOS: `~/Library/Application Support/superworker-desktop`；Linux: `XDG_RUNTIME_DIR` 或 `~/.local/state/superworker-desktop`），无需额外配置。
+- 本目录**不改** `package.json` 与打包脚本，打包接线在仓库侧的 `scripts/pack.mjs`；诊断不在 `npm test` 内，快档/全档按下方复跑命令单独执行。
+- 样例冒烟：`node diagnostics/diagnose.mjs --sample win32`（无需任何安装）可验证诊断本体工作并展示九态输出，是随包指南规定的干净环境验收第一步（见 [AGENTS.md](../AGENTS.md)）。
 
 ## 复跑命令与实测读数
 

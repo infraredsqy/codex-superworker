@@ -198,6 +198,38 @@ test('an unexplainable journal state refuses by name instead of guessing', async
   assert.equal(existsSync(join(iso.root, JOURNAL_NAME)), true)
 })
 
+test('the CLI --json contract on recover: stdout alone parses as JSON, progress lines go to stderr', async () => {
+  // A fabricated interrupted-switch state (journal + backup, no app/staging) recovered through
+  // the real CLI: stdout must parse as JSON on its own — the [recover] progress line belongs
+  // on stderr, or the packaged guide's "check ok/action in the --json output" contract breaks.
+  const iso = makeIso('cli-json')
+  const original = writeSampleLinuxEntry(iso)
+  const fake = makeFakeCodex()
+  const env = { HOME: iso.home, USERPROFILE: iso.home, XDG_DATA_HOME: iso.dataHome }
+  await installProduct({
+    from: artifact, root: iso.root, entryShortcut: original, codexHome: iso.codexHome, codexExe: 'fake-codex',
+    env, platform: 'linux', runCodex: fake.runner,
+  })
+  const manifest = readInstallManifest(iso.root)
+  const backupName = 'app-backup-json'
+  cpSync(join(iso.root, APP_DIR), join(iso.root, backupName), { recursive: true })
+  rmSync(join(iso.root, APP_DIR), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
+  writeFileSync(join(iso.root, JOURNAL_NAME), JSON.stringify({
+    plugin: 'codex-superworker', staging: 'staging-json', backup: backupName, manifest, previous: manifest,
+  }), 'utf8')
+  const recovered = spawnSync(process.execPath, [INSTALL_CLI, 'recover', '--root', iso.root, '--json'], { env, encoding: 'utf8', windowsHide: true, timeout: 60000 })
+  assert.equal(recovered.status, 0, recovered.stderr || recovered.stdout)
+  const parsed = JSON.parse(recovered.stdout) // strict: the old stdout mixed the [recover] line in front
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.action, 'restored-previous')
+  assert.match(recovered.stderr, /\[recover\] journal found: app=false staging=false backup=true/)
+  const after = readInstallManifest(iso.root)
+  assert.equal(after.artifactDigest, manifest.artifactDigest)
+  assert.equal(existsSync(join(iso.root, JOURNAL_NAME)), false)
+  assert.equal(existsSync(join(iso.root, backupName)), false)
+  assert.equal(existsSync(join(iso.root, APP_DIR, 'launcher', 'desktop-launcher.mjs')), true)
+})
+
 test('recover without a journal deletes a staging-* name only when its content proves it is our staged build', async () => {
   const iso = makeIso('stranger-staging')
   const original = writeSampleLinuxEntry(iso)

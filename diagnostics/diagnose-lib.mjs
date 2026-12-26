@@ -52,6 +52,18 @@ export const TESTED_VERSIONS = Object.freeze({
   appToolsCache: '26.1218.51550',
 })
 
+/**
+ * The version token of a probe line: the recorded and freshly probed versions carry the CLI's
+ * own banner prefix ("codex-cli 0.180.0-alpha.5.1"), while the ⑦ band is the bare version —
+ * compare (and name drift with) the version token itself so a recording format can never turn
+ * the in-band case into a false retest trigger. Text without a version token stays verbatim.
+ */
+export function versionCore(text) {
+  const raw = String(text ?? '')
+  const match = /\d+\.\d+\.\d+[-+.\w]*/.exec(raw)
+  return match === null ? raw : match[0]
+}
+
 const ADVICE = Object.freeze({
   'missing-dependency': '安装或修复 Codex CLI（走安装入口，诊断本身不改任何配置），或用 SW_CODEX_EXE 明确指向可执行文件；修复后重开共享桌面入口。',
   'version-drift': '重开共享桌面入口：重新启动会用当前版本创建新服务与新记录；版本已离开 ⑦ 实测带时，兼容性判据需整套复测后再下结论。',
@@ -164,7 +176,9 @@ export function classifyEntry({ pointerCode, recordCode = null, availabilityCode
  * A version match alone is not "service available": it only clears the version question.
  */
 export function classifyVersion({ recordedVersion = null, currentVersion = null, exeExists = null }) {
-  const evidence = { recorded: recordedVersion, current: currentVersion, exeExists, testedBand: TESTED_VERSIONS.codexCli }
+  const recordedCore = versionCore(recordedVersion)
+  const currentCore = versionCore(currentVersion)
+  const evidence = { recorded: recordedVersion, current: currentVersion, recordedCore, currentCore, exeExists, testedBand: TESTED_VERSIONS.codexCli }
   if (exeExists === false) {
     return checkResult('missing-dependency', { detail: 'the recorded service executable no longer exists on disk', evidence })
   }
@@ -174,15 +188,15 @@ export function classifyVersion({ recordedVersion = null, currentVersion = null,
   if (currentVersion === null) {
     return unknownResult('the service executable could not be version-probed', { evidence })
   }
-  if (currentVersion !== recordedVersion) {
+  if (currentCore !== recordedCore) {
     return checkResult('version-drift', { detail: `the service executable changed version since the launch (recorded ${JSON.stringify(recordedVersion)}, now ${JSON.stringify(currentVersion)})`, evidence })
   }
-  if (currentVersion !== TESTED_VERSIONS.codexCli) {
+  if (currentCore !== TESTED_VERSIONS.codexCli) {
     // Known and matching the record — but outside the band ⑦'s criteria were proven on. The
     // check passes; the out-of-band fact rides along as the detail line.
-    return checkResult('shared-service-available', { detail: `version matches the recorded launch (${currentVersion}); it is outside the version band ⑦'s criteria were proven on — retest trigger`, advice: VERSION_ONLY_ADVICE, evidence })
+    return checkResult('shared-service-available', { detail: `version matches the recorded launch (${currentCore}); it is outside the version band ⑦'s criteria were proven on — retest trigger`, advice: VERSION_ONLY_ADVICE, evidence })
   }
-  return checkResult('shared-service-available', { detail: `version matches the recorded launch and the ⑦ tested band (${currentVersion})`, advice: VERSION_ONLY_ADVICE, evidence })
+  return checkResult('shared-service-available', { detail: `version matches the recorded launch and the ⑦ tested band (${currentCore})`, advice: VERSION_ONLY_ADVICE, evidence })
 }
 
 /* ----------------------------------------------------- connection check (连接已建立) */

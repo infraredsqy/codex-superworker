@@ -2,8 +2,9 @@
 /**
  * Pack the runtime plugin artifact into a standalone directory: portable plugin.json, mcp.json,
  * local marketplace entry, the single-tool MCP server, vendored engine/plugins, synced skills,
- * the sync manifest, the shared desktop launcher and the user-level installer. Development
- * scripts, overlays and tests are intentionally excluded.
+ * the sync manifest, the shared desktop launcher, the user-level installer, the environment
+ * diagnostics CLI and the agent-facing guides (AGENTS.md entry signpost, INSTALL.md install and
+ * recovery guide). Development scripts, overlays and tests are intentionally excluded.
  *
  * The output directory is written safely: a fresh path is created, an empty one filled, and an
  * existing one accepted only when it is this plugin's own prior pack output (its sync-manifest.json
@@ -17,10 +18,10 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { REPO_ROOT } from './host-adaptation.mjs'
 import { verifyManifest } from './lib/sync-core.mjs'
 
-const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md']
-const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'docs', 'launcher', 'install']
+const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md', 'AGENTS.md', 'INSTALL.md']
+const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'docs', 'launcher', 'install', 'diagnostics']
 /** The top-level entries a pack output owns (files and the roots of the copied trees). */
-const OUTPUT_OWNED_TOP = ['plugin.json', 'mcp.json', 'README.md', 'sync-manifest.json', '.agents', ...RUNTIME_DIRS]
+const OUTPUT_OWNED_TOP = ['plugin.json', 'mcp.json', 'README.md', 'AGENTS.md', 'INSTALL.md', 'sync-manifest.json', '.agents', ...RUNTIME_DIRS]
 /** The top-level names those entries cover: their first path segment, directories included. */
 const OUTPUT_OWNED_TOP_NAMES = new Set(OUTPUT_OWNED_TOP.map((name) => name.split('/')[0]))
 
@@ -92,7 +93,7 @@ function assertSafeOutputDirectory(out, root) {
   // (read from the checkout's own sources): a prior output may hold only those, the manifest's
   // managed files, and the runtime files — anything else inside is a stranger the pack refuses to
   // clear, naming it instead of deleting it.
-  for (const dirName of ['mcp', 'docs', 'launcher', 'install']) {
+  for (const dirName of ['mcp', 'docs', 'launcher', 'install', 'diagnostics']) {
     for (const rel of walkFiles(join(root, dirName))) ownedFiles.add(`${dirName}/${rel}`)
   }
   const manifestPath = join(out, 'sync-manifest.json')

@@ -105,11 +105,9 @@ npm run test:codex   # 独立入口：隔离真实 Codex 加载打包件并调�
 - `vendor/superworker-core/`、`skills/`、`sync-manifest.json`：同步生成物（随包引擎/插件、整理后的技能、溯源清单）。
 - `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门与 `describeLaunch`/`verifySameLaunch`、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
 - `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover` 与三平台入口适配，见 [docs/install.md](docs/install.md)）。
+- `diagnostics/`：只读环境诊断 CLI（九态词汇表、无安装样例冒烟与 JSON 输出，复跑命令见 [diagnostics/README.md](diagnostics/README.md)）。
+- `AGENTS.md`：Agent 入口路标（安装/诊断/升级/卸载 Agent 的最短路径与硬性边界）；`INSTALL.md`：唯一详细安装与恢复指南（预检、权限、安装、启动与诊断、常见失败与恢复、平台矩阵、升级回滚与卸载）。
 - `docs/`：专题工程说明（含 `host-differences.md`、`desktop-session.md`、`dsh-dispatch.md`、`desktop-launcher.md`、`install.md`、`diagnostics.md`）；`README.md`：本说明。
-
-待打包入口接入项（当前 `scripts/pack.mjs` 尚未列入，随本轮交付交接打包验收节点纳入）：
-
-- `AGENTS.md`（Agent 入口路标）、`INSTALL.md`（唯一详细安装与恢复指南）、`diagnostics/`（只读环境诊断 CLI 与样例，见 [diagnostics/README.md](diagnostics/README.md)）。
 
 以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
 
