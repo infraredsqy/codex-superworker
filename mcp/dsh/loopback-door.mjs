@@ -38,8 +38,9 @@ export function doorRequest({ address = '127.0.0.1', port, path, method = 'GET',
     }
     let request
     try {
+      const hostPart = address.includes(':') && !address.startsWith('[') ? `[${address}]` : address
       request = http.request(
-        `http://${address}:${port}${path}`,
+        `http://${hostPart}:${port}${path}`,
         {
           method,
           headers: {

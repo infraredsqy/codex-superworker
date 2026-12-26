@@ -738,7 +738,8 @@ export function createHostsProbe({
     if (!catalog.supported || !catalog.complete) {
       return [{ check: 'model-catalog-unavailable', severity: 'warn', summary: 'The shared Codex desktop did not return a complete model catalog.' }]
     }
-    for (const { model, effort } of selections) {
+    const targets = selections.length > 0 ? selections : models.map((model) => ({ model }))
+    for (const { model, effort } of targets) {
       const entries = catalog.models.filter(entry => entry.id === model)
       if (entries.length !== 1) {
         checks.push({
@@ -750,7 +751,8 @@ export function createHostsProbe({
         checks.push({
           check: 'model-effort-unknown',
           severity: 'warn',
-          summary: `host "codex" serves "${model}" without the configured effort ${JSON.stringify(effort)}`,
+          summary: `host "codex" serves "${model}" without the configured effort ${JSON.stringify(effort)} (its catalog lists: ${entries[0].efforts.join(', ')})`,
+          remediation: 'Set the model without an effort to open at the model\'s own default, or pick one of the levels the catalog lists (`config set model ... --host ... --effort ...`).',
         })
       }
     }

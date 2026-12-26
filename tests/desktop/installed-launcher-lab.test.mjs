@@ -237,7 +237,7 @@ test('installed Codex accepts a peer claim, settles plainly, and advances to the
         const threadId = first.dispatches[0].receipt.session.sessionId
         assert.equal(existsSync(join(workspace, '.superworker', 'meta', 'desktop-delivery')), false)
         const notePath = join(workspace, '.superworker', 'meta', 'sessions', `${node}.json`)
-        assert.equal(JSON.parse(readFileSync(notePath, 'utf8')).session_id, threadId)
+        assert.equal(JSON.parse(readFileSync(notePath, 'utf8')).run?.[0]?.session, threadId)
         assert.equal(await controlCommand(peer.port, 'saw ' + JSON.stringify({
           threadId, name: deliveryThreadName(node, 'Relay 0'),
         })), 'saw-yes')
@@ -303,10 +303,11 @@ test('installed plugin dispatches once through the launcher and handles desktop 
         mock.setScript({ mode: 'hold' })
         const sent = JSON.parse(await call('dispatch', [current.cycle, '--json']))
         assert.equal(sent.action, 'dispatch')
-        assert.equal(sent.spawned, current.node)
+        assert.equal(sent.node_id, current.node)
         const notePath = join(lab.workspace, '.superworker', 'meta', 'sessions', `${current.node}.json`)
-        const threadId = JSON.parse(readFileSync(notePath, 'utf8')).session_id
+        const threadId = JSON.parse(readFileSync(notePath, 'utf8')).run?.[0]?.session
         assert.ok(threadId)
+        assert.equal(sent.spawned, threadId)
         await mock.whenRequests(1)
         const duplicate = await call('dispatch', [current.cycle, '--json'], {}, { refused: true })
         assert.match(duplicate, /already had its session started/i)

@@ -4,7 +4,7 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { isInside, sameFilePath } from './session.mjs'
+import { sameFilePath } from './session.mjs'
 
 export class DesktopDispatchError extends Error {
   constructor(code, message) {

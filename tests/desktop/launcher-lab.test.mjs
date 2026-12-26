@@ -263,13 +263,13 @@ test('launcher lifecycle: cold start, dispatch once, duplicate refused, drop/rec
     })
     const saw = () => controlCommand(info.port, `saw ${JSON.stringify({ threadId, name })}`).then((line) => line === 'saw-yes')
     await until(saw, { timeoutMs: 8000, what: 'the surrogate to observe creation and naming on the same service' })
-    const started = await dispatcher.session.call('turn/start', {
+    const turnStarted = await dispatcher.session.call('turn/start', {
       threadId,
       input: buildTurnInput({ text: 'Reply only OK. Do not use tools or do any other work. [launcher-lab]' }),
       model: MODEL,
       effort: EFFORT,
     })
-    const turnId = started?.turn?.id
+    const turnId = turnStarted?.turn?.id
     assert.equal(typeof turnId, 'string')
     const completed = dispatcher.session.recentEvents().find(
       (e) => e.method === 'turn/completed' && e.params?.threadId === threadId && e.params?.turn?.id === turnId,

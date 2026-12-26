@@ -108,3 +108,52 @@ test('inbound door allows omitted model/effort when requireExplicitModel is fals
   assert.equal(opened.body.ok, true, JSON.stringify(opened.body))
   assert.ok(opened.body.sessionId)
 })
+
+test('inbound door resolves a linked git worktree cwd to its main repo ledger', async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'sw-codex-door-wt-')))
+  t.after(() => rmSync(base, { recursive: true, force: true, maxRetries: 3 }))
+  const mainRoot = join(base, 'main')
+  const wtRoot = join(base, 'wt')
+  const homeDir = join(base, 'home')
+  const doorsDir = join(base, 'doors')
+  const codexHome = join(homeDir, '.codex')
+  mkdirSync(join(mainRoot, '.git', 'worktrees', 'wt'), { recursive: true })
+  mkdirSync(wtRoot, { recursive: true })
+  writeFileSync(join(wtRoot, '.git'), `gitdir: ${join(mainRoot, '.git', 'worktrees', 'wt')}\n`)
+  const { alphaId: node } = await createSampleWorkspace({
+    root: mainRoot, homeDir, coreDir: VENDOR_ROOT, pluginsDir: join(VENDOR_ROOT, 'plugins'), claimed: false,
+  })
+  const desktop = createFakeAppServer({
+    codexHome,
+    projects: [fakeProject({ id: 'p1', name: 'Main', roots: [mainRoot] })],
+    models: [fakeModel({ id: 'gpt-6-luna', efforts: ['low'] })],
+  })
+  const connect = () => connectDesktopSession({
+    transport: desktop.createTransport({ kind: 'proxy', shared: true }),
+    clientName: 'door-wt-test',
+    expectedCodexHome: codexHome,
+  })
+  const seen = []
+  const launchId = 'door-wt-1'
+  const door = await startCodexDoor({
+    installation: { stateRoot: base, codexHome, exe: process.execPath },
+    launchId,
+    epoch: () => 'live',
+    homeDir,
+    doorsDir,
+    requireExplicitModel: false,
+    connect: async () => ({ ok: true, identity: { launchId }, check: () => ({ ok: true }), session: await connect() }),
+    executorFor: (opts) => { seen.push({ workspaceRoot: opts.workspaceRoot, threadCwd: opts.threadCwd }); return createDesktopExecutor({ ...opts, connect }) },
+  })
+  t.after(() => door.close())
+  const recordFile = readdirSync(doorsDir).find((f) => f.startsWith('codex-'))
+  const record = JSON.parse(readFileSync(join(doorsDir, recordFile), 'utf8'))
+  const res = await fetch(`http://127.0.0.1:${record.port}/open`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${record.token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ cwd: wtRoot, cycle: 'demo', node, prompt: 'worktree task' }),
+  })
+  const body = await res.json()
+  assert.equal(body.ok, true, JSON.stringify(body))
+  assert.deepEqual(seen, [{ workspaceRoot: mainRoot, threadCwd: wtRoot }])
+})

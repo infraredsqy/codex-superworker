@@ -30,7 +30,10 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createProxyTransport } from '../../mcp/desktop/transport.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
-import { WORKSPACE_PERMISSIONS, createDesktopThread } from '../../mcp/desktop/dispatch.mjs'
+import { createDesktopThread } from '../../mcp/desktop/dispatch.mjs'
+const WORKSPACE_PERMISSIONS = Object.freeze({
+  permissions: ':workspace', approvalPolicy: 'on-request', approvalsReviewer: 'user',
+})
 import { startDesktopLab, closeLabQuietly } from '../../tests/desktop/helpers/lab.mjs'
 import {
   classifyApprovalOutcome, classifyLegacySandboxAnswer, createApprovalGate,

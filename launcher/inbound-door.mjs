@@ -11,7 +11,7 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { globalDoorsDir, open } from '../vendor/superworker-core/dist/index.mjs'
-import { createDesktopExecutor } from '../mcp/desktop/executor.mjs'
+import { createDesktopExecutor, gitMainRootOf } from '../mcp/desktop/executor.mjs'
 import { sameFilePath } from '../mcp/desktop/session.mjs'
 import { openVerifiedDesktopClient, readDesktopBinding } from './plugin-link.mjs'
 
@@ -110,7 +110,12 @@ async function handleOpen(body, { installation, launchId, executorFor, current, 
   if (body.cycle !== undefined && !safeId(body.cycle)) return refuse('invalid_body', 'Invalid cycle id.')
   if (body.node !== undefined && !safeId(body.node)) return refuse('invalid_body', 'Invalid node id.')
 
-  const workspaceRoot = realpathSync(body.cwd)
+  const threadCwd = realpathSync(body.cwd)
+  const main = gitMainRootOf(threadCwd)
+  const workspaceRoot = main.ok && main.association === 'worktree'
+    && lstatSync(join(main.repoRoot, '.superworker'), { throwIfNoEntry: false })?.isDirectory()
+    ? main.repoRoot
+    : threadCwd
   const ledger = join(workspaceRoot, '.superworker')
   if (!lstatSync(ledger, { throwIfNoEntry: false })?.isDirectory()) {
     return refuse('no_record_directory', 'The workspace has no local record directory.')
@@ -122,7 +127,7 @@ async function handleOpen(body, { installation, launchId, executorFor, current, 
   if (key) opening.add(key)
   try {
     if (!current()) return unavailable()
-    const executor = executorFor({ installation, expectedLaunchId: launchId, workspaceRoot })
+    const executor = executorFor({ installation, expectedLaunchId: launchId, workspaceRoot, threadCwd })
     const opened = await executor.dispatch({
       host,
       cycle,

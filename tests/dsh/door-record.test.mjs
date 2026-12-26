@@ -8,7 +8,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import http from 'node:http'
 import { chooseDoor, discoverDshDoors, pidIsAlive, resolveDoorScan, validateDoorRecord } from '../../mcp/dsh/door-record.mjs'
+import { doorRequest } from '../../mcp/dsh/loopback-door.mjs'
 import { deadPid, doorRecord, mintToken, writeDoorFile } from './helpers/door-double.mjs'
 
 const deps = { readText: readFile, readdir, pidIsAlive }
@@ -136,4 +138,24 @@ test('malformed names and non-json files are skipped, not fatal', async () => {
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('doorRequest brackets IPv6 ::1 literals instead of throwing ERR_INVALID_URL', async (t) => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true }))
+  })
+  try {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '::1', resolve)
+    })
+  } catch (err) {
+    if (err?.code === 'EADDRNOTAVAIL' || err?.code === 'EAFNOSUPPORT') return t.skip('IPv6 loopback unavailable')
+    throw err
+  }
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const res = await doorRequest({ address: '::1', port: server.address().port, path: '/health', method: 'GET', token: 't', timeoutMs: 2000, maxBytes: 1024 * 1024 })
+  assert.equal(res.status, 200)
+  assert.deepEqual(JSON.parse(res.text), { ok: true })
 })

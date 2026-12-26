@@ -179,9 +179,10 @@ async function readPluginMetadata() {
 }
 
 function resolveLedgerRoot(cwd) {
-  if (existsSync(join(cwd, '.superworker'))) return cwd
   const main = gitMainRootOf(cwd)
-  if (main.ok && existsSync(join(main.repoRoot, '.superworker'))) return main.repoRoot
+  if (main.ok && main.association === 'worktree' && existsSync(join(main.repoRoot, '.superworker'))) {
+    return main.repoRoot
+  }
   return cwd
 }
 
