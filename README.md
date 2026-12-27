@@ -1,13 +1,13 @@
 # Codex SuperWorker
 
-SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superworker-core/`）、上游同语言技能（`skills/`）、单工具 MCP（工具名 `superworker`）、随桌面启停的共享启动器（`launcher/`）、用户级可逆安装器（`install/`）与只读环境诊断（`diagnostics/`）打在一起；运行时不依赖 Python、Antigravity、DSH 服务或开发机上的其他工程。
+在 Codex 里用聊天或面板规划任务、查看进度，把节点交给 Codex、DSH 或 Antigravity。插件自带引擎、技能、面板、共享启动器、用户级安装器与只读诊断。只用 Codex 时，无需安装另外两个宿主或 Python。
 
 > **想直接安装、诊断或卸载？** 无需了解开发细节，直接看唯一详细指南 [INSTALL.md](INSTALL.md)（Agent 入口路标见 [AGENTS.md](AGENTS.md)）。
 
 ## 用户速览（安装前先看这 5 件事）
 
 1. **可以做什么**：在 Codex 里规划与推进管线，把节点交给 DSH、Antigravity 或 Codex，三个宿主严格对等、共享同一份 `.superworker/` 台账。每个节点消耗所选宿主的配额；分配给 Codex 的节点会在共享桌面创建聊天并发送首轮任务。
-2. **要改变哪个启动入口**：安装器**不会修改或删除你原来的 Codex 桌面入口**，只对原入口做只读校验，然后在用户目录下新建一个专属的共享入口（Windows 为开始菜单 `SuperWorker Desktop.lnk`）。普通入口依然保留规划、DSH、Antigravity 和桌面原生 `codex_app` 工具；需要从 Codex 桌面派单或接收其他宿主的派单时，从自建的共享入口打开。
+2. **选哪个入口**　安装器保留原来的 Codex 快捷方式，在 Windows 开始菜单另建 **SuperWorker Desktop**。从共享入口启动可用面板，Codex 也能自动接单。当前 Windows 共享模式下，助手暂时无法用桌面原生工具读取或管理其他聊天。需要这些功能时，先确认手头任务已结束，完全退出后从原入口启动。普通入口仍可在聊天中规划和向 DSH、Antigravity 派单。
 3. **何时需要本人在场**：
    - 安装、升级（含 Windows 一次性退出后升级/重开）、卸载前，确认预览列出的安装路径、权限影响、现有入口引用、配额影响与任何阻断原因（以及是否同意 `--purge-drift` 清理用户改动；`--after-exit` 不接受 `--purge-drift`）；
    - 运行期间若宿主弹出执行审批，由你亲自决定接受或拒绝；
@@ -20,7 +20,7 @@ SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superw
 
 ## 平台与当前验证边界
 
-- **Windows**：已实测退出后升级并自动重开、侧栏建聊和新聊天权限继承。三宿主 [EXP3 实机接力](docs/desktop-session.md#exp3-实机接力) 一次启动完成 9 个节点。快捷方式双击链与托盘仍待单独验收。共享模式下桌面原生 `codex_app` 工具不可用，普通入口保留该能力。
+- **Windows**　已实测退出后升级并自动重开、侧栏建聊、新聊天权限继承和[面板](docs/panel.md)写入灵感。三宿主 [EXP3 实机接力](docs/desktop-session.md#exp3-实机接力) 一次启动完成 9 个节点。直接双击快捷方式、托盘行为和从面板发起的整条管线仍待现场验收。
 - **macOS / Linux**：仅完成公共层/样例形态的模拟与单元测试（WSL2 仅验证公共层与服务协议）；**未完成原生桌面验收，尚未交付硬杀启动器时的作业对象等价物，直连适配器尚未向启动器报告对端到达，且不支持 `--after-exit` / `--reopen-shared` / `--reopen-only`**。
 
 完整平台矩阵、已知限制、实测诊断输出与恢复步骤见 [INSTALL.md](INSTALL.md)。
@@ -34,13 +34,13 @@ SuperWorker 的 Codex 本地插件。它把 DSH 引擎与插件（`vendor/superw
 - **节点生命周期归 Core**：Core 的 `meta/sessions/<node>.json` 记录派发会话信息，Core 的 `started` 标记与 `relay-faults` 负责并发防重与故障留痕；Codex 不再维护平行的影子账本、额外交付令牌或独立恢复命令。
 - **接收其他宿主的工作**：从共享入口打开 Codex 后，DSH 或 Antigravity 可把已认领的 Codex 节点交给共享门牌，Codex 创建聊天并发送首轮。
 - **新聊天权限**：本机派单和跨宿主入站都跟随当前账号在 Codex **新聊天**中保存的本机权限选择。项目单独配置了权限、宿主有限制或无法确认选择时，沿用共享服务的生效配置。插件不修改用户设置，也不替用户审批。详见[权限继承](docs/permission-inheritance.md)。
-- **工作目录与项目**：无需提前添加项目。首次派单找不到匹配项目时，插件请 Codex 桌面打开主仓库目录，窗口可能切到该项目。已有项目直接复用。若未能及时归组，聊天仍在选定目录执行，可在「最近」中查找。关联工作树共用主仓库的 `.superworker/` 台账。
+- **工作目录与项目**　首次派单时，插件可请 Codex 打开尚未添加的目录，桌面可能切换项目并询问是否信任该文件夹。希望无人值守时，可事先打开目标目录并处理信任提示。若未能及时归组，可在「最近」中查找聊天。关联工作树共用主仓库的 `.superworker/` 台账。
 
 详见[平等宿主接力约定](docs/cycle-advance-contract.md)和[技能说明](docs/host-differences.md)。
 
 ## 安装与在 Codex 中显式引用 `sw-route`
 
-> **完整安装、诊断、升级、回滚与卸载步骤**（含预检、原入口保护、权限与路径约束、实测诊断输出和平台限制）请统一以 [INSTALL.md](INSTALL.md) 为准。下方仅列纯插件注册与显式调用技能的速查。
+> 要使用面板和 Codex 自动接单，请按 [INSTALL.md](INSTALL.md) 安装。下面的命令只注册插件，跳过了共享入口和桌面绑定的安装。
 
 要求：Node.js 26+（实测 `v26.15.0`）；支持本地插件的 Codex CLI（实测 `codex-cli 0.180.0-alpha.5.1`）。仓库根（或在源码检出里用 `scripts/pack.mjs --out <目录>` 打出的独立目录）本身既是插件根，也是本地 marketplace 根。
 
@@ -69,27 +69,27 @@ codex plugin list --marketplace superworker-local --json    # installed=true, en
 {"word":"config","args":["describe","code","test_tier","doc_sync"],"cwd":"C:/path/to/project"}
 ```
 
-## 只读面板（SuperWorker Panel）
+## SuperWorker 面板
 
-同一个 `superworker` 服务还挂着一个 App 专用的只读浏览面板：读当前工作区的 `.superworker/` 台账（九节点地图、总览、节点明细、各池与指令台账、会话侧）。面板不参与节点结算和接力——认领、预检、重试、结算与审批全部仍走 `superworker` 工具与 Core。桌面入口有两个：
+从共享入口启动 Codex，在桌面「更多」或聊天侧栏的「更多」中打开 SuperWorker。聊天目录能唯一匹配一个项目时，面板会预选它。**操作前看一眼顶部的工作区**，手动选择优先。全局入口可以先改设置，再选项目。
 
-- **全局入口**：桌面「更多」菜单中的 SuperWorker Panel。无来源聊天，打开后手动选择工作区。
-- **聊天入口**：聊天界面的侧栏 App 入口。来源聊天目录唯一匹配的项目根自动预选，可手动切换。
+- **管理台账**　浏览地图和节点详情，记录、完成或搁置灵感，新增、归档或撤回指令，调整项目、管线和节点配置。
+- **模型与配置**　设置里的全局默认和模型名册供本机各项目共用。选择 Codex 模型时可一并设置思考强度。首次引导、地图样式、固定标签和插件开关只保存在本机 Codex 偏好中。
+- **开始工作**　新规划、开节点、推进和重试可能创建聊天并发送首轮请求，消耗目标模型的额度。批量执行前建议核对节点选型、复审轮数和并发数。执行审批沿用各宿主设置。
 
-深链（`codex://plugins/…`）首跳可能落在插件详情页；日常请从「更多」菜单或聊天侧栏进入。项目选择器每个桌面项目根一项；「重新读一遍」与可见时的自动节拍重读当前工作区。面板只读：页面上所有写动作一律拒绝，不写台账、不起进程、不保持长连接；桌面绑定缺失或服务不可达时，面板以错误文本说明原因（桌面绑定的唯一说明见 [docs/install.md](docs/install.md)），普通 `superworker` 工具不受影响。
-
-用法、离线表现、测试方法与证据边界见 [docs/panel.md](docs/panel.md)。
+面板可见时会定期刷新，也可点「重新读一遍」。已有聊天从桌面侧栏打开。若首轮回执不明，先核对聊天和台账再决定是否重试。深链有时只会打开插件详情页。更多细节见[面板说明](docs/panel.md)。
 
 ## 同步、校验、打包
 
 > **以下命令仅在源码检出根执行**：`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`package.json`。在打包出的独立目录里请只按上面的安装步骤使用 Codex 插件；发布件的加载与调用验证由隔离测试自行打包完成。
 
-同步和跨仓测试读取两个上游。DSH 提供已构建的 Core、插件与技能，Antigravity 提供共享的 MCP 代码。校验、打包和插件运行均可脱离上游仓库。开发者可在源码仓使用 `$sync-codex` 检查两边的变化并同步。
+同步和跨仓测试读取两个上游。DSH 提供已构建的 Core、插件、技能和独立面板，Antigravity 提供共享 MCP 代码和主题适配。校验、打包和插件运行均可脱离上游仓库。开发者可在源码仓使用 `$sync-codex` 检查两边的变化并同步。
 
 ```pwsh
 $dsh = 'C:/path/to/dsh-superworker'
 $ag = 'C:/path/to/antigravity-superworker'
 $out = 'C:/path/to/isolated/codex-superworker'
+npm --prefix $dsh run bundle:standalone-ui                    # 在 DSH 构建独立面板
 node scripts/sync.mjs --upstream $dsh --mcp-upstream $ag --lang zh
 node scripts/sync.mjs --upstream $dsh --mcp-upstream $ag --lang zh --check
 node scripts/verify.mjs                                        # 离线核对 sync-manifest.json
@@ -98,7 +98,7 @@ node scripts/pack.mjs --out $out                               # 打独立发布
 
 - 默认读取同级 `../dsh-superworker` 与 `../antigravity-superworker`。可用 `SW_UPSTREAM_DIR` 和 `SW_MCP_UPSTREAM_DIR` 指定路径，命令行选项优先。`--lang zh|en` 默认 `zh`，`--root <dir>` 可把生成物写到别处做对照。
 - `sync-manifest.json` 记录两边的版本和提交，以及每个文件的来源、大小与 SHA-256。相同输入产生逐字节一致的输出。`verify` 会列出缺失、改动和多余的文件。
-- `vendor/superworker-core/`、`skills/`、`mcp/shared/` 和清单由脚本生成。共享 MCP 在 AG 源仓维护，Codex 的工作区解析、权限和派发留在本仓。
+- `vendor/superworker-core/`、`vendor/superworker-ui/`、`skills/`、`mcp/shared/` 和清单由脚本生成。共享 MCP 在 AG 源仓维护，Codex 的工作区解析、权限和派发留在本仓。
 - **文件安全**：`pack.mjs` 与 `sync.mjs` 在写入或清空前校验目标根与受管目录的归属与规范路径；遇到软链接目标、外来文件或陌生顶层目录一律拒绝并原样保留。
 
 ## 测试
@@ -110,7 +110,7 @@ npm test                 # 快档：同步与溯源、MCP 透传与规划、宿�
 npm run test:desktop     # 桌面库快档（launcher / session / dispatch / inbound-door）
 npm run test:desktop:lab # 隔离真实 Codex App Server 实验（权限继承 / 桌面交付 / 启动器）
 npm run test:panel       # 面板快档（已并入 npm test）：项目选择、台账帧、页面运行时、真实 stdio 协议面
-npm run test:panel:lab   # 面板真实 CLI lab（单列）：打包注册 + 真实共享 App Server，零模型请求
+npm run test:panel:lab   # 面板真实 CLI lab（单列）：打包注册 + 真实共享 App Server，派单使用本机模拟模型
 npm run test:panel:render # 面板离线渲染（单列）：Chrome 沙箱 iframe × 亮暗 × 1440/440，另需 Python/Playwright
 npm run test:peers       # 可选跨仓联调：需同级 dsh-superworker 与 antigravity-superworker 及已构建的 Core，六个方向共享临时台账
 npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和卸载（替身桌面与模拟模型）
@@ -126,9 +126,9 @@ npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和
 
 `scripts/pack.mjs` 产物（发布件）目前携带以下安装与运行时文件：
 
-- `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
-- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询，`mcp/panel/` 承载只读面板面（见 [只读面板](docs/panel.md)）。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
-- `vendor/superworker-core/`、`skills/`、`mcp/shared/`、`sync-manifest.json` 包含两处上游的同步产物和来源记录。
+- `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json` 包含插件清单、MCP 服务声明与本地 marketplace。模型使用 `superworker` 工具，面板另有仅向应用开放的工具。
+- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询，`mcp/panel/` 承载[原生面板](docs/panel.md)。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
+- `vendor/superworker-core/`、`vendor/superworker-ui/`、`skills/`、`mcp/shared/`、`sync-manifest.json` 包含两处上游的同步产物和来源记录。
 - `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
 - `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover`、Windows 一次性 `--after-exit` / `--reopen-shared` / `--reopen-only` 编排器与三平台入口适配，见 [docs/install.md](docs/install.md)）。
 - `diagnostics/`：只读环境诊断 CLI（九态词汇表、活跃轮次保守提示、无安装样例冒烟与 JSON 输出，复跑命令见 [diagnostics/README.md](diagnostics/README.md)）。
