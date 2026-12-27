@@ -38,6 +38,19 @@ function makeFakeWinShell() {
   const links = new Map()
   const quoted = (command) => [...command.matchAll(/'((?:[^']|'')*)'/g)].map((match) => match[1].replace(/''/g, "'"))
   const runner = (command) => {
+    if (command.includes('$sc.IconLocation = $icon')) {
+      const [path, target, args, workingDirectory, iconLocation, previousIcon] = quoted(command)
+      const link = links.get(path.toLowerCase())
+      if (!link || link.target !== target || link.arguments !== args || link.workingDirectory !== workingDirectory) {
+        return { status: 0, stdout: '', stderr: '' }
+      }
+      if (link.iconLocation && link.iconLocation !== previousIcon && link.iconLocation !== iconLocation) {
+        return { status: 0, stdout: '', stderr: '' }
+      }
+      link.iconLocation = iconLocation
+      writeFileSync(path, JSON.stringify(link), 'utf8')
+      return { status: 0, stdout: JSON.stringify({ iconLocation }), stderr: '' }
+    }
     if (command.includes('$sc.Save()')) {
       const [entryPath, target, args, wd] = quoted(command)
       const link = { path: entryPath, target, arguments: args, workingDirectory: wd }
@@ -791,6 +804,7 @@ test('win32 entry shape (fake shell): create/read/match, user-modified kept, sca
   assert.match(record.path, /SuperWorker Desktop\.lnk$/)
   assert.equal(record.target.toLowerCase(), join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe').toLowerCase())
   assert.match(record.arguments, /open-desktop\.vbs/)
+  if (process.platform === 'win32') assert.equal(record.iconLocation, `${process.execPath},0`)
   assert.equal(fake.links.has(record.path.toLowerCase()), true)
   const wrapper = readFileSync(record.wrapper, 'utf8')
   assert.match(wrapper, /sh\.Run "".*desktop-launcher\.mjs.*--config.*--state-root/, 'wrapper must run the packed launcher hidden')
@@ -829,6 +843,19 @@ test('win32 entry shape (fake shell): create/read/match, user-modified kept, sca
     from: artifact, root: iso2.root, entryChain: [process.execPath, '--x'], entryExe: process.execPath,
     codexHome: iso2.codexHome, codexExe: 'fake-codex', env: env2, platform: 'win32', shell: fake2.runner, runCodex: fakeCodex2.runner,
   })
+  // An upgrade of an old shortcut can add its first icon. A subsequent user icon is kept.
+  const manifestPath = join(iso2.root, MANIFEST_NAME)
+  const legacy = readInstallManifest(iso2.root)
+  const link2 = fake2.links.get(installed.entry.path.toLowerCase())
+  delete legacy.entries[0].iconLocation
+  delete link2.iconLocation
+  writeFileSync(manifestPath, JSON.stringify(legacy), 'utf8')
+  const upgradeOptions = { root: iso2.root, env: env2, platform: 'win32', shell: fake2.runner, runCodex: fakeCodex2.runner }
+  await upgradeProduct({ ...upgradeOptions, from: artifactV2 })
+  if (process.platform === 'win32') assert.equal(link2.iconLocation, `${process.execPath},0`)
+  link2.iconLocation = 'C:\\custom\\user.ico,0'
+  await upgradeProduct({ ...upgradeOptions, from: artifact })
+  assert.equal(link2.iconLocation, 'C:\\custom\\user.ico,0')
   const removed = await uninstallProduct({ root: iso2.root, env: env2, platform: 'win32', shell: fake2.runner, runCodex: fakeCodex2.runner })
   assert.equal(removed.ok, true)
   assert.deepEqual(removed.removedEntries, [{ path: installed.entry.path, state: 'removed' }])

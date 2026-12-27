@@ -1,6 +1,6 @@
 # 用户级安装、升级与卸载（install/，可逆交付）
 
-从**独立打包产物**（`scripts/pack.mjs` 的输出，内含插件、启动器与安装器）安装到隔离的用户级环境：Codex 插件注册 + 共享桌面启动器 + 一个本安装自建的桌面入口。设计依据 [windows-launcher.md](../design/windows-launcher.md) 与 [desktop-launcher.md](desktop-launcher.md)；面向用户与安装 Agent 的统一指南是随发布件交付的 [AGENTS.md](../AGENTS.md)（入口路标）与 [INSTALL.md](../INSTALL.md)（唯一详细指南），本文是工程组件说明。
+安装器从独立发布件注册 Codex 插件、配置[共享启动器](desktop-launcher.md)并创建一个用户级入口。本文介绍工程实现。实际安装和恢复请按 [AGENTS.md](../AGENTS.md) 与 [INSTALL.md](../INSTALL.md) 操作。
 
 ## 组成
 
@@ -28,6 +28,8 @@
 安装时将本机状态根、Codex 配置目录和 CLI 绝对路径写入安装副本的 `mcp/desktop-binding.json`，供 Codex 缓存的插件定位本次启动记录。原始发布件拒收任何预置绑定。发布件摘要保持可重现，安装台账额外登记绑定文件的散列。升级先验证新发布件，再生成绑定，中断恢复同时核对发布件摘要与绑定散列。
 
 Windows 原快捷方式校验保存目标、工作目录和参数摘要，直接引用的已识别脚本也按摘要复核。若启动脚本单独给桌面传递本地 HTTP 代理，安装时用 `--desktop-loopback-proxy` 启用桌面对端核验。只保存开关，代理值仅随当次服务进程生效。详见 [安装指南](../INSTALL.md)。
+
+Windows 自建入口优先引用原快捷方式的本地图标，其次使用 Codex 桌面可执行文件的图标。安装包不携带图标资源。升级或恢复完成换装时，仅刷新仍与台账匹配的自建入口，保留手动选择的图标。图标无法设置不影响启动。
 
 ## 生命周期语义（硬规则）
 

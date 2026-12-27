@@ -13,7 +13,7 @@
  * The `shell` option on every entry operation injects a fake pwsh runner for the fast tier;
  * the default runs a real hidden pwsh child (installer-lab covers the real .lnk shape).
  */
-import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, realpathSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, join, resolve } from 'node:path'
 
@@ -79,12 +79,80 @@ function readShortcuts(paths, { env, shell }) {
     `$out = foreach ($p in @(${list})) {`,
     '  if (Test-Path -LiteralPath $p) {',
     '    $s = $ws.CreateShortcut($p)',
-    '    [pscustomobject]@{ path = $p; target = $s.TargetPath; arguments = $s.Arguments; workingDirectory = $s.WorkingDirectory }',
+    '    [pscustomobject]@{ path = $p; target = $s.TargetPath; arguments = $s.Arguments; workingDirectory = $s.WorkingDirectory; iconLocation = $s.IconLocation }',
     '  }',
     '}',
     '@($out) | ConvertTo-Json -Compress -Depth 3',
   ].join('; ')
   return parseShortcutJson(runShell(shell, command, 'read the shortcuts').stdout)
+}
+
+function localIcon(file, index, env) {
+  const expanded = file?.replace(/%([^%]+)%/g, (match, name) => {
+    const key = Object.keys(env).find((key) => key.toLowerCase() === name.toLowerCase())
+    return env[key] ?? match
+  })
+  if (!expanded || !/^[a-z]:[\\/]/i.test(expanded) || !/\.(ico|exe|dll|icl|cpl|mun)$/i.test(expanded)) return null
+  if (!Number.isInteger(index) || index < -2147483648 || index > 2147483647) return null
+  if (/\.ico$/i.test(expanded) && index !== 0) return null
+  try {
+    // Ignore UNC paths, including when reached by a link from a drive-letter path.
+    const actual = realpathSync.native(expanded)
+    if (!/^[a-z]:[\\/]/i.test(actual) || !statSync(actual).isFile()) return null
+  } catch {
+    return null
+  }
+  return `${expanded},${index}`
+}
+
+function originalIcon(shortcutPath, { env, shell }) {
+  if (!shortcutPath) return null
+  try {
+    const [shortcut] = readShortcuts([shortcutPath], { env, shell })
+    const match = /^(.*),\s*([+-]?\d+)$/.exec(shortcut?.iconLocation?.trim() ?? '')
+    if (match === null) return null
+    return localIcon(match[1].trim().replace(/^"(.+)"$/, '$1'), Number(match[2]), env)
+  } catch {
+    return null
+  }
+}
+
+export function refreshEntryIcon(record, { entry, env, shell, log }) {
+  if (!entry) return
+  const candidates = new Set([originalIcon(entry.shortcutPath, { env, shell }), localIcon(entry.executablePath, 0, env)])
+  for (const icon of candidates) {
+    if (icon === null) continue
+    const command = [
+      '$ErrorActionPreference = "Stop"',
+      `$path = ${psQuote(record.path)}`,
+      'if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return }',
+      '$ws = New-Object -ComObject WScript.Shell',
+      '$sc = $ws.CreateShortcut($path)',
+      `if ($sc.TargetPath -ne ${psQuote(record.target)} -or $sc.Arguments -ne ${psQuote(record.arguments)} -or $sc.WorkingDirectory -ne ${psQuote(record.workingDirectory)}) { return }`,
+      `$icon = ${psQuote(icon)}`,
+      // An older installer never set an icon; preserve any custom icon on those entries too.
+      record.iconLocation
+        ? `if ($sc.IconLocation -ne $icon -and $sc.IconLocation -ne ${psQuote(record.iconLocation)}) { return }`
+        : 'if ($sc.IconLocation -ne $icon -and $sc.IconLocation -notin @("", ",0")) { return }',
+      'if ($sc.IconLocation -ne $icon) {',
+      '  $file = $icon.Substring(0, $icon.LastIndexOf(","))',
+      '  if ($file -like "*.ico") { [Drawing.Icon]::new($file).Dispose() }',
+      '  $sc.IconLocation = $icon',
+      '  if ($sc.IconLocation -ne $icon) { throw "shortcut icon was rejected" }',
+      '  $sc.Save()',
+      '}',
+      '$readBack = $ws.CreateShortcut($path)',
+      'if ($readBack.IconLocation -ne $icon) { throw "shortcut icon did not read back" }',
+      '[pscustomobject]@{ iconLocation = $readBack.IconLocation } | ConvertTo-Json -Compress',
+    ].join('\n')
+    try {
+      const [written] = parseShortcutJson(runShell(shell, command, 'set the Start Menu shortcut icon').stdout)
+      if (written) record.iconLocation = written.iconLocation
+      return
+    } catch {
+      log('[install] could not apply a shortcut icon')
+    }
+  }
 }
 
 /** The hidden-launcher wrapper this install owns: node runs the packed launcher with no console. */
@@ -101,7 +169,7 @@ export function wrapperContent({ nodeExe, launcherPath, configPath, stateDir }) 
   ].join('\r\n')
 }
 
-export async function createEntry({ env = process.env, root, appDir, configPath, stateDir, nodeExe, shell, log = () => {} }) {
+export async function createEntry({ env = process.env, root, appDir, configPath, stateDir, nodeExe, entry, shell, log = () => {} }) {
   const plan = planEntryPath(env, root)
   const wscript = join(env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe')
   if (!existsSync(wscript)) {
@@ -133,7 +201,7 @@ export async function createEntry({ env = process.env, root, appDir, configPath,
     throw new Error(`the created shortcut does not read back as written: ${JSON.stringify(written)}`)
   }
   log(`[install] entry created: ${plan.path} (start-menu)`)
-  return {
+  const record = {
     kind: 'start-menu',
     path: plan.path,
     target: wscript,
@@ -142,6 +210,8 @@ export async function createEntry({ env = process.env, root, appDir, configPath,
     wrapper: wrapperPath,
     nodeExe,
   }
+  refreshEntryIcon(record, { entry, env, shell, log })
+  return record
 }
 
 /**
@@ -219,6 +289,7 @@ export default {
   defaultProductRoot,
   planEntryPath,
   createEntry,
+  refreshEntryIcon,
   readEntryRecord,
   removeEntryRecord,
   scanEntries,

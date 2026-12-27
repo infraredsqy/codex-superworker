@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url'
 import { resolveCodexExe } from '../../launcher/platforms/common.mjs'
 import { makeLabEnv } from '../desktop/helpers/lab.mjs'
 import { PLUGIN_ID } from '../../install/install.mjs'
+import { defaultShell } from '../../install/platforms/win32.mjs'
 
 const pluginVersion = JSON.parse(readFileSync(new URL('../../plugin.json', import.meta.url), 'utf8')).version
 
@@ -55,6 +56,7 @@ let artifactV2 = null
 let codexHome = null
 let root = null
 let originalEntry = null
+let originalIconLocation = null
 let env = null
 const kept = []
 
@@ -71,29 +73,43 @@ before(async () => {
   for (const dir of [env.HOME, env.LOCALAPPDATA]) mkdirSync(dir, { recursive: true })
   // The original entry: a REAL .lnk in the isolated Start Menu, targeting this node (never launched).
   originalEntry = join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Codex.lnk')
-  createShortcut(originalEntry, process.execPath, '', base)
+  const iconFile = join(base, "Codex's icon.ico")
+  runPowerShell(`$file = [IO.File]::Create(${psQuote(iconFile)}); try { [Drawing.SystemIcons]::Information.Save($file) } finally { $file.Dispose() }`)
+  originalIconLocation = `${iconFile},0`
+  createShortcut(originalEntry, process.execPath, '', base, originalIconLocation)
 })
 
 after(() => {
   for (const dir of kept) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
 })
 
-function createShortcut(path, target, args, workingDirectory) {
+function psQuote(value) {
+  return `'${String(value).replace(/'/g, "''")}'`
+}
+
+function runPowerShell(command) {
+  const result = defaultShell(`$ErrorActionPreference = "Stop"; ${command}`)
+  assert.equal(result.status, 0, result.stderr || result.stdout)
+  return result.stdout.trim()
+}
+
+function createShortcut(path, target, args, workingDirectory, iconLocation) {
   mkdirSync(dirname(path), { recursive: true })
-  const q = (value) => `'${String(value).replace(/'/g, "''")}'`
   const command = [
-    '$ErrorActionPreference = "Stop"',
     '$ws = New-Object -ComObject WScript.Shell',
-    `$sc = $ws.CreateShortcut(${q(path)})`,
-    `$sc.TargetPath = ${q(target)}`,
-    `$sc.Arguments = ${q(args)}`,
-    `$sc.WorkingDirectory = ${q(workingDirectory)}`,
+    `$sc = $ws.CreateShortcut(${psQuote(path)})`,
+    `$sc.TargetPath = ${psQuote(target)}`,
+    `$sc.Arguments = ${psQuote(args)}`,
+    `$sc.WorkingDirectory = ${psQuote(workingDirectory)}`,
+    ...(iconLocation ? [`$sc.IconLocation = ${psQuote(iconLocation)}`] : []),
     '$sc.Save()',
   ].join('; ')
-  const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true, timeout: 30000 })
-  if (result.status !== 0 || !existsSync(path)) {
-    throw new Error(`could not create the sample shortcut ${path}: ${String(result.stderr ?? '').slice(0, 300)}`)
-  }
+  runPowerShell(command)
+  assert.equal(existsSync(path), true)
+}
+
+function readShortcutIcon(path) {
+  return runPowerShell(`(New-Object -ComObject WScript.Shell).CreateShortcut(${psQuote(path)}).IconLocation`)
 }
 
 function runCli(args, { crashAfter = null, timeoutMs = 300000 } = {}) {
@@ -170,6 +186,8 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   const entryPath = installResult.entry.path
   assert.equal(existsSync(entryPath), true, 'the real Start-Menu shortcut must exist on disk')
   assert.match(entryPath, /SuperWorker Desktop\.lnk$/)
+  assert.equal(readShortcutIcon(entryPath), originalIconLocation, 'use the icon declared on the original shortcut')
+  assert.equal(manifest.entries[0].iconLocation, originalIconLocation)
   const listed = listedPlugin()
   assert.equal(listed?.installed, true)
   assert.equal(listed?.enabled, true)
@@ -197,6 +215,8 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
 
   // 5. Upgraded upgrade with an injected interruption: the CLI really dies mid-switch, and the
   // recovery completes it — the root ends on the new build with the new version registered.
+  createShortcut(originalEntry, process.execPath, '', base, `${join(base, 'missing.ico')},0`)
+  const originalBytes = readFileSync(originalEntry)
   const crashed = runCli(['upgrade', '--from', artifactV2, '--root', root, '--codex-home', codexHome], { crashAfter: 'switch-old' })
   assert.equal(crashed.status, 70, `expected the injected interruption to kill the upgrade: ${crashed.stderr}`)
   assert.equal(existsSync(join(root, 'switch-journal.json')), true)
@@ -206,6 +226,8 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   const manifestV2 = JSON.parse(readFileSync(join(root, 'install-manifest.json'), 'utf8'))
   assert.equal(manifestV2.version, '9.8.8-next')
   assert.equal(manifestV2.registration.state, 'registered')
+  assert.equal(readShortcutIcon(entryPath), `${process.execPath},0`, 'fall back to the desktop executable when the original icon is missing')
+  assert.equal(manifestV2.entries[0].iconLocation, `${process.execPath},0`)
   checkCacheBinding(manifestV2)
   assert.equal(existsSync(join(root, 'switch-journal.json')), false)
   assert.equal(listedPlugin()?.version, '9.8.8-next')
@@ -217,7 +239,6 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
 
   // 7. Real uninstall: owned shortcut removed, plugin AND marketplace registrations removed,
   // root gone, original .lnk kept byte-identical.
-  const originalBytes = originalBefore
   const removed = runCli(['uninstall', '--root', root, '--codex-home', codexHome])
   assert.equal(removed.status, 0, removed.stderr || removed.stdout)
   const removedResult = parseCliJson(removed.stdout)

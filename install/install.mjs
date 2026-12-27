@@ -538,12 +538,29 @@ function pinLegacyConfig(root, pins) {
   writeAtomic(path, `${JSON.stringify(config, null, 2)}\n`)
 }
 
+async function finishUpgrade({ root, manifest, pins, env, shell, runCodex, log }) {
+  pinLegacyConfig(root, pins)
+  manifest.registration = await refreshRegistration({ manifest, root, env, runCodex, log })
+  try {
+    const config = JSON.parse(readFileSync(join(root, CONFIG_DIR, LAUNCHER_CONFIG_NAME), 'utf8'))
+    if (config.platform === 'win32') {
+      const entryPlatform = await loadEntryPlatform('win32')
+      for (const record of manifest.entries) {
+        entryPlatform.refreshEntryIcon(record, { entry: config.entry, env, shell, log })
+      }
+    }
+  } catch {
+    log('[install] could not refresh the shortcut icon')
+  }
+  writeInstallManifest(root, manifest)
+}
+
 /**
  * Finish or undo an interrupted upgrade switch, judged from the filesystem (the journal only
  * marks that a switch was in flight). The three reachable interrupted states are completed or
  * restored; anything unexplainable refuses by name instead of guessing.
  */
-export async function recoverInstall({ root, env = process.env, runCodex = defaultRunCodex, log = () => {} } = {}) {
+export async function recoverInstall({ root, env = process.env, shell, runCodex = defaultRunCodex, log = () => {} } = {}) {
   const rootPath = resolve(root)
   if (!existsSync(rootPath)) return { ok: true, action: 'clean' }
   const journal = readJournal(rootPath)
@@ -598,9 +615,7 @@ export async function recoverInstall({ root, env = process.env, runCodex = defau
   }
   const finalize = async () => {
     const manifest = { ...journal.manifest, updatedAt: new Date().toISOString() }
-    pinLegacyConfig(rootPath, journal.pins)
-    manifest.registration = await refreshRegistration({ manifest, root: rootPath, env, runCodex, log })
-    writeInstallManifest(rootPath, manifest)
+    await finishUpgrade({ root: rootPath, manifest, pins: journal.pins, env, shell, runCodex, log })
     maybeCrash('manifest')
     // Existence is judged now, not at entry: the (staging present, no backup yet) branch creates
     // the backup by renaming the old app away during this very recovery.
@@ -894,7 +909,8 @@ async function ensureEntryShaped({ rootPath, manifest, entryPlatform, env, shell
       kept.push({ path: record.path, reason: 'the entry exists but its target no longer matches what this install created; kept untouched (user-modified entries are protected)' })
       continue
     }
-    const recreated = await entryPlatform.createEntry({ env, root: rootPath, appDir: join(rootPath, APP_DIR), configPath, stateDir: join(rootPath, STATE_DIR), nodeExe: record.nodeExe, shell, log })
+    const entry = entryPlatform.id === 'win32' && existsSync(configPath) ? JSON.parse(readFileSync(configPath, 'utf8')).entry : undefined
+    const recreated = await entryPlatform.createEntry({ env, root: rootPath, appDir: join(rootPath, APP_DIR), configPath, stateDir: join(rootPath, STATE_DIR), nodeExe: record.nodeExe, entry, shell, log })
     Object.assign(record, recreated)
     created.push(record.path)
   }
@@ -928,7 +944,7 @@ export async function installProduct({
   if (!artifact.ok) throw Object.assign(new Error(artifact.reason), { code: 'artifact-invalid' })
   maybeCrash('verify-artifact')
   // Recovery runs before the root is judged, so transient switch leftovers never look foreign.
-  const recovered = await recoverInstall({ root: rootPath, env, runCodex, log })
+  const recovered = await recoverInstall({ root: rootPath, env, shell, runCodex, log })
   if (!recovered.ok) throw Object.assign(new Error(recovered.reason), { code: 'recover-refused' })
   const state = rootStateOf(rootPath)
   if (state.state === 'invalid' || state.state === 'foreign') throw Object.assign(new Error(state.reason), { code: 'root-foreign' })
@@ -994,7 +1010,7 @@ export async function installProduct({
   maybeCrash('app-copy')
   const configPath = join(rootPath, CONFIG_DIR, LAUNCHER_CONFIG_NAME)
   writeAtomic(configPath, `${JSON.stringify(launcherConfig, null, 2)}\n`)
-  const entryRecord = await entryPlatform.createEntry({ env, root: rootPath, appDir: join(rootPath, APP_DIR), configPath, stateDir: join(rootPath, STATE_DIR), nodeExe: process.execPath, shell, log })
+  const entryRecord = await entryPlatform.createEntry({ env, root: rootPath, appDir: join(rootPath, APP_DIR), configPath, stateDir: join(rootPath, STATE_DIR), nodeExe: process.execPath, entry: launcherConfig.entry, shell, log })
   maybeCrash('entry')
   const registration = registerPlugin({ exe: resolvedCodexExe, appDir: join(rootPath, APP_DIR), codexHome: home.codexHome, env, runCodex, log })
   maybeCrash('register')
@@ -1050,13 +1066,14 @@ export async function upgradeProduct({
   codexHome,
   env = process.env,
   platform = process.platform,
+  shell,
   runCodex = defaultRunCodex,
   log = () => {},
 } = {}) {
   const rootPath = resolve(root ?? (await loadEntryPlatform(platform)).defaultProductRoot(env))
   const artifact = verifyArtifact(from)
   if (!artifact.ok) throw Object.assign(new Error(artifact.reason), { code: 'artifact-invalid' })
-  const recovered = await recoverInstall({ root: rootPath, env, runCodex, log })
+  const recovered = await recoverInstall({ root: rootPath, env, shell, runCodex, log })
   if (!recovered.ok) throw Object.assign(new Error(recovered.reason), { code: 'recover-refused' })
   const manifest = readInstallManifest(rootPath)
   if (manifest === null) throw Object.assign(new Error(`nothing is installed under ${rootPath}; install first`), { code: 'not-installed' })
@@ -1141,9 +1158,7 @@ export async function upgradeProduct({
   maybeCrash('switch-old')
   renameSync(staging, app)
   maybeCrash('switch-new')
-  pinLegacyConfig(rootPath, pins)
-  newManifest.registration = await refreshRegistration({ manifest: newManifest, root: rootPath, env, runCodex, log })
-  writeInstallManifest(rootPath, newManifest)
+  await finishUpgrade({ root: rootPath, manifest: newManifest, pins, env, shell, runCodex, log })
   maybeCrash('manifest')
   rmSync(backup, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
   maybeCrash('cleanup')
@@ -1169,7 +1184,7 @@ export async function uninstallProduct({
   log = () => {},
 } = {}) {
   const rootPath = resolve(root ?? (await loadEntryPlatform(platform)).defaultProductRoot(env))
-  const recovered = await recoverInstall({ root: rootPath, env, runCodex, log })
+  const recovered = await recoverInstall({ root: rootPath, env, shell, runCodex, log })
   if (!recovered.ok) throw Object.assign(new Error(recovered.reason), { code: 'recover-refused' })
   const { manifest, stalePointer } = assertNotRunning(rootPath)
   if (manifest === null) throw Object.assign(new Error(`nothing is installed under ${rootPath}`), { code: 'not-installed' })
