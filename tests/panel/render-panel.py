@@ -32,12 +32,16 @@ function send(body) { frame.contentWindow.postMessage({jsonrpc:'2.0', ...body}, 
 onmessage = async ({source, data}) => {
   if (source !== frame.contentWindow || data.jsonrpc !== '2.0') return
   const {method, id, params} = data
-  if (method === 'ui/initialize') {
+  if (method === 'lab/refresh-click') {
+    window.manual = params.active
+  } else if (method === 'ui/initialize') {
     send({id, result: {protocolVersion:'2026-01-26', hostInfo:{name:'Lab Host',version:'1'},
       hostCapabilities:{serverTools:{}}, hostContext:{theme:window.theme||'dark', locale:'zh-CN'}}})
   } else if (method === 'tools/call') {
+    const manual = window.manual && params.name === 'panel_snapshot'
     const answer = await window.bridgeCall(JSON.stringify({tool: params.name, arguments: params.arguments, scope: window.scope}))
     send({id, result: answer.result})
+    if (manual) window.refreshed = answer.result
   } else if (method === 'ui/resource-teardown') {
     send({id, result: {}})
   } else if (id === 'teardown' && data.result) {
@@ -62,7 +66,7 @@ def mount(page, setup, scope):
     return panel
 
 
-def switch_theme(page, panel, setup, theme):
+def switch_theme(page, panel, theme):
     page.evaluate(
         "theme => send({method:'ui/notifications/host-context-changed', params:{theme, locale:'zh-CN'}})",
         theme,
@@ -85,6 +89,28 @@ def no_horizontal_overflow(panel, width):
     assert overflow <= 1, f"horizontal misalignment at {width}px: scrollWidth exceeds clientWidth by {overflow}px"
 
 
+def manual_refresh(page, button, workspace):
+    # Bracket the click dispatch on the same postMessage channel as the snapshot.
+    # Focus precedes the click, timers run in other tasks, and replies can arrive later.
+    button.evaluate("""button => {
+        const mark = active => parent.postMessage({jsonrpc:'2.0', method:'lab/refresh-click', params:{active}}, '*')
+        button.addEventListener('click', () => mark(true), {once:true})
+        window.addEventListener('click', () => queueMicrotask(() => mark(false)), {once:true})
+    }""")
+    button.click()
+    page.wait_for_function("window.manual === false && window.refreshed")
+    answer = page.evaluate("window.refreshed")
+    assert not answer.get("isError"), answer.get("content")
+    assert answer["structuredContent"]["workspaceId"] == workspace
+    assert answer["structuredContent"]["frame"]["reading"]["state"] == "records"
+    assert button.is_enabled(), "the re-read action recovers after firing"
+
+
+def capture(page, out, shots, name):
+    page.screenshot(path=out / name, animations="disabled")
+    shots.append(name)
+
+
 def render_workspace_scope(page, setup, out, shots):
     """The preselected EXP3 workspace: preselection, board, refresh, readonly absence, switch."""
     page.goto("https://host.invalid/")
@@ -97,7 +123,6 @@ def render_workspace_scope(page, setup, out, shots):
 
     for width in (1440, 440):
         page.set_viewport_size({"width": width, "height": 800})
-        page.wait_for_timeout(120)
         no_horizontal_overflow(panel, width)
         # The board: all nine nodes draw as session cards; the readonly seat draws out the write
         # affordances (no node settings opener, no planning CTA) and keeps the re-read action.
@@ -114,22 +139,15 @@ def render_workspace_scope(page, setup, out, shots):
         assert panel.locator('button[title="开启新规划"]').count() == 0, "the readonly seat must not draw planning CTAs"
         refresh = panel.locator('button[title="重新读一遍"]')
         assert refresh.count() >= 1, "the re-read action is a read and stays available"
-        page.wait_for_timeout(700)  # upstream map fit animation
-        shots.append(f"a-{width}-dark.png")
-        page.screenshot(path=out / f"a-{width}-dark.png")
+        capture(page, out, shots, f"a-{width}-dark.png")
 
-        switch_theme(page, panel, setup, "light")
+        switch_theme(page, panel, "light")
         assert len([label for label in cards.evaluate_all("els => els.map(e => e.getAttribute('aria-label'))") if " · " in label]) == 9, "the light redraw keeps the nine nodes"
-        page.wait_for_timeout(260)
-        shots.append(f"a-{width}-light.png")
-        page.screenshot(path=out / f"a-{width}-light.png")
-        switch_theme(page, panel, setup, "dark")
+        capture(page, out, shots, f"a-{width}-light.png")
+        switch_theme(page, panel, "dark")
 
     # The map's re-read is the one action the seat keeps: press it and the panel reads again.
-    refresh = panel.locator('button[title="重新读一遍"]').first
-    refresh.click()
-    page.wait_for_timeout(400)
-    assert refresh.is_enabled(), "the re-read action recovers after firing"
+    manual_refresh(page, refresh.first, setup["workspaces"]["a"])
 
     # Manual switch: the explicit pick outranks the cwd preselection and re-reads the bare pick.
     panel.locator(".superworker-space-trigger").click()
@@ -140,15 +158,13 @@ def render_workspace_scope(page, setup, out, shots):
     assert panel.locator(".superworker-space-name").inner_text() == setup["titles"]["b"], "the explicit pick took over the picker"
     switched = panel.locator('button[aria-label$="的会话"]')
     switched.first.wait_for(state="detached", timeout=10000)
-    page.wait_for_timeout(400)
-    assert len([label for label in switched.evaluate_all("els => els.map(e => e.getAttribute('aria-label'))") if " · " in label]) == 0, \
-        "the bare workspace draws no node cards of its own or of the previous one"
     welcome = panel.get_by_text("欢迎使用超级工坊！")
     sentence = panel.get_by_text("当前工作区没有记录。")
-    assert (welcome.count() + sentence.count()) >= 1, "the uninitialized re-read rendered its own face"
+    welcome.or_(sentence).first.wait_for()
+    assert len([label for label in switched.evaluate_all("els => els.map(e => e.getAttribute('aria-label'))") if " · " in label]) == 0, \
+        "the bare workspace draws no node cards of its own or of the previous one"
     no_horizontal_overflow(panel, 440)
-    shots.append("a-switched-bare-440.png")
-    page.screenshot(path=out / "a-switched-bare-440.png")
+    capture(page, out, shots, "a-switched-bare-440.png")
     teardown(page, panel, "workspace scope")
 
 
@@ -162,14 +178,10 @@ def render_global_scope(page, setup, out, shots):
     panel.get_by_text("尚未选择工作区。").wait_for(timeout=8000)
     assert panel.locator("#tab-nodes").count() == 0, "the nothing state takes the tab row away"
     page.set_viewport_size({"width": 1440, "height": 800})
-    page.wait_for_timeout(300)
     no_horizontal_overflow(panel, 1440)
-    shots.append("global-1440-dark.png")
-    page.screenshot(path=out / "global-1440-dark.png")
-    switch_theme(page, panel, setup, "light")
-    page.wait_for_timeout(260)
-    shots.append("global-1440-light.png")
-    page.screenshot(path=out / "global-1440-light.png")
+    capture(page, out, shots, "global-1440-dark.png")
+    switch_theme(page, panel, "light")
+    capture(page, out, shots, "global-1440-light.png")
     teardown(page, panel, "global scope")
 
 

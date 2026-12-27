@@ -5,7 +5,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { fileURLToPath } from 'node:url'
 import {
   assembleDocument,
   renderPanelDocument,
@@ -17,30 +16,29 @@ import {
 
 const TEMPLATE = await readFile(PANEL_TEMPLATE_PATH, 'utf8')
 const PAGE = await readFile(PAGE_SCRIPT_PATH, 'utf8')
+const doc = renderPanelDocument()
 
 test('the rendered panel document is deterministic and carries every asset verbatim', async () => {
-  const first = renderPanelDocument()
-  const second = renderPanelDocument()
-  assert.equal(first, second, 'the same tree renders byte-identical output')
+  assert.ok(doc === renderPanelDocument(), 'the same tree renders byte-identical output')
 
   const css = await readFile(UI_CSS_PATH, 'utf8')
   const js = await readFile(UI_JS_PATH, 'utf8')
-  // The AG theme bridge and the DSH bundle each appear exactly once, unmodified.
-  assert.ok(first.includes('--dsw-alias-bg-base'), 'the theme bridge is inlined')
-  assert.equal(first.indexOf(css), first.lastIndexOf(css), 'the DSH stylesheet appears once')
-  assert.ok(first.includes(js), 'the DSH bundle is inlined verbatim')
-  assert.ok(first.includes(PAGE), 'the page controller is inlined verbatim')
-  assert.ok(first.includes('"name":"SuperWorker Panel"'), 'the handshake app info is embedded')
-  assert.equal(first.split('<style').length - 1, 1, 'one style block')
-  assert.ok(first.trimEnd().endsWith('</html>'), 'the document closes as one page')
-  assert.ok(first.indexOf('SuperworkerPanelViewAppInfo') < first.indexOf(js), 'app info precedes the bundle')
-  assert.ok(first.indexOf(PAGE) > first.indexOf(js), 'the page controller is the last block')
-  assert.ok(first.includes('name="viewport"'), 'the viewport meta rides the template')
-  assert.ok(first.includes('id="superworker-root"'), 'the mount container is present')
+  assert.ok(doc.includes('--dsw-alias-bg-base'), 'the theme bridge is inlined')
+  const cssAt = doc.indexOf(css)
+  assert.ok(cssAt >= 0 && cssAt === doc.lastIndexOf(css), 'the DSH stylesheet appears once')
+  const jsAt = doc.indexOf(js)
+  assert.ok(jsAt >= 0, 'the DSH bundle is inlined verbatim')
+  assert.ok(doc.includes('"name":"SuperWorker Panel"'), 'the handshake app info is embedded')
+  assert.equal(doc.split('<style').length - 1, 1, 'one style block')
+  assert.ok(doc.trimEnd().endsWith('</html>'), 'the document closes as one page')
+  const infoAt = doc.indexOf('SuperworkerPanelViewAppInfo')
+  assert.ok(infoAt >= 0 && infoAt < jsAt, 'app info precedes the bundle')
+  assert.ok(doc.indexOf(PAGE) > jsAt, 'the page controller is inlined verbatim after the bundle')
+  assert.ok(doc.includes('name="viewport"'), 'the viewport meta rides the template')
+  assert.ok(doc.includes('id="superworker-root"'), 'the mount container is present')
 })
 
 test('the document is one offline resource: no fetched subresource and no machine path', () => {
-  const doc = renderPanelDocument()
   for (const marker of ['<script src=', '<link ', '<img ', 'url(http', '@import ']) {
     assert.equal(doc.includes(marker), false, `no fetched subresource: ${marker}`)
   }
@@ -62,7 +60,7 @@ test('script content is escaped and the style block refuses a closing tag', () =
     appInfo: { name: 'probe', version: '9.9.9' },
   })
   assert.ok(doc.includes('<\\/script><p>injected'), 'a closing script tag in the bundle is escaped, in either case')
-  assert.ok(doc.includes('<\\/script>'), 'a closing script tag in the page controller is escaped')
+  assert.ok(doc.includes('global.PAGE_PROBE = "<\\/script>";'), 'a closing script tag in the page controller is escaped')
   assert.equal(doc.includes('</SCRIPT><p>injected'), false, 'the raw closing tag does not survive')
   assert.ok(doc.includes('globalThis.SuperworkerPanelViewAppInfo = {"name":"probe","version":"9.9.9"}'), 'app info is embedded as JSON')
 

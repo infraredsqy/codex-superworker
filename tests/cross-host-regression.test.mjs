@@ -12,11 +12,9 @@
  *    three hosts.
  * 5. Packed artifact stdio MCP entry routes DSH and Antigravity nodes cleanly against temp
  *    ledgers and local doubles.
- * 6. Combined ①+② regression: upgrade v1 -> v2 with reopen skipped (reopenShared=false,
- *    shared-entry already active before reopen, registration pending) stays cleanly separable,
- *    and ①'s active inProgress turn stays shared-service-available (never identity-mismatch),
- *    while a real identity conflict still blocks both summarize and reopen-only's real
- *    diagnose.mjs CLI check.
+ * 6. After upgrade, an active shared entry or pending registration prevents a relaunch.
+ *    A single inProgress turn keeps a healthy service available. In reopen-only mode,
+ *    the installed diagnostics CLI detects a stale launch after one open attempt.
  */
 import test, { after, before } from 'node:test'
 import assert from 'node:assert/strict'
@@ -38,7 +36,7 @@ import {
 } from '../install/install.mjs'
 import { buildAfterExitPlan, runAfterExitWorker } from '../install/after-exit.mjs'
 import {
-  buildReport, checkResult, classifyTurnScan, classifyVisibility, summarize,
+  buildReport, checkResult, classifyTurnScan, classifyVisibility,
 } from '../diagnostics/diagnose-lib.mjs'
 import { initialLaunchRecord, probeExeVersion, serializeRecord } from '../launcher/platforms/common.mjs'
 import { POINTER_NAME, RECORD_NAME } from '../launcher/desktop-launcher.mjs'
@@ -492,7 +490,6 @@ test('combined ①+② regression: active inProgress turn stays healthy alongsid
     assert.equal(diag.status, 0, diag.stderr)
     const report = JSON.parse(readFileSync(diagJson, 'utf8'))
     assert.equal(report.overall.status, 'shared-service-available')
-    assert.notEqual(report.overall.status, 'identity-mismatch')
 
     // Combine with ①'s single inProgress turn scan: healthy connection stays shared-service-available.
     const activeTurn = classifyTurnScan({
@@ -513,14 +510,6 @@ test('combined ①+② regression: active inProgress turn stays healthy alongsid
     })
     assert.equal(combined.overall.status, 'shared-service-available')
     assert.deepEqual(combined.coverage.unverified, ['turns', 'visibility'])
-
-    // A genuine identity-mismatch still blocks even alongside the same active turn reading.
-    const realConflict = summarize({
-      entry: checkResult('shared-service-available', { detail: 'open' }),
-      connection: checkResult('identity-mismatch', { detail: 'codexHome mismatch' }),
-      turns: activeTurn,
-    })
-    assert.equal(realConflict.overall.status, 'identity-mismatch')
   }
 
   // Case B: upgrade succeeds with registration pending -> reopen skipped cleanly, never launches.

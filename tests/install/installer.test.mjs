@@ -1,11 +1,9 @@
 /**
- * Fast tier for the user-level installer: artifact verification (with parity against
- * scripts/verify.mjs), the preview's write-nothing guarantee, fresh install, idempotent
- * reinstall, verify-then-switch upgrade, uninstall ownership (drift refusal, user-modified
- * entries kept, live launcher refusal), registration pending+repair and the per-platform entry
- * shapes. The interruption/recovery scenarios live in installer-recovery.test.mjs (run together
- * the two files execute in parallel); the real-CLI and real-.lnk end-to-end lives in
- * installer-lab.test.mjs.
+ * Fast tier for the user-level installer: artifact identity, the preview's write-nothing
+ * guarantee, fresh install, idempotent reinstall, verify-then-switch upgrade, uninstall
+ * ownership (drift refusal, user-modified entries kept, live launcher refusal), registration
+ * pending+repair and the per-platform entry shapes. Verification parity and recovery run in
+ * parallel in installer-recovery.test.mjs. The real CLI and .lnk flow lives in installer-lab.test.mjs.
  *
  * Codex CLI and Windows COM are seam-injected (the same pattern as the launcher's fast tier):
  * `runCodex` is an in-process recorder and the win32 `shell` is a fake that models
@@ -66,19 +64,17 @@ function makeFakeWinShell() {
   return { runner, links }
 }
 
-// The packed artifact is built once for the whole file (the pack is ~0.4s); its identity is
-// computed once too — every test compares against the cached digests instead of re-hashing.
+// The clean, read-only pack and its verification result are shared across these tests.
 let artifact = null
 let artifactV2 = null
-let artifactDigest = null
+let verifiedArtifact = null
 let artifactV2Digest = null
 
 before(async () => {
   const good = packArtifact()
   artifact = good.artifact
-  const verified = verifyArtifact(artifact)
-  assert.equal(verified.ok, true, verified.reason)
-  artifactDigest = verified.digest
+  verifiedArtifact = verifyArtifact(artifact)
+  assert.equal(verifiedArtifact.ok, true, verifiedArtifact.reason)
   // A second build: one byte different (the plugin version), so its digest must differ.
   artifactV2 = mkdtempSync(join(tmpdir(), 'sw-inst-artifact2-'))
   cpSync(artifact, artifactV2, { recursive: true })
@@ -89,7 +85,7 @@ before(async () => {
   const v2 = verifyArtifact(artifactV2)
   assert.equal(v2.ok, true, v2.reason)
   artifactV2Digest = v2.digest
-  assert.notEqual(artifactDigest, artifactV2Digest)
+  assert.notEqual(verifiedArtifact.digest, artifactV2Digest)
 })
 
 after(() => {
@@ -99,8 +95,7 @@ after(() => {
 })
 
 test('verifyArtifact: a clean artifact is accepted with its identity; non-artifacts refuse', async () => {
-  const good = verifyArtifact(artifact)
-  assert.equal(good.ok, true, good.reason)
+  const good = verifiedArtifact
   assert.equal(good.version, pluginVersion)
   assert.equal(typeof good.digest, 'string')
   assert.ok(good.files['launcher/desktop-launcher.mjs'])
@@ -242,7 +237,7 @@ test('fresh install lays out the root, validates the original entry, records own
 
   const manifest = readInstallManifest(iso.root)
   assert.equal(manifest.version, pluginVersion)
-  assert.equal(manifest.artifactDigest, artifactDigest)
+  assert.equal(manifest.artifactDigest, verifiedArtifact.digest)
   assert.equal(manifest.codexHome, iso.codexHome)
   assert.equal(manifest.registration.state, 'registered')
   assert.equal(manifest.entries.length, 1)
@@ -250,9 +245,8 @@ test('fresh install lays out the root, validates the original entry, records own
 
   // The app tree is the full packed artifact, the config pins codexHome + the validated entry.
   const installedFiles = JSON.parse(readFileSync(join(iso.root, MANIFEST_NAME), 'utf8')).files
-  const artifactFiles = verifyArtifact(artifact).files
   const binding = join(iso.root, APP_DIR, 'mcp', 'desktop-binding.json')
-  assert.deepEqual(installedFiles, { ...artifactFiles, 'mcp/desktop-binding.json': sha256File(binding) })
+  assert.deepEqual(installedFiles, { ...verifiedArtifact.files, 'mcp/desktop-binding.json': sha256File(binding) })
   assert.deepEqual(JSON.parse(readFileSync(binding, 'utf8')), {
     stateRoot: join(iso.root, 'state'), codexHome: iso.codexHome, exe: resolve('fake-codex'),
   })

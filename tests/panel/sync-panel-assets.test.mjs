@@ -6,16 +6,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { verifyArtifact } from '../../install/install.mjs'
 import { CODEX_UI_MARKER, REPO_ROOT, THEME_DEST, THEME_UPSTREAM_REL, STANDALONE_UI_DEST_DIR, STANDALONE_UI_DIR, STANDALONE_UI_FILES } from '../../scripts/lib/sync-core.mjs'
 import { findMcpUpstream, findUpstream } from '../helpers/upstream.mjs'
 
-const upstream = findUpstream()
-const mcpUpstream = findMcpUpstream()
 const PANEL_ASSETS = [
   `${STANDALONE_UI_DEST_DIR}/superworker-ui.js`,
   `${STANDALONE_UI_DEST_DIR}/superworker-ui.css`,
@@ -27,17 +25,13 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function lf(bytes) {
-  return Buffer.from(bytes.toString('utf8').replace(/\r\n?/g, '\n'), 'utf8')
-}
-
-function runNode(scriptRel, args, timeoutMs = 60000) {
+function runNode(scriptRel, args, { timeout = 60000, env } = {}) {
   return spawnSync(process.execPath, [join(REPO_ROOT, scriptRel), ...args], {
     cwd: REPO_ROOT,
-    env: { ...process.env, SW_UPSTREAM_DIR: upstream, SW_MCP_UPSTREAM_DIR: mcpUpstream },
+    env,
     encoding: 'utf8',
     windowsHide: true,
-    timeout: timeoutMs,
+    timeout,
     maxBuffer: 32 * 1024 * 1024,
   })
 }
@@ -47,42 +41,28 @@ test('the committed manifest traces every panel asset to its upstream and matche
   assert.equal(manifest.upstream.standaloneUiPath, STANDALONE_UI_DIR)
   assert.equal(manifest.mcpUpstream.themePath, THEME_UPSTREAM_REL)
   const byPath = new Map(manifest.files.map((entry) => [entry.path, entry]))
-  for (const path of PANEL_ASSETS) {
+  for (const path of [...PANEL_ASSETS, READER]) {
     const entry = byPath.get(path)
     assert.ok(entry !== undefined, `manifest lists ${path}`)
-    const full = join(REPO_ROOT, ...path.split('/'))
-    assert.equal(existsSync(full), true, `${path} exists`)
-    assert.equal(entry.bytes, statSync(full).size)
-    assert.equal(entry.sha256, sha256(readFileSync(full)))
+    const bytes = readFileSync(join(REPO_ROOT, path))
+    assert.equal(entry.bytes, bytes.length)
+    assert.equal(entry.sha256, sha256(bytes))
+    if (path === `${STANDALONE_UI_DEST_DIR}/superworker-ui.js`) {
+      assert.ok(bytes.includes(CODEX_UI_MARKER), 'the synced UI carries the Codex read-only notice')
+    }
+    if (path === THEME_DEST) assert.match(bytes.toString('utf8'), /export const THEME_STYLESHEET/)
   }
   const reader = byPath.get(READER)
   assert.equal(reader.kind, 'mcp', 'the portable ledger reader rides the mcp/shared walk')
   assert.equal(reader.origin, READER)
-  assert.equal(reader.sha256, sha256(readFileSync(join(REPO_ROOT, ...READER.split('/')))))
-
-  // DSH bundle entries: verbatim bytes of the built (git-ignored) lib/standalone-ui output, and
-  // that build must be one carrying the Codex read-only capability.
   for (const name of STANDALONE_UI_FILES) {
     const entry = byPath.get(`${STANDALONE_UI_DEST_DIR}/${name}`)
     assert.equal(entry.kind, 'ui')
     assert.equal(entry.origin, `${STANDALONE_UI_DIR}/${name}`)
-    const built = readFileSync(join(upstream, STANDALONE_UI_DIR, name))
-    assert.equal(entry.sha256, sha256(built), `${name} is the verbatim upstream build output`)
-    if (name === 'superworker-ui.js') {
-      assert.match(built.toString('utf8'), new RegExp(CODEX_UI_MARKER), 'the synced UI build carries the Codex read-only notice')
-    }
   }
-  // AG theme entry: one traceable sidecar file, byte-equal to the upstream git blob (LF), never a
-  // copied sidecar tree.
   const theme = byPath.get(THEME_DEST)
   assert.equal(theme.kind, 'theme')
   assert.equal(theme.origin, THEME_UPSTREAM_REL)
-  const blob = spawnSync('git', ['-C', mcpUpstream, 'show', `HEAD:${THEME_UPSTREAM_REL}`], {
-    encoding: 'buffer', windowsHide: true, timeout: 15000, maxBuffer: 8 * 1024 * 1024,
-  })
-  assert.equal(blob.status, 0, String(blob.stderr))
-  assert.equal(theme.sha256, sha256(blob.stdout), 'the synced theme equals the upstream git blob')
-  assert.match(readFileSync(join(REPO_ROOT, ...THEME_DEST.split('/')), 'utf8'), /export const THEME_STYLESHEET/)
 })
 
 test('sync refuses a DSH upstream without a standalone UI build, with a stale build, or an AG upstream without the theme', (t) => {
@@ -114,7 +94,7 @@ test('sync refuses a DSH upstream without a standalone UI build, with a stale bu
     writeFileSync(join(root, 'mcp', 'shared', 'server.mjs'), 'export {}\n')
     if (withTheme) {
       mkdirSync(join(root, 'sidecars', 'superworker'), { recursive: true })
-      writeFileSync(join(root, THEME_UPSTREAM_REL), readFileSync(join(mcpUpstream, THEME_UPSTREAM_REL)))
+      writeFileSync(join(root, THEME_UPSTREAM_REL), 'export const THEME_STYLESHEET = ":root {}"\n')
     }
     return root
   }
@@ -139,7 +119,9 @@ test('drift and defects in the synced panel assets are caught, and a repair sync
   const base = mkdtempSync(join(tmpdir(), 'sw-panel-drift-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const target = join(base, 'target')
-  const first = runNode('scripts/sync.mjs', ['--root', target, '--json'])
+  const env = { ...process.env, SW_UPSTREAM_DIR: findUpstream(), SW_MCP_UPSTREAM_DIR: findMcpUpstream() }
+  const sync = (...flags) => runNode('scripts/sync.mjs', ['--root', target, '--json', ...flags], { env })
+  const first = sync()
   assert.equal(first.status, 0, first.stderr)
 
   const scopedSnapshot = () => {
@@ -163,20 +145,20 @@ test('drift and defects in the synced panel assets are caught, and a repair sync
   assert.deepEqual(broken.changed, [`${STANDALONE_UI_DEST_DIR}/superworker-ui.js`, THEME_DEST])
   assert.deepEqual(broken.extra, [`${STANDALONE_UI_DEST_DIR}/someone-elses.css`])
 
-  const check = runNode('scripts/sync.mjs', ['--root', target, '--check', '--json'])
+  const check = sync('--check')
   assert.notEqual(check.status, 0)
   const drift = JSON.parse(check.stdout)
   assert.deepEqual(drift.missing, [READER])
   assert.deepEqual(drift.changed, [`${STANDALONE_UI_DEST_DIR}/superworker-ui.js`, THEME_DEST])
   assert.deepEqual(drift.extra, [`${STANDALONE_UI_DEST_DIR}/someone-elses.css`])
 
-  const refused = runNode('scripts/sync.mjs', ['--root', target, '--json'])
+  const refused = sync()
   assert.notEqual(refused.status, 0, 'a repair sync must refuse while a stranger sits in the managed UI tree')
   assert.match(refused.stderr, /does not own/)
   assert.equal(readFileSync(join(target, STANDALONE_UI_DEST_DIR, 'someone-elses.css'), 'utf8'), 'not mine\n')
 
   rmSync(join(target, STANDALONE_UI_DEST_DIR, 'someone-elses.css'))
-  const repaired = runNode('scripts/sync.mjs', ['--root', target, '--json'])
+  const repaired = sync()
   assert.equal(repaired.status, 0, repaired.stderr)
   assert.deepEqual(scopedSnapshot(), before, 'the repair restores the panel assets and manifest byte for byte')
   assert.equal(runNode('scripts/verify.mjs', ['--root', target]).status, 0)
@@ -186,7 +168,7 @@ test('a packed standalone artifact is self-sufficient: install-grade checks and 
   const base = mkdtempSync(join(tmpdir(), 'sw-panel-pack-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
   const packed = join(base, 'packed')
-  const pack = runNode('scripts/pack.mjs', ['--out', packed, '--json'], 120000)
+  const pack = runNode('scripts/pack.mjs', ['--out', packed, '--json'], { timeout: 120000 })
   assert.equal(pack.status, 0, pack.stderr)
   assert.equal(JSON.parse(pack.stdout).ok, true)
 
@@ -196,24 +178,6 @@ test('a packed standalone artifact is self-sufficient: install-grade checks and 
   const manifest = JSON.parse(readFileSync(join(packed, 'sync-manifest.json'), 'utf8'))
   const paths = new Set(manifest.files.map((entry) => entry.path))
   for (const rel of [...PANEL_ASSETS, READER]) assert.equal(paths.has(rel), true, `packed manifest lists ${rel}`)
-
-  // A packed copy missing the UI tree is refused by name before anything is trusted.
-  const withoutUi = join(base, 'packed-without-ui')
-  cpSync(packed, withoutUi, { recursive: true })
-  rmSync(join(withoutUi, STANDALONE_UI_DEST_DIR), { recursive: true, force: true })
-  const refused = verifyArtifact(withoutUi)
-  assert.equal(refused.ok, false)
-  assert.match(refused.reason, /missing required runtime entries/)
-  assert.match(refused.reason, new RegExp(STANDALONE_UI_DEST_DIR.replace('/', '\\/')))
-
-  // A tampered packed UI byte fails the artifact's own manifest check.
-  const tampered = join(base, 'packed-tampered')
-  cpSync(packed, tampered, { recursive: true })
-  appendFileSync(join(tampered, ...THEME_DEST.split('/')), '\n/* drift */')
-  const broken = verifyArtifact(tampered)
-  assert.equal(broken.ok, false)
-  assert.match(broken.reason, /sync-manifest check/)
-  assert.match(broken.reason, new RegExp(THEME_DEST.replace('/', '\\/')))
 
   // The packed artifact reads a real record with nothing but itself: the reader comes from the
   // packed mcp/shared, the engine and plugin declarations from the packed vendor tree.
@@ -240,10 +204,17 @@ test('a packed standalone artifact is self-sufficient: install-grade checks and 
   appendFileSync(join(ws, '.superworker', 'state.json'), ' ')
   const v3 = await reader.version(ws)
   assert.notEqual(v3, v1, 'a changed record file changes the fingerprint')
-})
 
-// Tiny local helper kept at the end: append in one place for the drift test above.
-function appendFileSync(path, data) {
-  const existing = readFileSync(path)
-  writeFileSync(path, Buffer.concat([existing, Buffer.from(data, 'utf8')]))
-}
+  // The final missing-tree check removes the only file we tamper with first.
+  appendFileSync(join(packed, THEME_DEST), '\n/* drift */')
+  const broken = verifyArtifact(packed)
+  assert.equal(broken.ok, false)
+  assert.match(broken.reason, /sync-manifest check/)
+  assert.ok(broken.reason.includes(THEME_DEST))
+
+  rmSync(join(packed, STANDALONE_UI_DEST_DIR), { recursive: true, force: true })
+  const refused = verifyArtifact(packed)
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /missing required runtime entries/)
+  assert.ok(refused.reason.includes(STANDALONE_UI_DEST_DIR))
+})

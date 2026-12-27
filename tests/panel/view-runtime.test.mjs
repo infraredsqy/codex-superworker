@@ -326,17 +326,22 @@ test('a workspace switch drops the previous project late success and late refusa
 
   rig.answerSnapshot(1) // answer only the newest call
   await flush()
-  assert.deepEqual(one, [], 'the switched-away workspace late success never draws')
+  assert.deepEqual(one, [], 'the new frame stays on its own subscription')
   assert.equal(two.length, 1)
   assert.equal(two[0].workspaceRoot, '/two', 'the new workspace drew its own frame')
 
-  // A stale refusal is dropped the same way: the first read is still out when the reader moves on.
+  // Return to /one with the original /one read and a second /two read still pending.
+  runtime.requestRefresh()
   props.port.watch('', '/one', (frame) => three.push(frame))
   await flush()
-  rig.failSnapshot('workspace offline', 0) // the oldest pending call
+  rig.answerSnapshot(1) // the switched-away /two succeeds
   await flush()
-  assert.deepEqual(one, [], 'the late refusal from the old project never draws')
+  assert.equal(two.length, 1, 'the late success never redraws the old project')
   assert.deepEqual(three, [], 'nor does it land on the current project')
+  rig.failSnapshot('workspace offline', 0) // the original /one subscription
+  await flush()
+  assert.deepEqual(one, [], 'the late refusal never draws on the old subscription')
+  assert.deepEqual(three, [], 'the new subscription to the same root ignores it too')
   rig.answerSnapshot()
   await flush()
   assert.equal(three.length, 1, 'the current read is untouched by the stale refusal')

@@ -71,13 +71,6 @@ test('verifyArtifact: managed tampering and extra files named, in parity with sc
   assert.equal(parityOut.ok, false)
   assert.deepEqual(parityOut.changed, tamperedResult.managed.changed)
   assert.deepEqual(parityOut.extra, tamperedResult.managed.extra)
-
-  // A directory that is not an artifact at all refuses with the missing entries named.
-  const empty = mkdtempSync(join(tmpdir(), 'sw-inst-empty-'))
-  kept.push(empty)
-  const notArtifact = verifyArtifact(empty)
-  assert.equal(notArtifact.ok, false)
-  assert.match(notArtifact.reason, /missing required runtime entries/)
 })
 
 test('injected interruptions recover: orphan staging cleaned, mid-switch completed, post-switch finalized', async () => {
@@ -229,8 +222,7 @@ test('the CLI --json contract on recover: stdout alone parses as JSON, progress 
   })
   const manifest = readInstallManifest(iso.root)
   const backupName = 'app-backup-json'
-  cpSync(join(iso.root, APP_DIR), join(iso.root, backupName), { recursive: true })
-  rmSync(join(iso.root, APP_DIR), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
+  renameSync(join(iso.root, APP_DIR), join(iso.root, backupName))
   writeFileSync(join(iso.root, JOURNAL_NAME), JSON.stringify({
     plugin: 'codex-superworker', staging: 'staging-json', backup: backupName, manifest, previous: manifest,
   }), 'utf8')

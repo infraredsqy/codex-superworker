@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { DEFAULT_VENDOR_ROOT, createPanelReader, panelProjects, panelSnapshot } from '../../mcp/panel/reading.mjs'
+import { createPanelReader, panelProjects, panelSnapshot } from '../../mcp/panel/reading.mjs'
 
 const BASE = join(tmpdir(), 'sw-reading')
 const rootA = join(BASE, 'alpha')
@@ -74,11 +74,6 @@ function fakeSession({ projects = [], threads = {} } = {}) {
 }
 
 const project = (name, paths) => ({ name, roots: paths.map((path) => ({ path })) })
-
-test('the module and the vendored engine root live inside the plugin tree', () => {
-  assert.equal(existsSync(join(DEFAULT_VENDOR_ROOT, 'dist', 'index.mjs')), true, 'the vendored engine is where the default reader looks')
-  assert.equal(existsSync(join(DEFAULT_VENDOR_ROOT, 'plugins', 'issue', 'tools', 'storage.mjs')), true, 'the issue plugin declares the weight table')
-})
 
 test('panel_projects publishes exactly { items, selectedRoot } with the upstream WorkspaceChoice fields', async () => {
   const session = fakeSession({

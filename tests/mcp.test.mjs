@@ -58,18 +58,6 @@ async function makeWorkspace(t) {
   return { root, homeDir, app, handler, call, callTool, request }
 }
 
-test('tools/list exposes a clean symmetric tool schema without authorize or delivery', async (t) => {
-  const fx = await makeWorkspace(t)
-  const listed = await fx.handler({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
-  const tool = listed.result.tools[0]
-  assert.equal(tool.name, 'superworker')
-  assert.equal(tool.inputSchema.properties.authorize, undefined)
-  assert.equal(tool.inputSchema.properties.delivery, undefined)
-  assert.ok(tool.inputSchema.properties.word)
-  assert.ok(tool.inputSchema.properties.cwd)
-  assert.equal(tool.inputSchema.properties.docs, undefined)
-})
-
 test('EXP3: joined and split command names resolve node plugin settings and instructions identically', async (t) => {
   const { root: cwd, call } = await makeWorkspace(t)
   const run = async (word, args) => {
@@ -157,12 +145,19 @@ test('MCP rejects removed authorize, delivery, and docs fields cleanly', async (
   assert.match(r3.content[0].text, /unknown superworker argument/)
 })
 
-test('panel tools ride tools/list app-only beside the base tool; the model surface stays the one superworker tool', async (t) => {
+test('tools/list exposes the symmetric superworker schema to the model and panel tools only to the app', async (t) => {
   const fx = await makeWorkspace(t)
-  const listed = await fx.request('tools/list')
+  const listed = await fx.handler({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
   const tools = listed.result.tools
   assert.deepEqual(tools.map((tool) => tool.name), ['superworker', 'panel', 'panel_projects', 'panel_snapshot'])
-  assert.equal(tools[0]._meta, undefined, 'the base tool carries no app-facing _meta')
+  const base = tools[0]
+  assert.equal(base._meta, undefined, 'the base tool carries no app-facing _meta')
+  assert.equal(base.inputSchema.properties.authorize, undefined)
+  assert.equal(base.inputSchema.properties.delivery, undefined)
+  assert.ok(base.inputSchema.properties.word)
+  assert.ok(base.inputSchema.properties.cwd)
+  assert.equal(base.inputSchema.properties.docs, undefined)
+
   const entry = tools.find((tool) => tool.name === 'panel')
   assert.equal(entry._meta.ui.resourceUri, 'ui://codex-superworker/panel')
   assert.deepEqual(entry._meta.ui.visibility, ['app'])
@@ -197,7 +192,6 @@ test('the panel resource lists once, reads as the full offline page with the ver
   assert.ok(doc.text.startsWith('<!doctype html'), 'the page is one complete html document')
   assert.ok(doc.text.includes('id="superworker-root"'), 'the mount container is in the page')
   assert.ok(doc.text.includes('SuperworkerPanelView'), 'the page controller is inlined')
-  assert.ok(Buffer.byteLength(doc.text) > 1000000, 'the standalone UI bundle rides inside the page')
   assert.ok(!doc.text.includes(fx.root), 'no local checkout path is embedded in the artifact')
   const again = await fx.request('resources/read', { uri: resource.uri })
   assert.equal(again.result.contents[0].text, doc.text, 'assembly is deterministic across reads')

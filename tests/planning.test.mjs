@@ -344,24 +344,21 @@ function heldIdsOf(root) {
 }
 
 test('graph reading parity: upstream, ready items, next step and blocking reasons match the shared engine', async () => {
-  await expectParity('plan', ['plan'], { word: 'plan', cwd: ws.root })
+  const plan = await expectParity('plan', ['plan'], { word: 'plan', cwd: ws.root })
   await expectParity('plan --json', ['plan', '--json'], { word: 'plan', args: ['--json'], cwd: ws.root })
-  const plan = await mcpCall({ word: 'plan', cwd: ws.root })
   assert.match(plan.text, /action: dispatch/, 'claimed sample plans a dispatch of the held node')
   assert.ok(plan.text.includes(wsHeldId), 'the held node is the next step')
 
   await expectParity('dag list', ['dag', 'list'], { word: 'dag', args: ['list'], cwd: ws.root })
   await expectParity('dag info alpha', ['dag', 'info', ws.alphaId], { word: 'dag', args: ['info', ws.alphaId], cwd: ws.root })
   await expectParity('dag info alpha --json', ['dag', 'info', ws.alphaId, '--json'], { word: 'dag', args: ['info', ws.alphaId, '--json'], cwd: ws.root })
-  await expectParity('dag context zeta (upstream edges)', ['dag', 'context', coverageZetaId], { word: 'dag', args: ['context', coverageZetaId], cwd: ws.root })
-  const context = await mcpCall({ word: 'dag', args: ['context', coverageZetaId], cwd: ws.root })
+  const context = await expectParity('dag context zeta (upstream edges)', ['dag', 'context', coverageZetaId], { word: 'dag', args: ['context', coverageZetaId], cwd: ws.root })
   assert.match(context.text, new RegExp(coverageGammaId.slice(0, 8)), 'dag context names the upstream dependency')
 
   await expectParity('cycle list', ['cycle', 'list'], { word: 'cycle', args: ['list'], cwd: ws.root })
   await expectParity('cycle current', ['cycle', 'current'], { word: 'cycle', args: ['current'], cwd: ws.root })
-  await expectParity('route query', ['config', 'get', 'model', '--host', 'dsh', '--cycle', 'demo'],
+  const route = await expectParity('route query', ['config', 'get', 'model', '--host', 'dsh', '--cycle', 'demo'],
     { word: 'config', args: ['get', 'model', '--host', 'dsh', '--cycle', 'demo'], cwd: ws.root })
-  const route = await mcpCall({ word: 'config', args: ['get', 'model', '--host', 'dsh', '--cycle', 'demo'], cwd: ws.root })
   assert.match(route.text, /zhipu\/glm-5.3-flash/, 'the bound selection names the model')
   assert.match(route.text, /effort/, 'the bound selection carries the thinking effort')
 })
@@ -392,9 +389,8 @@ test('hosts discovery: doors, driving host, targeted catalog only for the named 
     { word: 'hosts', args: ['--models', 'antigravity'], cwd: ws.root })
   assert.equal(agCounter.models, agModelsBefore + 2, 'the named antigravity host was asked once per side')
 
-  await expectParity('hosts --models future-harness', ['hosts', '--models', 'future-harness'],
+  const futureTargeted = await expectParity('hosts --models future-harness', ['hosts', '--models', 'future-harness'],
     { word: 'hosts', args: ['--models', 'future-harness'], cwd: ws.root })
-  const futureTargeted = await mcpCall({ word: 'hosts', args: ['--models', 'future-harness'], cwd: ws.root })
   assert.match(futureTargeted.text, /complete: false/, 'an incomplete catalog says so instead of pretending completeness')
 
   await expectParity('hosts --models <unknown host>', ['hosts', '--models', 'ghost-host'],
@@ -498,9 +494,8 @@ test('codex driving host: the local catalog comes from the same local Codex envi
 })
 
 test('cycle preflight: reachability, explicit model gate, unknown model, unsupported effort, driving catalog', async () => {
-  await expectParity('cycle preflight', ['cycle', 'preflight', 'demo'], { word: 'cycle', args: ['preflight', 'demo'], cwd: ws.root })
-  await expectParity('cycle preflight --json', ['cycle', 'preflight', 'demo', '--json'], { word: 'cycle', args: ['preflight', 'demo', '--json'], cwd: ws.root })
-  const report = await mcpCall({ word: 'cycle', args: ['preflight', 'demo'], cwd: ws.root })
+  const report = await expectParity('cycle preflight', ['cycle', 'preflight', 'demo'], { word: 'cycle', args: ['preflight', 'demo'], cwd: ws.root })
+  const json = await expectParity('cycle preflight --json', ['cycle', 'preflight', 'demo', '--json'], { word: 'cycle', args: ['preflight', 'demo', '--json'], cwd: ws.root })
   assert.match(report.text, /PREFLIGHT: demo \[block\]/, 'blocks make the report refuse')
   assert.match(report.text, /\[block\] host-unreachable[^\n]*"ghost"/, 'a host with no live door is a named block')
   assert.match(report.text, /\[block\] model-unselected[^\n]*requires an explicit model/, 'the explicit-model gate names each unselected node as a block')
@@ -512,7 +507,6 @@ test('cycle preflight: reachability, explicit model gate, unknown model, unsuppo
   assert.match(report.text, /\[ok\] host-reachable[^\n]*dsh/, 'a live door passes')
   assert.match(report.text, /\[block\] codex-desktop-unavailable/, 'a local catalog cannot stand in for a live desktop')
   assert.match(report.text, /\[warn\] model-unconfirmed[^\n]*future-harness/, 'a model an incomplete catalog cannot confirm is an explicit uncertainty')
-  const json = await mcpCall({ word: 'cycle', args: ['preflight', 'demo', '--json'], cwd: ws.root })
   const parsed = leadingJson(json.text)
   const hosts = Object.fromEntries(parsed.hosts.map((host) => [host.host, host]))
   assert.equal(hosts.ghost.checks[0].check, 'host-unreachable')
@@ -719,14 +713,12 @@ test('dispatch rehearsal parity: same claimed sample gives the same candidate no
 
 test('unclaimed sample: the rehearsal only explains, the plan names the ready nodes, nothing is claimed', async () => {
   const before = snapshotTree(unclaimed.root)
-  await expectParity('unclaimed plan', ['plan', '--cycle', 'demo'], { word: 'plan', args: ['--cycle', 'demo'], cwd: unclaimed.root }, unclaimed.root)
-  const plan = await mcpCall({ word: 'plan', args: ['--cycle', 'demo'], cwd: unclaimed.root })
+  const plan = await expectParity('unclaimed plan', ['plan', '--cycle', 'demo'], { word: 'plan', args: ['--cycle', 'demo'], cwd: unclaimed.root }, unclaimed.root)
   assert.match(plan.text, /action: open_node/, 'an unclaimed line plans the pinning step')
   assert.match(plan.text, /sample node/, 'the plan names the ready node the ranking picked')
 
-  await expectParity('unclaimed rehearsal refusal', ['dispatch', 'demo', '--dry-run'],
+  const refusal = await expectParity('unclaimed rehearsal refusal', ['dispatch', 'demo', '--dry-run'],
     { word: 'dispatch', args: ['demo', '--dry-run'], cwd: unclaimed.root }, unclaimed.root)
-  const refusal = await mcpCall({ word: 'dispatch', args: ['demo', '--dry-run'], cwd: unclaimed.root })
   assert.match(refusal.text, /holding no node/, 'the rehearsal explains there is nothing dispatchable')
   assert.match(refusal.text, /nothing to dispatch/, 'the refusal states the empty hand plainly')
   assert.deepEqual(snapshotTree(unclaimed.root), before, 'an unclaimed rehearsal must not write anything')
@@ -734,14 +726,12 @@ test('unclaimed sample: the rehearsal only explains, the plan names the ready no
 })
 
 test('ticketed sample: the plan explains the wait and the settling step without settling anything', async () => {
-  await expectParity('ticketed plan', ['plan'], { word: 'plan', cwd: ticketed.root }, ticketed.root)
-  const plan = await mcpCall({ word: 'plan', cwd: ticketed.root })
+  const plan = await expectParity('ticketed plan', ['plan'], { word: 'plan', cwd: ticketed.root }, ticketed.root)
   assert.match(plan.text, /action: wait/, 'a ticket in hand waits instead of dispatching again')
   assert.match(plan.text, /settle/, 'the plan names the word that settles this node')
 
-  await expectParity('plan --after (closing rehearsal)', ['plan', '--after', ticketedHeldId],
+  const after = await expectParity('plan --after (closing rehearsal)', ['plan', '--after', ticketedHeldId],
     { word: 'plan', args: ['--after', ticketedHeldId], cwd: ticketed.root }, ticketed.root)
-  const after = await mcpCall({ word: 'plan', args: ['--after', ticketedHeldId], cwd: ticketed.root })
   assert.match(after.text, /action: (open_node|stop_pipeline|dispatch)/, 'the closing rehearsal names where the line would go')
   assert.equal(JSON.parse(readFileSync(join(ticketed.root, '.superworker/state.json'), 'utf8')).cycles.find((cycle) => cycle.id === 'demo').path.length, 0, 'plan --after settles nothing')
 
@@ -847,8 +837,7 @@ test('planning writes: line, batch nodes, edges, node documents and selection la
 })
 
 test('linked worktree queries resolve to the main-tree records', async () => {
-  await expectParity('worktree dag list', ['dag', 'list'], { word: 'dag', args: ['list'], cwd: worktreeRoot }, worktreeRoot)
-  const listing = await mcpCall({ word: 'dag', args: ['list'], cwd: worktreeRoot })
+  const listing = await expectParity('worktree dag list', ['dag', 'list'], { word: 'dag', args: ['list'], cwd: worktreeRoot }, worktreeRoot)
   assert.match(listing.text, /Alpha sample node/, 'the linked worktree reads the main tree graph')
   await expectParity('worktree plan', ['plan'], { word: 'plan', cwd: worktreeRoot }, worktreeRoot)
   // The preflight reads the same main-tree records through the linked root: resolveConfig and

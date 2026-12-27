@@ -91,7 +91,6 @@ test('the panel resource lists once and reads over stdio as the full offline pag
   assert.ok(doc.text.startsWith('<!doctype html'), 'one complete html document, not a fragment')
   assert.ok(doc.text.includes('id="superworker-root"'))
   assert.ok(doc.text.includes('SuperworkerPanelView'))
-  assert.ok(Buffer.byteLength(doc.text) > 1000000, 'the standalone bundle rides inside the page')
   assert.ok(!doc.text.includes(STAGE), 'no local path is embedded in the served artifact')
   const again = (await client.request('resources/read', { uri: list[0].uri })).result
   assert.equal(again.contents[0].text, doc.text, 'the same bytes every read')

@@ -6,7 +6,7 @@
  * upstream's own reader over the same vendored engine — the sync stays behavioral, not just
  * byte-identical. The fast tier (`reading.test.mjs`) locks the shapes and the reading states.
  */
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -46,14 +46,16 @@ function ledgerFixture() {
   writeFileSync(join(main, '.superworker', 'issues', 'issues.json'), JSON.stringify({ issues: {} }), 'utf8')
   writeFileSync(join(main, '.superworker', 'sparks.json'), JSON.stringify({ sparks: {} }), 'utf8')
   writeFileSync(join(main, '.superworker', 'signals', 'p10', 'm1.json'), '{"status":"completed"}', 'utf8')
-  return { base, main, worktree, cleanup: () => rmSync(base, { recursive: true, force: true, maxRetries: 3 }) }
+  return { main, worktree, cleanup: () => rmSync(base, { recursive: true, force: true, maxRetries: 3 }) }
 }
+
+// All picks read this ledger unchanged. The second workspace belongs to the switch test alone.
+const fx = ledgerFixture()
+after(fx.cleanup)
 
 const itemsOf = (...roots) => roots.map((root) => ({ workspaceId: resolve(root), title: root.split(/[\\/]/).pop(), path: resolve(root), sessionIds: [] }))
 
-test('a linked worktree keeps its display path and the frame reads the main repository ledger', async (t) => {
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
+test('a linked worktree keeps its display path and the frame reads the main repository ledger', async () => {
   const items = itemsOf(fx.main, fx.worktree)
   const fromWorktree = await panelSnapshot({ workspaceId: resolve(fx.worktree), items })
   assert.equal(fromWorktree.ok, true)
@@ -69,8 +71,6 @@ test('a linked worktree keeps its display path and the frame reads the main repo
 })
 
 test('switching picks reads each workspace on its own, with no content leaking across', async (t) => {
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
   const other = mkdtempSync(join(tmpdir(), 'sw-reading-other-'))
   t.after(() => rmSync(other, { recursive: true, force: true, maxRetries: 3 }))
   mkdirSync(join(other, '.superworker'), { recursive: true })
@@ -104,8 +104,6 @@ test('the Antigravity upstream reader answers the same facts over the same vendo
   }
   const { createRecordReader } = await import(pathToFileURL(join(mcpUpstream, 'mcp', 'shared', 'ledger-reading.mjs')).href)
   const upstream = createRecordReader({ vendorRoot: DEFAULT_VENDOR_ROOT })
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
   const upstreamReading = await upstream.reading(fx.main)
   const upstreamSessions = await upstream.sessions(fx.main)
   const { frame } = await panelSnapshot({ workspaceId: resolve(fx.main), items: itemsOf(fx.main) })

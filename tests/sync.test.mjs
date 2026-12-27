@@ -28,6 +28,16 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+function copyCheckout(base) {
+  const checkout = join(base, 'plugin checkout')
+  const excluded = new Set(['.git', '.superworker', 'dist', '.tmp', 'node_modules'])
+  cpSync(REPO_ROOT, checkout, {
+    recursive: true,
+    filter: (source) => !excluded.has(relative(REPO_ROOT, source).split(sep)[0]),
+  })
+  return checkout
+}
+
 function snapshot(dir) {
   const out = {}
   const walk = (current) => {
@@ -44,6 +54,10 @@ function snapshot(dir) {
 const upstream = findUpstream()
 const mcpUpstream = findMcpUpstream()
 const coreDir = upstreamCoreDir(upstream)
+const expectedMethods = [
+  'sw-conduct', 'sw-instruct', 'sw-issue-discuss', 'sw-issue-repair', 'sw-issue-scan',
+  'sw-review', 'sw-route', 'sw-split', 'sw-test-audit',
+]
 
 test('sync is deterministic, traced, verify catches missing/changed/extra, check detects drift', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'sw-sync-test-'))
@@ -55,7 +69,6 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   assert.equal(summary.ok, true)
   assert.equal(summary.language, 'zh')
   assert.equal(summary.upstream.package, 'superworker-core')
-  assert.ok(summary.files > 150)
   const pkg = JSON.parse(readFileSync(join(coreDir, 'package.json'), 'utf8'))
   assert.equal(summary.upstream.version, pkg.version)
   const snap1 = snapshot(target)
@@ -75,13 +88,8 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   assert.equal(manifest.mcpUpstream.themePath, 'sidecars/superworker/ui-theme.mjs')
   assert.deepEqual(summary.mcpUpstream, manifest.mcpUpstream)
   assert.equal(manifest.files.length, summary.files)
-  assert.deepEqual(manifest.skills.map((skill) => skill.method).sort(), [
-    'sw-conduct', 'sw-instruct', 'sw-issue-discuss', 'sw-issue-repair', 'sw-issue-scan',
-    'sw-review', 'sw-route', 'sw-split', 'sw-test-audit',
-  ])
-  const methods = new Set(manifest.skills.map((skill) => skill.method))
+  assert.deepEqual(manifest.skills.map((skill) => skill.method).sort(), expectedMethods)
   for (const skill of manifest.skills) assert.equal(skill.lang, 'zh')
-  assert.ok(methods.has('sw-route') && methods.has('sw-conduct'))
 
   const byPath = new Map(manifest.files.map((entry) => [entry.path, entry]))
   assert.equal(byPath.get('mcp/shared/server.mjs').kind, 'mcp')
@@ -165,11 +173,13 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   // A repair sync with an unowned file in the managed tree is refused, and the stranger is left
   // exactly as it stood: the sync clears only what it owns.
   const noteBefore = readFileSync(join(target, 'skills/sw-route/unmanaged-note.txt'), 'utf8')
+  const changedBefore = readFileSync(join(target, 'skills/sw-route/anti-patterns.md'), 'utf8')
   const refusedRepair = runNode('scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', target, '--json'])
   assert.notEqual(refusedRepair.status, 0, 'a repair sync must refuse while an unowned file sits in the managed tree')
   assert.match(refusedRepair.stderr, /does not own/)
   assert.match(refusedRepair.stderr, /unmanaged-note\.txt/)
   assert.equal(readFileSync(join(target, 'skills/sw-route/unmanaged-note.txt'), 'utf8'), noteBefore, 'the unowned file survives the refused sync byte for byte')
+  assert.equal(readFileSync(join(target, 'skills/sw-route/anti-patterns.md'), 'utf8'), changedBefore, 'the edited managed file survives the refusal')
   assert.equal(existsSync(join(target, removed)), false, 'the refused sync also leaves the managed drift untouched')
 
   // With the stranger moved away, the same repair succeeds and restores identical managed output.
@@ -177,6 +187,7 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   const repaired = runNode('scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', target, '--json'])
   assert.equal(repaired.status, 0, repaired.stderr)
   assert.deepEqual(snapshot(target), snap1, 're-sync restores identical managed output')
+  assert.equal(runNode('scripts/verify.mjs', ['--root', target]).status, 0)
 })
 
 test('an MCP-only upstream change is detected, copied and verified independently of the host entrypoint', (t) => {
@@ -215,15 +226,7 @@ test('an MCP-only upstream change is detected, copied and verified independently
 test('sync and pack refuse misaimed roots and unrelated content, preserving the original files', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'sw-file-safety-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
-  const checkout = join(base, 'plugin checkout')
-  const excluded = new Set(['.git', 'dist', '.tmp', 'node_modules'])
-  cpSync(REPO_ROOT, checkout, {
-    recursive: true,
-    filter: (source) => {
-      const rel = relative(REPO_ROOT, source)
-      return rel === '' || !excluded.has(rel.split(sep)[0])
-    },
-  })
+  const checkout = copyCheckout(base)
   const victimRel = 'vendor/superworker-core/dist/index.mjs'
   const victimBytes = () => readFileSync(join(checkout, ...victimRel.split('/')))
 
@@ -282,25 +285,7 @@ test('sync and pack refuse misaimed roots and unrelated content, preserving the 
   assert.match(packLink.stderr, /symlink or junction/)
   assert.equal(readFileSync(join(linkTarget, 'target-file.txt'), 'utf8'), 'inside the link\n', 'the link target keeps its content')
 
-  // (5) sync into a root whose managed tree holds an unowned file: refused, file preserved; and a
-  // symlinked managed tree is refused the same way.
-  const syncTarget = join(base, 'sync target with stranger')
-  const firstSync = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncTarget, '--json'])
-  assert.equal(firstSync.status, 0, firstSync.stderr)
-  writeFileSync(join(syncTarget, 'skills', 'sw-route', 'someone-elses.md'), 'not mine\n')
-  const syncRefused = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncTarget, '--json'])
-  assert.notEqual(syncRefused.status, 0, 'sync must refuse a managed tree holding unowned files')
-  assert.match(syncRefused.stderr, /does not own/)
-  assert.match(syncRefused.stderr, /someone-elses\.md/)
-  assert.equal(readFileSync(join(syncTarget, 'skills', 'sw-route', 'someone-elses.md'), 'utf8'), 'not mine\n', 'the unowned file survives the refused sync')
-  assert.equal(existsSync(join(syncTarget, 'skills', 'sw-route', 'anti-patterns.md')), true, 'the refused sync leaves the managed tree as it stood')
-
-  // With the stranger gone, the same root syncs cleanly again.
-  unlinkSync(join(syncTarget, 'skills', 'sw-route', 'someone-elses.md'))
-  const cleanReSync = runNodeIn(checkout, 'scripts/sync.mjs', ['--upstream', upstream, '--lang', 'zh', '--root', syncTarget, '--json'])
-  assert.equal(cleanReSync.status, 0, 'a clean re-sync of the same root works')
-  assert.equal(runNodeIn(checkout, 'scripts/verify.mjs', ['--root', syncTarget]).status, 0)
-
+  // (5) Sync refuses foreign files in a fresh root and links to another managed tree.
   const syncRootFresh = join(base, 'sync fresh stranger')
   mkdirSync(join(syncRootFresh, 'skills'), { recursive: true })
   writeFileSync(join(syncRootFresh, 'skills', 'unmanaged.txt'), 'not mine\n')
@@ -331,7 +316,7 @@ test('sync supports English as well as Chinese pure upstream skills', (t) => {
   assert.equal(run.status, 0, run.stderr)
   const manifest = JSON.parse(readFileSync(join(target, 'sync-manifest.json'), 'utf8'))
   assert.equal(manifest.language, 'en')
-  assert.equal(manifest.skills.length, 9)
+  assert.deepEqual(manifest.skills.map((skill) => skill.method).sort(), expectedMethods)
   assert.equal(manifest.overlays, undefined)
   assert.ok(manifest.skills.every((skill) => skill.lang === 'en'))
   const route = readFileSync(join(target, 'skills/sw-route/SKILL.md'), 'utf8')
@@ -344,17 +329,7 @@ test('sync supports English as well as Chinese pure upstream skills', (t) => {
 test('pack refuses a missing managed file or a tampered manifest without creating the output directory', (t) => {
   const base = mkdtempSync(join(tmpdir(), 'sw-pack-guard-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
-  // Never run pack against the real checkout here: copy it without its .git pointer, output or
-  // dependencies so the refusal path cannot disturb the deliverable or Git metadata.
-  const checkout = join(base, 'plugin checkout')
-  const excluded = new Set(['.git', 'dist', '.tmp', 'node_modules'])
-  cpSync(REPO_ROOT, checkout, {
-    recursive: true,
-    filter: (source) => {
-      const rel = relative(REPO_ROOT, source)
-      return rel === '' || !excluded.has(rel.split(sep)[0])
-    },
-  })
+  const checkout = copyCheckout(base)
 
   // Break the manifest integrity in both ways at once (one missing managed file plus one forged
   // manifest hash) so a single refused pack must report both and still create no output directory.

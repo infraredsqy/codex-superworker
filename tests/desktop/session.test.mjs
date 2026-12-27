@@ -35,23 +35,7 @@ async function connected(server, connectOptions = {}) {
   return session
 }
 
-test('handshake pins codexHome: a mismatched answer is disconnected before any other call', async () => {
-  const server = makeServer({ codexHome: join(tmpdir(), 'swd-other-home') })
-  await assert.rejects(
-    () => connected(server),
-    (error) => error instanceof AppServerError && error.appServerCode === 'codex-home-mismatch',
-  )
-  // The client disconnected its transport: a later call answers "closed", not "proceed".
-  const transport = server.createTransport({ kind: 'proxy', shared: true })
-  const session = await connectDesktopSession({
-    transport,
-    clientName: 'post-refusal',
-    expectedCodexHome: join(tmpdir(), 'yet-another-home'),
-  }).catch((error) => ({ __failed: error }))
-  assert.ok(session.__failed !== undefined || session.closed === true)
-})
-
-test('a refused handshake closes the underlying transport too: nothing is left open', async () => {
+test('a codexHome mismatch refuses the handshake and closes the transport before initialization completes', async () => {
   const server = makeServer({ codexHome: join(tmpdir(), 'swd-stranger-home') })
   const transport = server.createTransport({ kind: 'proxy', shared: true })
   await assert.rejects(

@@ -7,7 +7,7 @@
  * mcp/shared/ledger-reading.mjs is the shared reader this module expects), the snapshot also
  * runs through that real reader against this repo's vendored core.
  */
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -43,8 +43,12 @@ function ledgerFixture() {
   writeFileSync(join(main, '.superworker', 'sparks.json'), JSON.stringify({ sparks: {} }), 'utf8')
   assert.equal(existsSync(join(worktree, '.git')), true, 'git laid a worktree pointer file, not a directory')
   assert.equal(existsSync(join(worktree, '.superworker')), false, 'the linked worktree itself carries no ledger')
-  return { base, main, worktree, cleanup: () => rmSync(base, { recursive: true, force: true, maxRetries: 3 }) }
+  return { main, worktree, cleanup: () => rmSync(base, { recursive: true, force: true, maxRetries: 3 }) }
 }
+
+// Only the read-only on-disk layout is shared. Sessions and readers stay local to each test.
+const fx = ledgerFixture()
+after(fx.cleanup)
 
 /** A fake desktop session over the fixture: paginated project/list plus a thread/read table. */
 function fixtureSession({ projects, threads = {} }) {
@@ -70,9 +74,7 @@ function fixtureSession({ projects, threads = {} }) {
 
 const fixtureProject = (id, name, roots) => ({ id, name, roots: roots.map((path) => ({ path })), defaultCwd: roots[0] })
 
-test('a worktree project root keeps its display path and reads the main repository ledger', async (t) => {
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
+test('a worktree project root keeps its display path and reads the main repository ledger', async () => {
   const session = fixtureSession({
     projects: [fixtureProject('p-main', 'Main', [fx.main]), fixtureProject('p-wt', 'Worktree', [fx.worktree])],
     threads: { 'node-chat': { cwd: fx.worktree, threadSource: 'user' } },
@@ -102,9 +104,7 @@ test('a worktree project root keeps its display path and reads the main reposito
   assert.equal(fromMain.frame.workspaceRoot, resolve(fx.main), 'the main root reads the same ledger in place')
 })
 
-test('a chat in an unlisted worktree preselects the main repository project', async (t) => {
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
+test('a chat in an unlisted worktree preselects the main repository project', async () => {
   const session = fixtureSession({
     projects: [fixtureProject('p-main', 'Main', [fx.main])],
     threads: { 'dispatched-node': { cwd: fx.worktree, threadSource: 'user' } },
@@ -121,8 +121,6 @@ test('Windows spellings of the same worktree cwd still match its listed item', a
     t.skip('case-insensitive matching is a Windows invariant')
     return
   }
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
   const spelled = fx.worktree.replaceAll(sep, '/').toLowerCase()
   const session = fixtureSession({
     projects: [fixtureProject('p-wt', 'Worktree', [fx.worktree])],
@@ -146,8 +144,6 @@ test('the shared Antigravity ledger reader plugs in unchanged against this repo 
     return
   }
   const { createRecordReader } = await import(pathToFileURL(join(mcpUpstream, 'mcp', 'shared', 'ledger-reading.mjs')).href)
-  const fx = ledgerFixture()
-  t.after(fx.cleanup)
   const reader = createRecordReader({ vendorRoot: VENDOR_ROOT, aliveOf: async () => null })
   const items = buildWorkspaceItems([{ path: fx.worktree, title: 'Worktree' }])
   const snapshot = await panelSnapshot({ items, workspaceId: items[0].workspaceId, reader })

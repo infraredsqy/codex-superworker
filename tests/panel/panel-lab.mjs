@@ -80,8 +80,6 @@ export function ledgerDigest(workspaceRoot) {
   return parts.join('|')
 }
 
-const sleep = (ms) => new Promise((resolveWait) => setTimeout(resolveWait, ms))
-
 /**
  * Pack the plugin artifact into a fresh temp directory. The pack runs from this checkout with its
  * own sync-manifest verification, so the lab always rides the real artifact — never a dev tree.
@@ -125,7 +123,7 @@ function cliOf({ exe, env, cwd }) {
  * `install/install.mjs` writes into its own installation. Without it the panel tools' verified
  * field-open path refuses by design; with it, every panel call opens its verified session
  * through the record the launcher itself laid down. Answers a rig:
- *   { lab, session, packed, packDir, exp3Source, sourceLedgerBefore, sourceLedgerAfter,
+ *   { lab, session, packed, packDir, exp3Source, sourceLedgerBefore, sourceLedgerDigest,
  *     ledgerBefore, expectedNodeIds, emptyProjects, threads: {global, a, b}, plugin, bindingPath,
  *     titles, timings, callTool, readResource, listStatus, ledgerDigest, close }
  */
@@ -173,8 +171,7 @@ export async function startPanelLab({ exp3Source = defaultExp3Source() } = {}) {
 
   // The ledger replay copy goes into the lab's first workspace; the second stays bare.
   cpSync(join(source, '.superworker'), join(lab.workspace, '.superworker'), { recursive: true })
-  const sourceLedgerAfter = ledgerDigest(source)
-  assert.equal(sourceLedgerAfter, sourceLedgerBefore, 'the read-only EXP3 reference is byte-identical after the copy')
+  assert.equal(ledgerDigest(source), sourceLedgerBefore, 'the read-only EXP3 reference is byte-identical after the copy')
 
   const ideas = JSON.parse(readFileSync(join(lab.workspace, '.superworker', 'ideas.json'), 'utf8'))
   const expectedNodeIds = Object.keys(ideas?.nodes ?? {})
@@ -220,7 +217,7 @@ export async function startPanelLab({ exp3Source = defaultExp3Source() } = {}) {
     packDir: pack.packDir,
     exp3Source: source,
     sourceLedgerBefore,
-    sourceLedgerAfter,
+    sourceLedgerDigest: () => ledgerDigest(source),
     ledgerBefore,
     expectedNodeIds,
     emptyProjects,
@@ -291,7 +288,7 @@ if (isMainModule()) {
     emptyProjects: rig.emptyProjects,
     expectedNodeIds: rig.expectedNodeIds,
     ledgerDigest: setupDigest,
-    sourceDigest: ledgerDigest(rig.exp3Source),
+    sourceDigest: rig.sourceLedgerBefore,
     timings: rig.timings,
     exp3Source: rig.exp3Source,
     packed: rig.packed,
@@ -303,7 +300,7 @@ if (isMainModule()) {
     try {
       if (request.action === 'quit') { lines.close(); console.log(JSON.stringify({ bye: true })); return }
       if (request.action === 'html') { console.log(JSON.stringify({ document })); return }
-      if (request.action === 'digest') { console.log(JSON.stringify({ ledger: rig.ledgerDigest(), source: ledgerDigest(rig.exp3Source) })); return }
+      if (request.action === 'digest') { console.log(JSON.stringify({ ledger: rig.ledgerDigest(), source: rig.sourceLedgerDigest() })); return }
       if (request.action === 'call') {
         const result = await rig.callTool(scopeThread(request.scope), String(request.tool), request.arguments ?? {})
         console.log(JSON.stringify({ result }))

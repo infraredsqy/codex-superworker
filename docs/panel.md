@@ -50,12 +50,12 @@ npm run test:panel:render # Python Playwright 离线渲染（单列，前置见�
 | 文件（tests/panel/） | 层级 | 内容 |
 | --- | --- | --- |
 | `projects.test.mjs`、`reading.test.mjs` | 快档 | 假桌面会话与临时台账夹具：`WorkspaceChoice` 四字段形状、预选与歧义拒选、错误词表、连接释放、只读（字节不变、重读一致） |
-| `projects-ledger.test.mjs`、`reading-ledger.test.mjs` | 快档（真实 git） | 真实主仓 + 链接工作树：选择器显示工作树路径、台账读主仓；与 AG 上游读取器逐字节同读数。需 AG 上游（`SW_MCP_UPSTREAM_DIR` 或同级检出） |
+| `projects-ledger.test.mjs`、`reading-ledger.test.mjs` | 快档（真实 git） | 用真实主仓和关联工作树验证选择器显示工作树路径、台账读主仓。只有逐字节对比 AG 读取结果的用例需要 AG 上游（`SW_MCP_UPSTREAM_DIR` 或同级检出） |
 | `view-document.test.mjs`、`view-runtime.test.mjs` | 快档 | 打包页脚本 DOM-free 驱动：确定性文档、MCP Apps 握手、预选契约、刷新合并与迟到响应丢弃、超时恢复、只读拒绝、卸载无残留 |
 | `native-mcp.test.mjs` | 快档 | 真实 stdio 服务子进程（无绑定的 staged 副本）：工具发现 `_meta`、资源 MIME、空参/乱参/未知工具、绑定缺失的离线拒答词表 |
-| `sync-panel-assets.test.mjs` | 快档 | UI 产物、主题桥与台账读取器对两个上游的同步溯源与漂移捕捉。需 DSH 与 AG 上游（`SW_UPSTREAM_DIR`、`SW_MCP_UPSTREAM_DIR` 或同级检出） |
+| `sync-panel-assets.test.mjs` | 快档 | 在本仓验证资源清单、面板资源完整性、独立打包及台账读取。真实同步与漂移修复用例另需 DSH 和 AG 上游（`SW_UPSTREAM_DIR`、`SW_MCP_UPSTREAM_DIR` 或同级检出） |
 | `real-cli-lab.test.mjs`（`panel-lab.mjs`） | 真实 CLI lab | `scripts/pack.mjs` 打真实包 → 隔离 `CODEX_HOME` 经真实 CLI 注册 → 真实共享 App Server 上 ephemeral `:read-only` 线程：安装与发现、打包 HTML、空参与空清单、双项目预选与隔离、EXP3 副本九节点帧、isError 词表、零模型请求、只读参照前后逐字节一致 |
-| `render-panel.py` | 沙箱渲染 | 真实打包页在 Chrome sandbox iframe；父页只模拟 MCP Apps 握手与主题通知，工具往返经 `--bridge` 进真实服务：亮暗 × 1440/440 同条件对照 P10-A 基准、cwd 预选、九节点板、只读面、手动切到空工作区、全局空座、卸载清空、无横向错位；截图只落 `--out` |
+| `render-panel.py` | 沙箱渲染 | 在 Chrome 沙箱 iframe 内加载打包页，父页模拟 MCP Apps 握手与主题通知，工具经 `--bridge` 连到真实服务。覆盖亮暗主题、1440/440 两档宽度、手动刷新与对应快照、cwd 预选、九节点板、只读面、切到空工作区、全局空座、卸载清空及横向布局。截图只落 `--out` |
 
 前置与证据边界：
 
@@ -69,6 +69,6 @@ npm run test:panel:render # Python Playwright 离线渲染（单列，前置见�
 
 - 真实 Electron 全局「更多」入口打开正式面板（全屏、首帧读取成功）。
 - 聊天侧栏入口按来源聊天预选真实项目。
-- 440 档地图工具条按钮的真机按压（渲染档仅断言可见可用；刷新按压已在 1440 档渲染层验证通过，440 档合成指针命中未复现）。
+- 在真实桌面的窄侧栏点击地图工具条，确认按钮命中和刷新效果。Chrome 渲染档已覆盖 440 像素下的点击与刷新。
 - 桌面语言切换为英文时面板文案翻转（快档只在 DOM-free 层覆盖，渲染层只验证 zh-CN 默认与主题通知通道）。
 - 同一连接挂起一次长读时的普通工具应答（快档以 5 秒内应答证明刷新不阻塞普通工具，未在真实服务上挂长读）。
