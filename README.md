@@ -69,6 +69,17 @@ codex plugin list --marketplace superworker-local --json    # installed=true, en
 {"word":"config","args":["describe","code","test_tier","doc_sync"],"cwd":"C:/path/to/project"}
 ```
 
+## 只读面板（SuperWorker Panel）
+
+同一个 `superworker` 服务还挂着一个 App 专用的只读浏览面板：读当前工作区的 `.superworker/` 台账（九节点地图、总览、节点明细、各池与指令台账、会话侧）。面板不参与节点结算和接力——认领、预检、重试、结算与审批全部仍走 `superworker` 工具与 Core。桌面入口有两个：
+
+- **全局入口**：桌面「更多」菜单中的 SuperWorker Panel。无来源聊天，打开后手动选择工作区。
+- **聊天入口**：聊天界面的侧栏 App 入口。来源聊天目录唯一匹配的项目根自动预选，可手动切换。
+
+深链（`codex://plugins/…`）首跳可能落在插件详情页；日常请从「更多」菜单或聊天侧栏进入。项目选择器每个桌面项目根一项；「重新读一遍」与可见时的自动节拍重读当前工作区。面板只读：页面上所有写动作一律拒绝，不写台账、不起进程、不保持长连接；桌面绑定缺失或服务不可达时，面板以错误文本说明原因（桌面绑定的唯一说明见 [docs/install.md](docs/install.md)），普通 `superworker` 工具不受影响。
+
+用法、离线表现、测试方法与证据边界见 [docs/panel.md](docs/panel.md)。
+
 ## 同步、校验、打包
 
 > **以下命令仅在源码检出根执行**：`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`package.json`。在打包出的独立目录里请只按上面的安装步骤使用 Codex 插件；发布件的加载与调用验证由隔离测试自行打包完成。
@@ -98,11 +109,16 @@ node scripts/pack.mjs --out $out                               # 打独立发布
 npm test                 # 快档：同步与溯源、MCP 透传与规划、宿主模型发现、DSH/AG/Codex 派发与工作树回归（进程内替身）
 npm run test:desktop     # 桌面库快档（launcher / session / dispatch / inbound-door）
 npm run test:desktop:lab # 隔离真实 Codex App Server 实验（权限继承 / 桌面交付 / 启动器）
+npm run test:panel       # 面板快档（已并入 npm test）：项目选择、台账帧、页面运行时、真实 stdio 协议面
+npm run test:panel:lab   # 面板真实 CLI lab（单列）：打包注册 + 真实共享 App Server，零模型请求
+npm run test:panel:render # 面板离线渲染（单列）：Chrome 沙箱 iframe × 亮暗 × 1440/440，另需 Python/Playwright
 npm run test:peers       # 可选跨仓联调：需同级 dsh-superworker 与 antigravity-superworker 及已构建的 Core，六个方向共享临时台账
 npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和卸载（替身桌面与模拟模型）
 ```
 
 `npm test` 不启动 Codex、不联网、不改用户配置；测试样本都在系统临时目录生成并在结束时清理。
+
+面板重型档（`test:panel:lab`、`test:panel:render`）另需真实 Codex CLI、EXP3 工作区或 Python/Playwright，前置与证据边界见 [docs/panel.md](docs/panel.md)。
 
 桌面共享启动器（`launcher/`）、安装器全档（`install/`）与环境诊断（`diagnostics/`）的专项不在 `npm test` 内，单独复跑命令见 [docs/desktop-launcher.md](docs/desktop-launcher.md)、[docs/install.md](docs/install.md) 与 [diagnostics/README.md](diagnostics/README.md)。
 
@@ -111,7 +127,7 @@ npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和
 `scripts/pack.mjs` 产物（发布件）目前携带以下安装与运行时文件：
 
 - `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json`：可移植插件清单、单工具 MCP 声明与本地 marketplace。
-- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
+- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询，`mcp/panel/` 承载只读面板面（见 [只读面板](docs/panel.md)）。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
 - `vendor/superworker-core/`、`skills/`、`mcp/shared/`、`sync-manifest.json` 包含两处上游的同步产物和来源记录。
 - `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
 - `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover`、Windows 一次性 `--after-exit` / `--reopen-shared` / `--reopen-only` 编排器与三平台入口适配，见 [docs/install.md](docs/install.md)）。
@@ -121,5 +137,5 @@ npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和
 以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
 
 - `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包脚本。
-- `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:desktop`/`test:desktop:lab`/`test:peers`/`test:installed` 脚本。
+- `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:desktop`/`test:desktop:lab`/`test:panel`/`test:panel:lab`/`test:panel:render`/`test:peers`/`test:installed` 脚本。
 - `design/`、`experiments/`：工程设计与兼容性探针实验区，不随发布件分发。
