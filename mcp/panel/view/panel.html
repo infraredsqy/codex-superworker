@@ -10,8 +10,17 @@
 :root[data-theme=light] { color-scheme: light; --background: #fafafa; --foreground: #202124; --primary: #195fbe }
 /* THEME */
 /* UI_CSS */
+#panel-status:empty { display: none }
+#panel-status { margin: 12px 16px; font: var(--dsw-font-xs-13); color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere }
+#panel-status button {
+  margin-inline-start: 6px; padding: 3px 10px; border: 0; border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1); color: var(--primary); font: inherit; cursor: pointer;
+}
+#panel-status button:hover { background: var(--dsw-alias-bg-layer-2) }
+#panel-status button:disabled { color: var(--dsw-alias-label-tertiary); cursor: wait }
 </style>
 <body data-ds-dark-theme>
+<p id="panel-status" role="status"></p>
 <div id="superworker-root"></div>
 <script>/* APP_INFO */</script>
 <script>/* UI_JS */</script>

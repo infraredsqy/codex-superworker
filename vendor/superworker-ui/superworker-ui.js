@@ -17962,7 +17962,7 @@ var SuperworkerUI = (function(exports) {
 		const resting = props.unset ? "" : props.held;
 		const [text, setText] = import_react.useState(resting);
 		const [editing, setEditing] = import_react.useState(false);
-		import_react.useEffect(() => {
+		import_react.useLayoutEffect(() => {
 			if (!editing) setText(resting);
 		}, [resting, props.revision]);
 		const commit = () => {
@@ -27251,65 +27251,53 @@ var SuperworkerUI = (function(exports) {
 	}
 	function useFrameChannel(options) {
 		const { port, sessionId, workspaceRoot, pickedNone, tab } = options;
-		const [load, setLoad] = import_react.useState({ phase: "loading" });
-		const [notes, setNotes] = import_react.useState(NO_NOTES);
-		const [birthplaces, setBirthplaces] = import_react.useState(NO_NOTES);
-		const [claims, setClaims] = import_react.useState(NO_CLAIMS);
-		const [tickets, setTickets] = import_react.useState(NO_TICKETS);
-		const [relayFaultsRaw, setRelayFaultsRaw] = import_react.useState(void 0);
-		const [nodeConfigs, setNodeConfigs] = import_react.useState(NO_NODE_CONFIGS);
-		const [alive, setAlive] = import_react.useState(null);
-		const [sessionsRead, setSessionsRead] = import_react.useState(false);
+		const source = import_react.useMemo(() => pickedNone || !sessionId && !workspaceRoot ? null : {
+			sessionId: sessionId ?? "",
+			workspaceRoot
+		}, [
+			sessionId,
+			workspaceRoot,
+			pickedNone
+		]);
+		const [held, setHeld] = import_react.useState(null);
+		const frame = held?.source === source ? held.frame : null;
+		const load = source === null ? { phase: "no-workspace" } : frame !== null && frame.reading !== null ? {
+			phase: "ok",
+			reading: frame.reading,
+			space: frame.workspaceRoot
+		} : frame?.failure !== void 0 ? {
+			phase: "failed",
+			failure: {
+				code: "transport-failed",
+				...frame.failure.detail !== void 0 ? { detail: frame.failure.detail } : {}
+			}
+		} : { phase: "loading" };
+		const sessions = frame?.sessions ?? null;
+		const sessionsRead = sessions !== null;
+		const notes = import_react.useMemo(() => sessions === null ? NO_NOTES : readSessions(sessions.notes), [sessions]);
+		const birthplaces = import_react.useMemo(() => sessions === null ? NO_NOTES : readBirthplaces(sessions.notes), [sessions]);
+		const claims = sessions?.claims ?? NO_CLAIMS;
+		const tickets = sessions?.tickets ?? NO_TICKETS;
+		const relayFaultsRaw = import_react.useMemo(() => sessions === null ? void 0 : sessions.relayFaults ?? {}, [sessions]);
+		const nodeConfigs = import_react.useMemo(() => sessions?.nodeConfigs?.length ? new Set(sessions.nodeConfigs) : NO_NODE_CONFIGS, [sessions]);
+		const alive = import_react.useMemo(() => sessions === null || sessions.alive === null ? null : new Set(sessions.alive), [sessions]);
 		const windows = options.windows ?? NO_WINDOWS;
 		const events = import_react.useSyncExternalStore(windows.subscribe, windows.getSnapshot, windows.getSnapshot);
 		const live = import_react.useSyncExternalStore(windows.subscribe, windows.getLive, windows.getLive);
-		const [at, setAt] = import_react.useState(() => new Date());
+		const at = import_react.useMemo(() => new Date(frame?.at ?? Date.now()), [frame]);
 		const [now, setNow] = import_react.useState(() => Date.now());
 		const [tick, setTick] = import_react.useState(0);
 		import_react.useEffect(() => {
-			if (sessionId === void 0 || sessionId.length === 0) {
-				if (workspaceRoot.length === 0) {
-					setLoad((held) => held.phase === "no-workspace" ? held : { phase: "no-workspace" });
-					return;
-				}
-			} else if (pickedNone) return;
+			setHeld((previous) => previous?.source === source && previous.frame.reading !== null ? previous : null);
+			if (source === null) return;
 			let live = true;
-			setLoad((held) => held.phase === "ok" ? held : { phase: "loading" });
-			const off = port.watch(sessionId ?? "", workspaceRoot, (frame) => {
+			const off = port.watch(source.sessionId, source.workspaceRoot, (next) => {
 				if (!live) return;
-				setAt(new Date(frame.at));
-				setNow(frame.at);
-				if (frame.reading !== null) setLoad({
-					phase: "ok",
-					reading: frame.reading,
-					space: frame.workspaceRoot
+				setNow(next.at);
+				setHeld({
+					source,
+					frame: next
 				});
-				else if (frame.failure !== void 0) setLoad({
-					phase: "failed",
-					failure: {
-						code: "transport-failed",
-						...frame.failure.detail !== void 0 ? { detail: frame.failure.detail } : {}
-					}
-				});
-				if (frame.sessions === null) {
-					setNotes(NO_NOTES);
-					setBirthplaces(NO_NOTES);
-					setClaims(NO_CLAIMS);
-					setTickets(NO_TICKETS);
-					setRelayFaultsRaw(void 0);
-					setNodeConfigs(NO_NODE_CONFIGS);
-					setAlive(null);
-					setSessionsRead(false);
-					return;
-				}
-				setNotes(readSessions(frame.sessions.notes));
-				setBirthplaces(readBirthplaces(frame.sessions.notes));
-				setClaims(frame.sessions.claims);
-				setTickets(frame.sessions.tickets ?? NO_TICKETS);
-				setRelayFaultsRaw(frame.sessions.relayFaults ?? {});
-				setNodeConfigs(frame.sessions.nodeConfigs === void 0 || frame.sessions.nodeConfigs.length === 0 ? NO_NODE_CONFIGS : new Set(frame.sessions.nodeConfigs));
-				setAlive(frame.sessions.alive === null ? null : new Set(frame.sessions.alive));
-				setSessionsRead(true);
 			});
 			return () => {
 				live = false;
@@ -27317,10 +27305,8 @@ var SuperworkerUI = (function(exports) {
 			};
 		}, [
 			port,
-			sessionId,
-			workspaceRoot,
-			tick,
-			pickedNone
+			source,
+			tick
 		]);
 		const reading = load.phase === "ok" ? load.reading : null;
 		const pageSpace = load.phase === "ok" ? load.space ?? "" : "";

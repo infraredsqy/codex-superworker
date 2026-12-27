@@ -315,16 +315,16 @@ test('a workspace switch drops the previous project late success and late refusa
   const two = []
   const three = []
 
-  // The first workspace's read is out when the reader switches. The old channel is NOT disposed
-  // here on purpose: the engine itself must refuse to route the stale answer anywhere.
-  props.port.watch('', '/one', (frame) => one.push(frame))
+  // The next subscription starts before the old one is disposed.
+  const offOne = props.port.watch('', '/one', (frame) => one.push(frame))
   await flush()
   assert.equal(rig.snapshotCalls().length, 1)
   props.port.watch('', '/two', (frame) => two.push(frame))
+  offOne() // late cleanup of the old channel must leave its replacement alone
   await flush()
   assert.equal(rig.snapshotCalls().length, 2)
 
-  rig.answerSnapshot(1) // answer only the newest call: the current epoch
+  rig.answerSnapshot(1) // answer only the newest call
   await flush()
   assert.deepEqual(one, [], 'the switched-away workspace late success never draws')
   assert.equal(two.length, 1)
@@ -333,7 +333,7 @@ test('a workspace switch drops the previous project late success and late refusa
   // A stale refusal is dropped the same way: the first read is still out when the reader moves on.
   props.port.watch('', '/one', (frame) => three.push(frame))
   await flush()
-  rig.failSnapshot('workspace offline', 0) // the oldest pending call: a superseded epoch
+  rig.failSnapshot('workspace offline', 0) // the oldest pending call
   await flush()
   assert.deepEqual(one, [], 'the late refusal from the old project never draws')
   assert.deepEqual(three, [], 'nor does it land on the current project')
@@ -341,6 +341,22 @@ test('a workspace switch drops the previous project late success and late refusa
   await flush()
   assert.equal(three.length, 1, 'the current read is untouched by the stale refusal')
   assert.equal(three[0].workspaceRoot, '/one', 'the current workspace still receives its own frame')
+  runtime.destroy()
+})
+
+test('clearing the workspace stops refreshes even with a queued read and a pending answer', async () => {
+  const rig = await boot()
+  const { runtime, schedule } = rig
+  const off = runtime.port.watch('', '/one', () => assert.fail('cleared workspace received a frame'))
+  runtime.requestRefresh()
+  off()
+  rig.answerSnapshot()
+  await flush()
+  runtime.requestRefresh()
+  runtime.visibilityChanged()
+  await schedule.advance(15000)
+  assert.equal(rig.snapshotCalls().length, 1)
+  assert.equal(schedule.count(), 0)
   runtime.destroy()
 })
 

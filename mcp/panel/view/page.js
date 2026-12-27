@@ -171,7 +171,7 @@ function textOf(error) {
  * - `visible()`: whether the panel page may spend a read right now.
  * - `applyContext(ctx)`: the host context's DOM side (theme attributes); called per change.
  * - `mountPanel(props)`: the upstream mount hand, wrapped; returns `{ unmount() }`.
- * - `setStatus(text | null)`: the pre-mount / fatal status line; `null` hides it.
+ * - `setStatus(text | null, retry?)`: the pre-mount status line and optional retry action.
  * - `appInfo`, `callTimeoutMs`, `refreshIntervalMs`: handshake identity and engine pacing.
  */
 function createRuntime(deps) {
@@ -190,16 +190,10 @@ function createRuntime(deps) {
   const pending = new Map()
   let context = {}
 
-  /* The refresh engine. `epoch` rises on every workspace re-subscription and on teardown, so a
-   * fetch that outlives either is dropped whole — success and refusal alike. At most one fetch is
-   * out at a time; every trigger seen mid-flight folds into one queued follow-up. */
-  let epoch = 0
-  let currentRoot = null
-  let currentDeliver = null
-  let inFlight = null
-  let again = false
+  /* A subscription owns its pending read and queued follow-up. An old answer or disposer
+   * can only affect the subscription it came from. */
+  let subscription = null
   let timer = null
-  let dirtyWhileHidden = false
   let handle = null
   let items = []
 
@@ -312,17 +306,14 @@ function createRuntime(deps) {
     }
     const port = {
       source: 'carrier',
-      /**
-       * The one channel. The panel opens it per picked workspace and re-opens it on its own
-       * refresh moves; every open is the engine's `subscribeRoot`, so concurrent triggers share
-       * one fetch and an answer from a superseded subscription is dropped whole.
-       */
       watch(sessionId, workspaceRoot, onFrame) {
-        let live = true
-        subscribeRoot(workspaceRoot, (frame) => {
-          if (live && !closed) onFrame(frame)
-        })
-        return () => { live = false }
+        const current = { root: workspaceRoot, deliver: onFrame, inFlight: false, again: false }
+        subscription = current
+        armTimer()
+        requestRefresh()
+        return () => {
+          if (current === subscription) unsubscribe()
+        }
       },
       read: async (sessionId, workspaceRoot) => {
         const frame = await readFrame(workspaceRoot)
@@ -358,61 +349,39 @@ function createRuntime(deps) {
 
   /* ---- the refresh engine ---- */
 
-  /** A new subscription (first open, workspace switch, or the panel's own refresh re-arm). */
-  function subscribeRoot(root, deliver) {
-    epoch += 1
-    currentRoot = root
-    currentDeliver = deliver
-    inFlight = null
-    again = false
-    requestRefresh()
+  function unsubscribe() {
+    subscription = null
+    clearTimer()
   }
 
-  /** Manual, focus, restore and timer requests all land here: at most one fetch runs, and one
-   * more is queued at most; a request while hidden is remembered for the return, not spent. */
-  function requestRefresh() {
-    if (closed || currentDeliver === null) return
-    if (!visible()) {
-      dirtyWhileHidden = true
+  /** Manual, focus, restore and timer requests share one read and one queued follow-up. */
+  async function requestRefresh() {
+    const current = subscription
+    if (closed || current === null || !visible()) return
+    if (current.inFlight) {
+      current.again = true
       return
     }
-    if (inFlight !== null) {
-      again = true
-      return
+
+    current.inFlight = true
+    let frame
+    try {
+      frame = await fetchFrame(current.root)
+    } catch (error) {
+      frame = failureFrame(current.root, error)
     }
-    beginFetch()
-  }
-
-  function beginFetch() {
-    const my = epoch
-    const root = currentRoot
-    const deliver = currentDeliver
-    inFlight = { my }
-    fetchFrame(root).then(
-      (frame) => {
-        if (closed || my !== epoch) return /* the previous project's late success: dropped */
-        inFlight = null
-        deliver(frame)
-        settle()
-      },
-      (error) => {
-        if (closed || my !== epoch) return /* the previous project's late refusal: dropped */
-        inFlight = null
-        deliver(failureFrame(root, error))
-        settle()
-      },
-    )
-  }
-
-  function settle() {
-    const queued = again
-    again = false
-    if (queued && !closed && visible() && inFlight === null) beginFetch()
+    if (current !== subscription) return
+    current.inFlight = false
+    current.deliver(frame)
+    if (current === subscription && current.again) {
+      current.again = false
+      requestRefresh()
+    }
   }
 
   function armTimer() {
-    if (closed || timer !== null || !visible()) return
-    timer = schedule.setInterval(refreshIntervalMs, () => requestRefresh())
+    if (closed || subscription === null || timer !== null || !visible()) return
+    timer = schedule.setInterval(refreshIntervalMs, requestRefresh)
   }
 
   function clearTimer() {
@@ -426,7 +395,6 @@ function createRuntime(deps) {
   function visibilityChanged() {
     if (closed) return
     if (visible()) {
-      dirtyWhileHidden = false
       armTimer()
       requestRefresh()
     } else {
@@ -437,12 +405,13 @@ function createRuntime(deps) {
   /* ---- mount and lifecycle ---- */
 
   async function loadProjects() {
-    const data = await callTool('panel_projects', {})
-    if (closed) return
-    items = itemList(data.items)
-    workspaces.setItems(items)
-    if (typeof deps.setStatus === 'function') deps.setStatus(null)
-    if (handle === null) {
+    if (closed || handle !== null) return
+    try {
+      const data = await callTool('panel_projects', {})
+      if (closed) return
+      items = itemList(data.items)
+      workspaces.setItems(items)
+      deps.setStatus?.(null)
       handle = deps.mountPanel({
         container: deps.container,
         locale,
@@ -454,8 +423,10 @@ function createRuntime(deps) {
         host: 'codex',
         readonly: true,
       })
+    } catch (error) {
+      // The handshake already succeeded. Retry only the project list, on demand.
+      if (!closed) deps.setStatus?.(textOf(error), loadProjects)
     }
-    if (visible()) armTimer()
   }
 
   async function start() {
@@ -481,17 +452,13 @@ function createRuntime(deps) {
   function destroy() {
     if (closed) return
     closed = true
-    clearTimer()
-    epoch += 1
+    unsubscribe()
     for (const entry of pending.values()) {
       entry.cancel()
       entry.reject(new Error('destroyed'))
     }
     pending.clear()
-    inFlight = null
-    again = false
-    currentDeliver = null
-    dirtyWhileHidden = false
+    deps.setStatus?.(null)
     if (offTransport !== null) offTransport()
     offTransport = null
     if (handle !== null) {
@@ -531,12 +498,7 @@ function bootstrap(global) {
   const view = global.SuperworkerPanelView
   if (!view) return
 
-  const status = doc.createElement('p')
-  status.setAttribute('role', 'status')
-  status.style.margin = '12px 16px'
-  status.style.font = '12px/18px sans-serif'
-  status.style.color = 'var(--dsw-alias-label-secondary, inherit)'
-  container.parentNode.insertBefore(status, container)
+  const status = doc.getElementById('panel-status')
 
   const runtime = view.createRuntime({
     ui,
@@ -552,7 +514,15 @@ function bootstrap(global) {
           onMessage(message)
         }
         global.addEventListener('message', listener)
-        return () => global.removeEventListener('message', listener)
+        doc.addEventListener('visibilitychange', runtime.visibilityChanged)
+        global.addEventListener('focus', runtime.requestRefresh)
+        global.addEventListener('pagehide', runtime.destroy)
+        return () => {
+          global.removeEventListener('message', listener)
+          doc.removeEventListener('visibilitychange', runtime.visibilityChanged)
+          global.removeEventListener('focus', runtime.requestRefresh)
+          global.removeEventListener('pagehide', runtime.destroy)
+        }
       },
     },
     schedule: {
@@ -567,13 +537,20 @@ function bootstrap(global) {
     visible: () => doc.visibilityState === 'visible',
     applyContext: (context) => applyThemeIn(doc, context),
     mountPanel: (props) => ui.mountSuperworkerPanel(props),
-    setStatus: (text) => { status.textContent = text === null || text === undefined ? '' : String(text) },
+    setStatus(text, retry) {
+      status.textContent = text ?? ''
+      if (!retry) return
+      const button = doc.createElement('button')
+      button.type = 'button'
+      button.textContent = runtime.locale.getSnapshot().t('overview.retry')
+      button.onclick = () => {
+        button.disabled = true
+        retry()
+      }
+      status.append(' ', button)
+    },
   })
 
-  doc.addEventListener('visibilitychange', () => runtime.visibilityChanged())
-  /* Focus and restore are merged refresh triggers: the engine folds them into one read. */
-  global.addEventListener('focus', () => runtime.requestRefresh())
-  global.addEventListener('pagehide', () => runtime.destroy())
   runtime.start()
 }
 
