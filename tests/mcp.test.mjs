@@ -44,7 +44,18 @@ async function makeWorkspace(t) {
     })
     return res.result
   }
-  return { root, homeDir, app, handler, call }
+  const callTool = async (name, args, meta) => {
+    const res = await handler({
+      jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name, arguments: args, ...(meta === undefined ? {} : { _meta: meta }) },
+    })
+    return res.result
+  }
+  const request = async (method, params = {}) => {
+    const res = await handler({ jsonrpc: '2.0', id: 1, method, params })
+    return res
+  }
+  return { root, homeDir, app, handler, call, callTool, request }
 }
 
 test('tools/list exposes a clean symmetric tool schema without authorize or delivery', async (t) => {
@@ -144,4 +155,147 @@ test('MCP rejects removed authorize, delivery, and docs fields cleanly', async (
   const r3 = await fx.call({ cwd: fx.root, word: 'node', args: ['docs'], docs: { a: { spec: 'x' } } })
   assert.equal(r3.isError, true)
   assert.match(r3.content[0].text, /unknown superworker argument/)
+})
+
+test('panel tools ride tools/list app-only beside the base tool; the model surface stays the one superworker tool', async (t) => {
+  const fx = await makeWorkspace(t)
+  const listed = await fx.request('tools/list')
+  const tools = listed.result.tools
+  assert.deepEqual(tools.map((tool) => tool.name), ['superworker', 'panel', 'panel_projects', 'panel_snapshot'])
+  assert.equal(tools[0]._meta, undefined, 'the base tool carries no app-facing _meta')
+  const entry = tools.find((tool) => tool.name === 'panel')
+  assert.equal(entry._meta.ui.resourceUri, 'ui://codex-superworker/panel')
+  assert.deepEqual(entry._meta.ui.visibility, ['app'])
+  assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'global' }, { type: 'thread' }])
+  for (const name of ['panel_projects', 'panel_snapshot']) {
+    const tool = tools.find((item) => item.name === name)
+    assert.deepEqual(tool._meta.ui.visibility, ['app'], `${name} is app-visible only`)
+    assert.equal(tool._meta.ui.resourceUri, undefined, `${name} carries no resource link`)
+    assert.equal(tool.annotations.readOnlyHint, true)
+  }
+  const snapshot = tools.find((tool) => tool.name === 'panel_snapshot')
+  assert.deepEqual(snapshot.inputSchema.required, ['workspaceId'])
+  assert.equal(snapshot.inputSchema.additionalProperties, false)
+})
+
+test('the panel resource lists once, reads as the full offline page with the verified MIME, and refuses other uris', async (t) => {
+  const fx = await makeWorkspace(t)
+  const init = await fx.request('initialize', { protocolVersion: '2025-03-26' })
+  assert.ok(init.result.capabilities.resources, 'the server advertises the resources capability')
+  const list = await fx.request('resources/list')
+  assert.equal(list.result.resources.length, 1)
+  const resource = list.result.resources[0]
+  assert.equal(resource.uri, 'ui://codex-superworker/panel')
+  assert.equal(resource.mimeType, 'text/html;profile=mcp-app')
+  const templates = await fx.request('resources/templates/list')
+  assert.deepEqual(templates.result.resourceTemplates, [])
+
+  const read = await fx.request('resources/read', { uri: resource.uri })
+  const doc = read.result.contents[0]
+  assert.equal(doc.uri, resource.uri)
+  assert.equal(doc.mimeType, 'text/html;profile=mcp-app')
+  assert.ok(doc.text.startsWith('<!doctype html'), 'the page is one complete html document')
+  assert.ok(doc.text.includes('id="superworker-root"'), 'the mount container is in the page')
+  assert.ok(doc.text.includes('SuperworkerPanelView'), 'the page controller is inlined')
+  assert.ok(Buffer.byteLength(doc.text) > 1000000, 'the standalone UI bundle rides inside the page')
+  assert.ok(!doc.text.includes(fx.root), 'no local checkout path is embedded in the artifact')
+  const again = await fx.request('resources/read', { uri: resource.uri })
+  assert.equal(again.result.contents[0].text, doc.text, 'assembly is deterministic across reads')
+  const missing = await fx.request('resources/read', { uri: 'ui://codex-superworker/other' })
+  assert.equal(missing.error.code, -32602)
+})
+
+test('the panel entry accepts {} anywhere, and junk panel arguments refuse cleanly', async (t) => {
+  const fx = await makeWorkspace(t)
+  const ready = await fx.callTool('panel', {})
+  assert.ok(!ready.isError, ready.content[0]?.text)
+  assert.match(ready.content[0].text, /SuperWorker panel/)
+  const junk = await fx.callTool('panel', { extra: 1 })
+  assert.equal(junk.isError, true)
+  assert.match(junk.content[0].text, /unknown panel argument/)
+  const junkProjects = await fx.callTool('panel_projects', { a: 1 })
+  assert.equal(junkProjects.isError, true)
+  assert.match(junkProjects.content[0].text, /unknown panel argument/)
+  const blankPick = await fx.callTool('panel_snapshot', {})
+  assert.equal(blankPick.isError, true)
+  assert.match(blankPick.content[0].text, /workspaceId/)
+  const nonObject = await fx.callTool('panel_snapshot', 'nope')
+  assert.equal(nonObject.isError, true)
+  assert.match(nonObject.content[0].text, /JSON object/)
+  const unknown = await fx.callTool('definitely_not_a_tool', {})
+  assert.equal(unknown.isError, true)
+  assert.match(unknown.content[0].text, /Unknown tool/)
+})
+
+test('panel_projects preselects only a unique real source chat; a global host thread and absent metadata stay unselected', async (t) => {
+  const fx = await makeWorkspace(t)
+  const seeded = { id: 'chat-1', projectId: 'p1', cwd: fx.root, name: null, status: { type: 'idle' }, originator: 'external-lab' }
+  fx.app.server.threads.set('chat-1', seeded)
+  const picked = await fx.callTool('panel_projects', {}, { threadId: 'chat-1' })
+  assert.ok(!picked.isError, picked.content[0]?.text)
+  const structured = picked.structuredContent
+  assert.deepEqual(Object.keys(structured), ['items', 'selectedRoot'], 'structuredContent is exactly the two published fields')
+  assert.equal(structured.selectedRoot, fx.root)
+  assert.equal(structured.items.length, 1)
+  assert.deepEqual(Object.keys(structured.items[0]), ['workspaceId', 'title', 'path', 'sessionIds'], 'items are upstream WorkspaceChoice rows')
+  assert.deepEqual(structured.items[0].sessionIds, ['chat-1'], 'the one real thread id rides its one matching item')
+
+  const global = { ...seeded, id: 'ephemeral-1', threadSource: 'mcp_extension_host' }
+  fx.app.server.threads.set('ephemeral-1', global)
+  const unselected = await fx.callTool('panel_projects', {}, { threadId: 'ephemeral-1' })
+  assert.ok(!unselected.isError)
+  assert.equal(unselected.structuredContent.selectedRoot, null, 'a global host thread never preselects')
+  assert.deepEqual(unselected.structuredContent.items[0].sessionIds, [])
+
+  const bare = await fx.callTool('panel_projects', {})
+  assert.ok(!bare.isError)
+  assert.equal(bare.structuredContent.selectedRoot, null, 'no metadata means no preselection')
+})
+
+test('panel_snapshot reads the real ledger frame of a picked workspace and refuses picks outside the list', async (t) => {
+  const fx = await makeWorkspace(t)
+  const seeded = { id: 'chat-1', projectId: 'p1', cwd: fx.root, name: null, status: { type: 'idle' }, originator: 'external-lab' }
+  fx.app.server.threads.set('chat-1', seeded)
+  const init = await fx.call({ cwd: fx.root, word: 'init', args: ['--no-own-repo'] })
+  assert.ok(!init.isError, init.content[0].text)
+  const added = await fx.call({ cwd: fx.root, word: 'dag', args: ['add', 'Panel frame node'] })
+  assert.ok(!added.isError, added.content[0].text)
+  const nodeId = /([0-9a-f-]{36})/.exec(added.content[0].text)[1]
+
+  const frame = await fx.callTool('panel_snapshot', { workspaceId: fx.root }, { threadId: 'chat-1' })
+  assert.ok(!frame.isError, frame.content[0]?.text)
+  const structured = frame.structuredContent
+  assert.deepEqual(Object.keys(structured), ['workspaceId', 'frame'], 'structuredContent is exactly the pick and its frame')
+  assert.equal(structured.workspaceId, fx.root)
+  assert.deepEqual(Object.keys(structured.frame), ['workspaceRoot', 'at', 'reading', 'sessions'], 'the frame is the upstream SuperworkerFrame shape')
+  assert.equal(structured.frame.workspaceRoot, fx.root)
+  assert.equal(structured.frame.reading.state, 'records', 'the initialized ledger reads as records')
+  assert.equal(structured.frame.reading.sources.nodes, 'read')
+  assert.equal(structured.frame.reading.nodes[nodeId].title, 'Panel frame node', 'the real node the base tool wrote is on the frame')
+  assert.equal(structured.frame.sessions.alive, null, 'this host answers unknown liveness, never "all gone"')
+
+  const outside = await fx.callTool('panel_snapshot', { workspaceId: fx.homeDir })
+  assert.equal(outside.isError, true)
+  assert.match(outside.content[0].text, /not in the selector's list/)
+})
+
+test('a broken or dropped shared service refuses panel reads offline while the base tool keeps answering, then recovers', async (t) => {
+  const fx = await makeWorkspace(t)
+  const init = await fx.call({ cwd: fx.root, word: 'init', args: ['--no-own-repo'] })
+  assert.ok(!init.isError, init.content[0].text)
+
+  fx.app.server.dropMethods.add('project/list')
+  const dropped = await fx.callTool('panel_projects', {})
+  assert.equal(dropped.isError, true)
+  assert.match(dropped.content[0].text, /did not answer project\/list/, 'a dropped connection is the offline refusal, not a hang')
+  const frameDown = await fx.callTool('panel_snapshot', { workspaceId: fx.root })
+  assert.equal(frameDown.isError, true)
+  assert.match(frameDown.content[0].text, /did not answer project\/list/)
+  const stillServing = await fx.call({ word: 'version' })
+  assert.ok(!stillServing.isError, stillServing.content[0].text)
+
+  fx.app.server.dropMethods.delete('project/list')
+  const recovered = await fx.callTool('panel_projects', {})
+  assert.ok(!recovered.isError, recovered.content[0]?.text, 'the next request opens a fresh session and answers')
+  assert.equal(recovered.structuredContent.selectedRoot, null)
 })

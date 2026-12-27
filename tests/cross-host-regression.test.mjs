@@ -347,7 +347,12 @@ test('packed artifact stdio MCP entry routes DSH and Antigravity against temp le
   t.after(async () => { await client.close() })
   await client.initialize()
   const tools = await client.listTools()
-  assert.deepEqual(tools.map((tool) => tool.name), ['superworker'])
+  // All declared tools vs the model-visible set: the panel face rides app-only `_meta.ui`,
+  // so the model's own surface stays exactly the one symmetric superworker tool.
+  const appOnly = (tool) => Array.isArray(tool._meta?.ui?.visibility) && tool._meta.ui.visibility.includes('app')
+    && !tool._meta.ui.visibility.includes('model')
+  assert.deepEqual(tools.filter((tool) => !appOnly(tool)).map((tool) => tool.name), ['superworker'])
+  assert.deepEqual(tools.filter((tool) => appOnly(tool)).map((tool) => tool.name), ['panel', 'panel_projects', 'panel_snapshot'])
   assert.equal(tools[0].inputSchema.properties.authorize, undefined)
   assert.equal(tools[0].inputSchema.properties.delivery, undefined)
 
