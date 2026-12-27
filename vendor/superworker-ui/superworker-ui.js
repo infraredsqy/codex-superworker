@@ -14471,6 +14471,7 @@ var SuperworkerUI = (function(exports) {
 		"config.row.model.name": "Local model",
 		"config.row.model.caption": "Model this project’s pipelines run on the local DSH; applies to this host only, leaving other harnesses independent",
 		"config.row.model.caption.antigravity": "Model this project’s pipelines run on the local Antigravity; applies to this host only, leaving other harnesses independent",
+		"config.row.model.caption.codex": "Model this project’s pipelines run on the local Codex; applies to this host only, leaving other harnesses independent",
 		"config.row.host.name": "Dispatch host",
 		"config.row.host.caption": "Default execution harness for this project (such as dsh or antigravity); leave blank to use the driving host. This one follows the machine and is never written into the project file",
 		"config.line.row.when_shelved.name": "On undelivered node",
@@ -14480,11 +14481,13 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.model.name": "Local model",
 		"config.line.row.model.caption": "Model this pipeline’s sessions run on the local DSH; leave blank to inherit the project setting",
 		"config.line.row.model.caption.antigravity": "Model this pipeline’s sessions run on the local Antigravity; leave blank to inherit the project setting",
+		"config.line.row.model.caption.codex": "Model this pipeline’s sessions run on the local Codex; leave blank to inherit the project setting",
 		"config.line.row.host.name": "Pipeline host",
 		"config.line.row.host.caption": "Execution harness for this pipeline (such as dsh or antigravity); leave blank to use the driving host",
 		"config.model.inherit": "Inherit the project setting",
 		"config.model.host-default": "Use DSH’s own default model",
 		"config.model.host-default.antigravity": "Use Antigravity’s own default model",
+		"config.model.host-default.codex": "Use Codex’s own default model",
 		"config.model.menu.aria": "Choose the model and thinking effort",
 		"config.model.menu.model": "Model",
 		"config.model.menu.effort": "Thinking effort",
@@ -14527,6 +14530,7 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.split_on_offline.caption": "Offline action for split nodes on this pipeline; blank inherits project",
 		"config.node.row.model.caption": "Model this node’s sessions run on the local DSH; leave blank to inherit the parent setting",
 		"config.node.row.model.caption.antigravity": "Model this node’s sessions run on the local Antigravity; leave blank to inherit the parent setting",
+		"config.node.row.model.caption.codex": "Model this node’s sessions run on the local Codex; leave blank to inherit the parent setting",
 		"config.node.row.host.caption": "Execution harness for this node (such as dsh or antigravity); leave blank to use the driving host",
 		"config.node.row.parallel.name": "Concurrency",
 		"config.node.row.parallel.caption": "Sessions this node holds at once; leave blank to inherit the parent setting",
@@ -14804,10 +14808,12 @@ var SuperworkerUI = (function(exports) {
 		"notice.ag.i3.title": "Keep the app open",
 		"notice.ag.i3.desc": "Auto-advance and cross-host dispatch require the local app to stay online. Keep Antigravity open while running.",
 		"notice.host.codex": "Codex",
-		"notice.codex.i1.title": "Read-only browsing",
-		"notice.codex.i1.desc": "This host reads only: browse the record, the map and the pools. Writing the ledger, dispatching and changing settings live in the hosts that carry them.",
-		"notice.codex.i2.title": "Pick the workspace to browse",
-		"notice.codex.i2.desc": "The panel is not bound to a conversation. Pick a workspace at the top to browse its record; switching never mixes one frame into another.",
+		"notice.codex.launch.title": "Start Codex with SuperWorker Desktop",
+		"notice.codex.launch.desc": "Shared mode accepts tasks automatically. To let Codex read other chats, quit and use the original shortcut.",
+		"notice.codex.workspace.title": "Check the workspace selected at the top",
+		"notice.codex.workspace.desc": "Project settings, instructions and sparks go here. On the first task, Codex may ask if you trust the folder.",
+		"notice.codex.permissions.title": "Review permissions for new chats",
+		"notice.codex.permissions.desc": "Chats inherit Codex permissions. Only allow full access for file edits and commands in trusted projects.",
 		"tour.notice.title": "Before You Start",
 		"tour.notice.hint.lead": "* Click",
 		"tour.notice.hint.tail": "at top right anytime to reopen",
@@ -15217,6 +15223,7 @@ var SuperworkerUI = (function(exports) {
 		"config.row.model.name": "本机模型",
 		"config.row.model.caption": "本项目各管线在本机 DSH 上使用的模型，仅对本机生效，其余宿主各自独立配置",
 		"config.row.model.caption.antigravity": "本项目各管线在本机 Antigravity 上使用的模型，仅对本机生效，其余宿主各自独立配置",
+		"config.row.model.caption.codex": "本项目各管线在本机 Codex 上使用的模型，仅对本机生效，其余宿主各自独立配置",
 		"config.row.host.name": "默认执行宿主",
 		"config.row.host.caption": "本项目各管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则由当前驱动宿主负责；这一项跟机器走，不写进项目文件",
 		"config.line.row.when_shelved.name": "节点未交付处理",
@@ -15226,11 +15233,13 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.model.name": "本机模型",
 		"config.line.row.model.caption": "该管线的会话在本机 DSH 上使用的模型，留空则继承项目配置",
 		"config.line.row.model.caption.antigravity": "该管线的会话在本机 Antigravity 上使用的模型，留空则继承项目配置",
+		"config.line.row.model.caption.codex": "该管线的会话在本机 Codex 上使用的模型，留空则继承项目配置",
 		"config.line.row.host.name": "指定宿主",
 		"config.line.row.host.caption": "该管线默认派发到的执行宿主（如 dsh 或 antigravity），留空则沿用当前驱动宿主",
 		"config.model.inherit": "继承项目配置",
 		"config.model.host-default": "跟随 DSH 默认模型",
 		"config.model.host-default.antigravity": "跟随 Antigravity 默认模型",
+		"config.model.host-default.codex": "跟随 Codex 默认模型",
 		"config.model.menu.aria": "选择模型与思考强度",
 		"config.model.menu.model": "模型",
 		"config.model.menu.effort": "思考强度",
@@ -15273,6 +15282,7 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.split_on_offline.caption": "该管线目标宿主离线时的处理方式，留空继承项目配置",
 		"config.node.row.model.caption": "该节点的会话在本机 DSH 上使用的模型，留空则继承上级配置",
 		"config.node.row.model.caption.antigravity": "该节点的会话在本机 Antigravity 上使用的模型，留空则继承上级配置",
+		"config.node.row.model.caption.codex": "该节点的会话在本机 Codex 上使用的模型，留空则继承上级配置",
 		"config.node.row.host.caption": "该节点派发到的执行宿主（如 dsh 或 antigravity），留空则沿用驱动宿主",
 		"config.node.row.parallel.name": "并发数",
 		"config.node.row.parallel.caption": "该节点同时执行的会话数量，留空则继承上级配置",
@@ -15550,10 +15560,12 @@ var SuperworkerUI = (function(exports) {
 		"notice.ag.i3.title": "保持应用开启",
 		"notice.ag.i3.desc": "自动推进与跨宿主派发依赖本机应用在线，运行期间请保持 Antigravity 打开。",
 		"notice.host.codex": "Codex",
-		"notice.codex.i1.title": "只读浏览",
-		"notice.codex.i1.desc": "此宿主当前只读：可浏览记录、地图与各池；写台账、派发与改配置请回到承载它的宿主应用。",
-		"notice.codex.i2.title": "先选要浏览的工作区",
-		"notice.codex.i2.desc": "面板不依附某条会话；在顶部选择一个工作区后即可浏览它的记录，切换时不会串读。",
+		"notice.codex.launch.title": "用 SuperWorker Desktop 启动 Codex",
+		"notice.codex.launch.desc": "共享模式可自动接单，但助手暂时无法读取其他聊天。要用这类功能，请完全退出后从原入口启动。",
+		"notice.codex.workspace.title": "核对顶部选中的工作区",
+		"notice.codex.workspace.desc": "项目设置、指令和灵感会保存在这里。首次接单时，Codex 可能会询问你是否信任该文件夹。",
+		"notice.codex.permissions.title": "检查新聊天的权限",
+		"notice.codex.permissions.desc": "子对话沿用 Codex 权限。「完全访问」允许助手直接改文件、运行命令，请仅在可信环境下开启。",
 		"tour.notice.title": "运行前的小须知",
 		"tour.notice.hint.lead": "* 随时点右上角",
 		"tour.notice.hint.tail": "再次查看本须知",
@@ -16313,9 +16325,15 @@ var SuperworkerUI = (function(exports) {
 		"config.line.row.model.caption": "config.line.row.model.caption.antigravity",
 		"config.node.row.model.caption": "config.node.row.model.caption.antigravity"
 	};
+	const MODEL_CODEX_CAPTIONS = {
+		"config.row.model.caption": "config.row.model.caption.codex",
+		"config.line.row.model.caption": "config.line.row.model.caption.codex",
+		"config.node.row.model.caption": "config.node.row.model.caption.codex"
+	};
 	const MODEL_ANTIGRAVITY_EMPTY_WORDS = { "config.model.host-default": "config.model.host-default.antigravity" };
 	function emptyWordOf(scope, host = "dsh") {
 		const base = scope === "node" ? "config.node.model.inherit" : scope === "line" ? "config.model.inherit" : "config.model.host-default";
+		if (host === "codex" && base === "config.model.host-default") return "config.model.host-default.codex";
 		return host === "antigravity" ? MODEL_ANTIGRAVITY_EMPTY_WORDS[base] ?? base : base;
 	}
 	const ROW_ANTIGRAVITY_NOTICES = { review_auto: "config.row.review_auto.host-notice.antigravity" };
@@ -16323,7 +16341,7 @@ var SuperworkerUI = (function(exports) {
 		return host === "antigravity" ? ROW_ANTIGRAVITY_NOTICES[key] : void 0;
 	}
 	function rowWords(t, row, host = "dsh") {
-		const captionKey = host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS[row.caption] ?? row.caption : row.caption;
+		const captionKey = (host === "antigravity" ? MODEL_ANTIGRAVITY_CAPTIONS : host === "codex" ? MODEL_CODEX_CAPTIONS : void 0)?.[row.caption] ?? row.caption;
 		return {
 			name: row.name === null ? row.key : t(row.name),
 			caption: t(captionKey)
@@ -16796,6 +16814,7 @@ var SuperworkerUI = (function(exports) {
 	function pickerModelsOf(routes) {
 		const pools = new Map();
 		for (const route of routes) {
+			if (!route.provider) continue;
 			const parsed = effortVariantOf(route.model);
 			if (parsed === null) continue;
 			const pool = pools.get(parsed.base) ?? { variants: [] };
@@ -16855,7 +16874,7 @@ var SuperworkerUI = (function(exports) {
 			}
 			if (consumed.has(route)) continue;
 			out.push({
-				value: `${route.provider}/${route.model}`,
+				value: route.provider ? `${route.provider}/${route.model}` : route.model,
 				name: route.name,
 				...route.efforts === void 0 ? {} : { efforts: route.efforts },
 				...route.defaultEffort === void 0 ? {} : { defaultEffort: route.defaultEffort }
@@ -21966,6 +21985,7 @@ var SuperworkerUI = (function(exports) {
 				"aria-selected": picked,
 				className: `superworker-mdlg-row${at === hot ? " is-hot" : ""}`,
 				title: row.folded !== null ? row.folded.name : row.value === null ? row.name : row.value,
+				onMouseDown: (event) => event.preventDefault(),
 				onClick: () => pickModelRow(at),
 				onMouseMove: () => {
 					if (at !== hot) setHot(at);
@@ -21993,6 +22013,7 @@ var SuperworkerUI = (function(exports) {
 				className: `superworker-mdlg-row${option.kind === "default" ? " is-quiet" : ""}${at === effortHot ? " is-hot" : ""}`,
 				"data-effort": option.effort ?? "",
 				title: optionWord,
+				onMouseDown: (event) => event.preventDefault(),
 				onClick: () => pickEffortOption(option),
 				onMouseMove: () => {
 					if (at !== effortHot) setEffortHot(at);
@@ -22988,7 +23009,6 @@ var SuperworkerUI = (function(exports) {
 			};
 		}, []);
 		import_react.useEffect(() => {
-			if (sessionId.length === 0) return void 0;
 			return loop.read(() => port.readNodeConfig(sessionId, workspaceRoot, node.id), (next) => setNodeLoad({
 				nodeId: node.id,
 				load: next
@@ -23741,7 +23761,7 @@ var SuperworkerUI = (function(exports) {
 		const lod = lodOf(camera.s);
 		const focusNode = focusId === null || props.project === null ? null : props.project.nodeById[focusId] ?? null;
 		const inspector = props.inspector;
-		const inspectable = inspector !== void 0 && inspector.sessionId.length > 0;
+		const inspectable = inspector !== void 0 && (inspector.workspaceRoot.length > 0 || inspector.sessionId.length > 0);
 		const canInspect = focusNode !== null && inspectable;
 		const inspectorShown = canInspect && inspectorOpen;
 		const readoutShown = focusNode !== null && lod !== "dot" && !inspectorShown;
@@ -25450,10 +25470,11 @@ var SuperworkerUI = (function(exports) {
 			else next.add(id);
 			if (props.write(PANEL_PREF_FIELDS.disabledPlugins, PLUGGABLE_PLUGIN_IDS.filter((candidate) => next.has(candidate)))) props.machine.refresh();
 		};
-		const factory = PANEL_PREF_DEFAULTS.disabledPlugins;
+		const hasDoorSettings = props.host !== "codex";
+		const factory = props.host === "codex" ? [] : PANEL_PREF_DEFAULTS.disabledPlugins;
 		const pluginsAtFactory = factory.length === disabledSet.size && factory.every((id) => disabledSet.has(id));
 		const anyGlobalEntry = Object.values(entries).some((entry) => entry.layer === "global");
-		const atFactory = pluginsAtFactory && props.mapStyle === PANEL_PREF_DEFAULTS.mapStyle && props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel && !anyGlobalEntry;
+		const atFactory = pluginsAtFactory && props.mapStyle === PANEL_PREF_DEFAULTS.mapStyle && (!hasDoorSettings || props.inboundDoor === PANEL_PREF_DEFAULTS.inboundDoor && props.requireExplicitModel === PANEL_PREF_DEFAULTS.requireExplicitModel) && !anyGlobalEntry;
 		const limitRowOf = (key, disabled) => knobRowOf({ key }, disabled);
 		const knobRowOf = (spec, disabled) => {
 			const known = KNOWN_CONFIG_ROWS[spec.key];
@@ -25545,7 +25566,7 @@ var SuperworkerUI = (function(exports) {
 		})), props.readonly === true ? null : import_react.createElement(CollapsibleGroup, {
 			id: "interop",
 			title: t("settings.advanced.group.interop")
-		}, import_react.createElement(CollapsibleModule, {
+		}, hasDoorSettings && import_react.createElement(CollapsibleModule, {
 			id: "interop",
 			title: t("settings.interop.inbound.name"),
 			desc: t("settings.interop.inbound.desc"),
@@ -25686,8 +25707,10 @@ var SuperworkerUI = (function(exports) {
 				setResetStarted(true);
 				props.write(PANEL_PREF_FIELDS.disabledPlugins, [...factory]);
 				props.write(PANEL_PREF_FIELDS.mapStyle, PANEL_PREF_DEFAULTS.mapStyle);
-				props.write(PANEL_PREF_FIELDS.inboundDoor, PANEL_PREF_DEFAULTS.inboundDoor);
-				props.write(PANEL_PREF_FIELDS.requireExplicitModel, PANEL_PREF_DEFAULTS.requireExplicitModel);
+				if (hasDoorSettings) {
+					props.write(PANEL_PREF_FIELDS.inboundDoor, PANEL_PREF_DEFAULTS.inboundDoor);
+					props.write(PANEL_PREF_FIELDS.requireExplicitModel, PANEL_PREF_DEFAULTS.requireExplicitModel);
+				}
 				props.machine.resetAll();
 			}
 		}, t("settings.reset.confirm.apply")))) : null);
@@ -25949,7 +25972,7 @@ var SuperworkerUI = (function(exports) {
 		const globalEntries = scopeNow === "project" ? reading?.globalEntries : void 0;
 		const routes = scopeNow === "line" ? lineReading?.routes ?? [] : reading?.routes ?? [];
 		const write = scopeNow === "line" ? writeLine : writeProject;
-		const pluginEventsTarget = initialized && sessionId.length > 0 && scopeNow !== "global" ? `${sessionId}\0${workspaceRoot}` : null;
+		const pluginEventsTarget = initialized && scopeNow !== "global" ? `${sessionId}\0${workspaceRoot}` : null;
 		const [pluginEventsState, setPluginEventsState] = import_react.useState({
 			key: null,
 			events: []
@@ -26167,7 +26190,7 @@ var SuperworkerUI = (function(exports) {
 		}, [loop.pending, currentPrefix]);
 		const readInto = import_react.useCallback((read, land, prefix) => loop.read(read, land, prefix), [loop.read]);
 		import_react.useEffect(() => {
-			if (options.readonly === true || !initialized || !active || sessionId.length === 0 || scope === "global") return void 0;
+			if (options.readonly === true || !initialized || !active || scope === "global") return void 0;
 			return readInto(() => port.readConfig(sessionId, workspaceRoot), setLoad, configLockPrefix("project", null));
 		}, [
 			initialized,
@@ -26180,7 +26203,7 @@ var SuperworkerUI = (function(exports) {
 			readInto
 		]);
 		import_react.useEffect(() => {
-			if (options.readonly === true || !initialized || !active || sessionId.length === 0 || scope !== "line" || line === null) return void 0;
+			if (options.readonly === true || !initialized || !active || scope !== "line" || line === null) return void 0;
 			return readInto(() => port.readLineConfig(sessionId, workspaceRoot, line), (next) => setLineLoad({
 				line,
 				load: next
@@ -26368,13 +26391,20 @@ var SuperworkerUI = (function(exports) {
 		},
 		codex: {
 			name: "notice.host.codex",
-			items: [{
-				title: "notice.codex.i1.title",
-				desc: "notice.codex.i1.desc"
-			}, {
-				title: "notice.codex.i2.title",
-				desc: "notice.codex.i2.desc"
-			}]
+			items: [
+				{
+					title: "notice.codex.launch.title",
+					desc: "notice.codex.launch.desc"
+				},
+				{
+					title: "notice.codex.workspace.title",
+					desc: "notice.codex.workspace.desc"
+				},
+				{
+					title: "notice.codex.permissions.title",
+					desc: "notice.codex.permissions.desc"
+				}
+			]
 		}
 	};
 	function HostIcon(props) {
@@ -28662,6 +28692,7 @@ var SuperworkerUI = (function(exports) {
 		const legacy = reading !== null ? legacyNoticeWords(t, reading) : null;
 		const configAlone = props.includeGlobalSettings === true && effectiveTab === "config" && nothing !== null;
 		const configPane = import_react.createElement(ConfigPane, {
+			key: workspaceRoot || sessionId,
 			port,
 			sessionId: sessionId ?? "",
 			workspaceRoot,

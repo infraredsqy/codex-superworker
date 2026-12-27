@@ -1,9 +1,9 @@
-// P10-B view runtime invariants, proven against the exact page script the browser runs. The
+// View runtime invariants, proven against the exact page script the browser runs. The
 // script is loaded DOM-free in a vm sandbox and driven with a scripted JSON-RPC host, a manual
 // clock and a mount recorder: the MCP Apps handshake, the preselect contract over
 // `panel_projects` items, the explicit-pick-only snapshot reads, merged manual/focus/restore
 // refreshes, stale answers dropped on a workspace switch, timeouts that recover, failure retries,
-// theme/language context switches, read-only refusals, and a teardown that leaves no timer,
+// theme/language context switches, panel operations, and a teardown that leaves no timer,
 // callback, subscription or request behind.
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -196,20 +196,28 @@ async function boot({
   }
   await flush()
 
-  const pendingSnapshots = () => host.sent.filter((message) => message.method === 'tools/call'
-    && message.params?.name === 'panel_snapshot' && !answered.has(message.id))
+  const pendingTool = (name) => host.sent.filter((message) => message.method === 'tools/call'
+    && message.params?.name === name && !answered.has(message.id))
+  const pendingSnapshots = () => pendingTool('panel_snapshot')
   const answerOne = (message, body) => {
     answered.add(message.id)
     host.deliver({ jsonrpc: '2.0', id: message.id, result: body })
   }
   const snapshotBody = (message) => {
     const workspaceId = message.params.arguments.workspaceId
-    const frame = frameOf(workspaceId === 'w1' ? '/one' : workspaceId === 'w2' ? '/two' : '/' + workspaceId)
-    return { structuredContent: { workspaceId, frame } }
+    const item = runtime.workspaces.getSnapshot().items.find((item) => item.workspaceId === workspaceId)
+    return { structuredContent: { workspaceId, frame: frameOf(item?.path ?? '/' + workspaceId) } }
   }
   return {
     runtime, host, schedule, applied, mounts, unmounts, statuses, visible,
     snapshotCalls: () => host.sent.filter((message) => message.params?.name === 'panel_snapshot'),
+    answerTool(name, args, result) {
+      const message = pendingTool(name)[0]
+      assert.ok(message, `a pending ${name} call to answer`)
+      assert.deepEqual(JSON.parse(JSON.stringify(message.params.arguments)), args)
+      assert.equal(message.params._meta, undefined, 'tool calls carry no invented origin')
+      answerOne(message, result)
+    },
     answerSnapshot(which = null) {
       const pending = pendingSnapshots()
       const picked = which === null ? pending : [pending[which]].filter(Boolean)
@@ -228,7 +236,7 @@ async function boot({
 
 /* ---- tests ---- */
 
-test('handshake mounts the read-only Codex seat and reads nothing before an explicit pick', async () => {
+test('handshake mounts a writable Codex seat and reads no project before an explicit pick', async () => {
   const rig = await boot()
   const { runtime, host, mounts, applied, statuses } = rig
 
@@ -244,8 +252,9 @@ test('handshake mounts the read-only Codex seat and reads nothing before an expl
   assert.equal(mounts.length, 1, 'the panel mounts once, right after the project list')
   const props = mounts[0]
   assert.equal(props.host, 'codex')
-  assert.equal(props.readonly, true)
-  assert.equal(props.includeGlobalSettings, false)
+  assert.equal(props.readonly, false)
+  assert.equal(props.includeGlobalSettings, true)
+  assert.equal(props.openSession, undefined, 'existing-session navigation is absent')
   assert.equal(props.sessionId, undefined, 'no item claims the source chat, so no session identity')
   assert.equal(props.container.id, 'superworker-root')
   assert.equal(typeof props.port.watch, 'function')
@@ -488,22 +497,99 @@ test('the host context flips theme and language without a remount', async () => 
   runtime.destroy()
 })
 
-test('every write, door and config read refuses without sending anything', async () => {
+test('project operations use the explicit workspace and preserve native replies', async () => {
+  const rig = await boot({ items: PRESELECT_ITEMS })
+  rig.answerSnapshot()
+  const props = rig.mounts[0]
+  const { port, sessionId } = props
+  const reading = { ok: true, entries: {}, routes: [{ host: 'codex', model: 'luna' }] }
+  const events = [{ cycle: 'c1', plugin: 'test-plugin' }]
+  const refusal = { ok: false, code: 'tool-refused', detail: 'host rejected the retry' }
+  const opened = { ok: true, text: '', session: 'opened-thread' }
+  const args = (action, ...args) => ({ workspaceId: 'w2', action, args })
+  const value = (value) => ({ structuredContent: { value } })
+
+  const config = port.readLineConfig(sessionId, '/two', 'c1')
+  rig.answerTool('panel_query', args('readLineConfig', 'c1'), value(reading))
+  assert.equal(await config, reading)
+
+  const pluginEvents = port.readPluginEvents(sessionId, '/two')
+  rig.answerTool('panel_query', args('readPluginEvents'), value(events))
+  assert.equal(await pluginEvents, events)
+
+  const archive = port.write('archive', sessionId, '/two', 'i1')
+  const archived = { ok: true, text: 'Archived i1' }
+  rig.answerTool('panel_action', args('write', 'archive', 'i1'), value(archived))
+  assert.equal(await archive, archived)
+
+  const dismiss = port.dismissPluginEvent(sessionId, '/two', 'c1', 'test-plugin')
+  rig.answerTool('panel_action', args('dismissPluginEvent', 'c1', 'test-plugin'), value({ ok: true, text: '' }))
+  assert.equal((await dismiss).ok, true)
+
+  const dispatch = port.openNodeSession(sessionId, '/two', 'c1', 'n1')
+  rig.answerTool('panel_action', args('openNodeSession', 'c1', 'n1'), value(opened))
+  assert.equal(await dispatch, opened)
+
+  const retry = port.retryNode(sessionId, '/two', 'c1', 'n1')
+  rig.answerTool('panel_action', args('retryNode', 'c1', 'n1'), value(refusal))
+  assert.equal(await retry, refusal)
+  rig.runtime.destroy()
+})
+
+test('machine settings and the model roster work with no picked workspace', async () => {
+  const rig = await boot({ items: [] })
+  const { port } = rig.mounts[0]
+  const args = (action, ...args) => ({ workspaceId: '', action, args })
+  const value = (value) => ({ structuredContent: { value } })
+
+  const config = port.readGlobalConfig('', '')
+  const reading = { ok: true, entries: {}, routes: [] }
+  rig.answerTool('panel_query', args('readGlobalConfig'), value(reading))
+  assert.equal(await config, reading)
+
+  const roster = port.readRosterModels('', '', 'codex')
+  const models = { ok: true, models: [{ model: 'luna' }] }
+  rig.answerTool('panel_query', args('readRosterModels', 'codex'), value(models))
+  assert.equal(await roster, models)
+
+  const unset = port.unsetGlobalConfig('', '', 'parallel')
+  rig.answerTool('panel_action', args('unsetGlobalConfig', 'parallel'), value({ ok: true, text: '' }))
+  assert.equal((await unset).ok, true)
+
+  const policy = port.setRosterPolicy('', '', '')
+  rig.answerTool('panel_action', args('setRosterPolicy', ''), value({ ok: true, text: '' }))
+  assert.equal((await policy).ok, true)
+  assert.equal(rig.snapshotCalls().length, 0)
+  rig.runtime.destroy()
+})
+
+test('workspace guards and host errors reach the shared refusal paths without retrying writes', async () => {
   const rig = await boot()
   const { runtime, host } = rig
   const port = rig.mounts[0].port
   const before = host.sent.length
-  // Objects are built on the page's side of the vm boundary: compare by their JSON shape.
-  const refusal = JSON.stringify({ ok: false, code: 'tool-refused', detail: 'read-only' })
-  assert.equal(JSON.stringify(await port.write('archive', '', '/one', 'i1')), refusal)
-  assert.equal(JSON.stringify(await port.say('', '/one', 'text', 'scope', 'c1')), refusal)
-  assert.equal(JSON.stringify(await port.openNodeSession('', '/one', 'c1', 'n1')), refusal)
-  assert.equal(JSON.stringify(await port.consultRoute('', '/one')), refusal)
-  assert.equal(JSON.stringify(await port.advanceCycle('', '/one', 'c1')), refusal)
-  assert.equal(await port.readConfig('', '/one'), null)
-  assert.equal(await port.readGlobalConfig('', '/one'), null)
-  assert.equal((await port.readPluginEvents('', '/one')).length, 0)
-  assert.equal(host.sent.length, before, 'not one request left the page for these')
+  await assert.rejects(port.readConfig('', '/unlisted'), /unknown workspace/)
+  assert.equal((await port.addSpark('', '', 'title', '')).ok, false)
+  assert.equal(host.sent.length, before, 'no request left the page for an unselected workspace')
+
+  const error = { isError: true, content: [{ type: 'text', text: 'workspace offline' }] }
+  const reading = port.readNodeConfig('', '/one', 'n1')
+  rig.answerTool('panel_query', { workspaceId: 'w1', action: 'readNodeConfig', args: ['n1'] }, error)
+  await assert.rejects(reading, /workspace offline/)
+
+  const consult = port.consultRoute('', '/one')
+  await rig.schedule.advance(10000)
+  rig.answerTool('panel_action', { workspaceId: 'w1', action: 'consultRoute', args: [] }, error)
+  const outcome = await consult
+  assert.equal(outcome.ok, false)
+  assert.equal(outcome.detail, 'workspace offline', 'a dispatch can take longer than a read deadline')
+  assert.equal(host.sent.length, before + 2, 'the write was sent once')
+
+  const advance = port.advanceCycle('', '/two', 'c1')
+  rig.answerTool('panel_action', { workspaceId: 'w2', action: 'advanceCycle', args: ['c1'] }, {
+    structuredContent: { value: { ok: true, detail: 'missing text' } },
+  })
+  assert.equal((await advance).code, 'unparsable-answer')
   runtime.destroy()
 })
 
@@ -539,19 +625,29 @@ test('ui/resource-teardown answers, unmounts, and leaves no timer, subscription 
   assert.deepEqual(unmounts, ['unmount'], 'destroy is idempotent')
 })
 
-test('an in-flight call that dies with the page never fires its timeout', async () => {
+test('teardown cancels current timeouts and sends no query that was waiting for prefs', async () => {
   const rig = await boot({ callTimeoutMs: 50 })
-  const { runtime, schedule } = rig
+  const { runtime, host, schedule } = rig
   rig.mounts[0].port.watch('', '/one', () => {})
+  const pref = runtime.prefs.write('mapStyle', 'plain')
+  const query = assert.rejects(runtime.port.readGlobalConfig('', ''), /destroyed/)
+  const action = runtime.port.advanceCycle('', '/one', 'c1')
   await flush()
+  const before = host.sent.length
   runtime.destroy()
   assert.equal(schedule.count(), 0, 'the pending call timeout went with the page')
+  assert.equal(await pref, false)
+  assert.equal((await action).detail, 'destroyed')
+  await query
   await schedule.advance(100000)
+  assert.equal(host.sent.length, before)
   runtime.destroy()
 })
 
-test('the mount seams hold their identities: stable prefs snapshot, live workspace list', async () => {
-  const rig = await boot()
+test('preferences hydrate and persist through the host, and refused writes preserve the saved value', async () => {
+  const pinnedTabs = ['spark', ...UI.DEFAULT_PREFS.pinned]
+  const stored = { pinnedTabs, guideVersions: { core: 2 } }
+  const rig = await boot({ projects: { items: GLOBAL_ITEMS, selectedRoot: null, prefs: stored } })
   const { runtime } = rig
   const prefs = runtime.prefs
   const first = prefs.getSnapshot()
@@ -560,12 +656,54 @@ test('the mount seams hold their identities: stable prefs snapshot, live workspa
   assert.equal(first.settled, true)
   assert.equal(first.writable, true)
   assert.equal(first.prefs.mapStyle, UI.DEFAULT_PREFS.mapStyle, 'factory defaults ride the synced bundle')
+  assert.equal(first.prefs.pinned, pinnedTabs, 'the stored preference field maps to the snapshot field')
+  assert.equal(first.prefs.guideVersions.core, 2, 'the prior guide dismissal reaches the first render')
   const told = []
   prefs.subscribe(() => told.push(prefs.getSnapshot().prefs.mapStyle))
-  await prefs.write('mapStyle', 'plain')
+  const change = prefs.write('mapStyle', 'plain')
+  assert.equal(prefs.getSnapshot(), first, 'the committed value leads until the host replies')
+  rig.answerTool('panel_prefs', { patch: { mapStyle: 'plain' } }, {
+    structuredContent: { prefs: { ...stored, mapStyle: 'plain' } },
+  })
+  assert.equal(await change, true)
   assert.deepEqual(told, ['plain'], 'the change is announced')
-  assert.equal(prefs.getSnapshot().prefs.mapStyle, 'plain', 'the display preference lives in memory only')
 
+  const refused = prefs.write('mapStyle', 'flow')
+  rig.answerTool('panel_prefs', { patch: { mapStyle: 'flow' } }, {
+    isError: true, content: [{ type: 'text', text: 'could not save preferences' }],
+  })
+  assert.equal(await refused, false)
+  assert.equal(prefs.getSnapshot().refused, true)
+  assert.equal(prefs.getSnapshot().prefs.mapStyle, 'plain')
+  runtime.destroy()
+})
+
+test('machine config waits for submitted prefs and the latest acknowledged prefs reach the panel', async () => {
+  const rig = await boot()
+  const { runtime, host } = rig
+  const disabledPlugins = ['test-plugin']
+  const first = runtime.prefs.write('disabledPlugins', disabledPlugins)
+  const second = runtime.prefs.write('mapStyle', 'plain')
+  const reading = runtime.port.readGlobalConfig('', '')
+  assert.equal(host.sent.filter((message) => message.params?.name === 'panel_prefs').length, 2)
+  assert.ok(!host.sent.some((message) => message.params?.name === 'panel_query'))
+  rig.answerTool('panel_prefs', { patch: { disabledPlugins } }, { structuredContent: { prefs: { disabledPlugins } } })
+  assert.equal(await first, true)
+  assert.ok(!host.sent.some((message) => message.params?.name === 'panel_query'))
+  rig.answerTool('panel_prefs', { patch: { mapStyle: 'plain' } }, {
+    structuredContent: { prefs: { disabledPlugins, mapStyle: 'plain' } },
+  })
+  assert.equal(await second, true)
+  const config = { ok: true, entries: {} }
+  rig.answerTool('panel_query', { workspaceId: '', action: 'readGlobalConfig', args: [] }, { structuredContent: { value: config } })
+  assert.equal(await reading, config)
+  assert.equal(runtime.prefs.getSnapshot().prefs.mapStyle, 'plain')
+  runtime.destroy()
+})
+
+test('the workspace seam publishes a stable, live list', async () => {
+  const rig = await boot()
+  const { runtime } = rig
   const workspaces = runtime.workspaces
   const listBefore = workspaces.getSnapshot()
   workspaces.setItems(GLOBAL_ITEMS)
@@ -575,6 +713,9 @@ test('the mount seams hold their identities: stable prefs snapshot, live workspa
   workspaces.subscribe(() => toldList.push(workspaces.getSnapshot().items.length))
   workspaces.setItems(fresh)
   assert.deepEqual(toldList, [1], 'a new list reaches the picker live')
+  const reading = runtime.port.read('', '/three')
+  rig.answerSnapshot()
+  assert.equal((await reading).workspaceRoot, '/three', 'the port resolves ids from the current list')
   runtime.destroy()
 })
 

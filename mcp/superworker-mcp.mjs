@@ -5,23 +5,18 @@
  * The shared MCP module comes from Antigravity. Codex owns workspace resolution,
  * its local host probe and the executor used by Core.
  *
- * Beside the one model-facing tool, the same server carries the Codex panel face (the app-only
- * extensions the shared handler accepts): the `panel` entry with the global/thread entrypoints,
- * the `panel_projects` selector answer and the `panel_snapshot` frame read, plus the one
- * self-contained `ui://` page resource. All of it is read-only, app-visible only (`_meta.ui`
- * `.visibility ['app']`), served over the same stdio server, and it never widens the model's tool
- * surface: the base tool, help, command passthrough and errors keep their exact default face.
- * Panel reads open one verified shared-desktop session per request (or the caller-injected
- * `desktop.connect`) and close it before answering; with no shared desktop the ordinary tool
- * still answers and the panel tools refuse with their reason.
+ * The app-only tools serve the native panel over this same connection. Project operations use
+ * the selector's workspace, which may differ from the chat workspace.
  */
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHostExecutor } from './cycle-advance.mjs'
-import { gitMainRootOf } from './desktop/executor.mjs'
+import { panelLedgerRoot } from './panel/projects.mjs'
+import { panelOperation, panelTools } from './panel/operations.mjs'
+import { panelPrefs } from './panel/prefs.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
 import { openVerifiedDesktopClient, readDesktopBinding } from '../launcher/plugin-link.mjs'
 import { createPanelReader, panelProjects, panelSnapshot, withPanelSession } from './panel/reading.mjs'
@@ -33,7 +28,7 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = resolve(MODULE_DIR, '..')
 const DEFAULT_VENDOR_ROOT = join(PLUGIN_ROOT, 'vendor', 'superworker-core')
 
-/* ---- the app-only panel face (the read-only Codex panel over the same server) ---- */
+/* ---- the app-only panel face ---- */
 
 /** The one self-contained page resource; listable and readable without any thread. */
 export const PANEL_RESOURCE_URI = 'ui://codex-superworker/panel'
@@ -41,7 +36,7 @@ export const PANEL_RESOURCE_URI = 'ui://codex-superworker/panel'
 const PANEL_RESOURCE = {
   uri: PANEL_RESOURCE_URI,
   name: 'SuperWorker Panel',
-  description: 'The read-only SuperWorker panel: one self-contained page over the real ledger.',
+  description: 'The SuperWorker panel for workspace records, settings and dispatch.',
   mimeType: 'text/html;profile=mcp-app',
 }
 
@@ -53,7 +48,7 @@ const EMPTY_OBJECT_SCHEMA = { type: 'object', properties: {}, additionalProperti
 const PANEL_ENTRY_TOOL = {
   name: 'panel',
   title: 'SuperWorker Panel',
-  description: 'Open the read-only SuperWorker panel. Accepts {} and serves the panel resource.',
+  description: 'Open the SuperWorker panel. Accepts {} and serves the panel resource.',
   inputSchema: EMPTY_OBJECT_SCHEMA,
   annotations: PANEL_ANNOTATIONS,
   _meta: {
@@ -121,19 +116,12 @@ function createPanelSessionOpener({ desktop } = {}) {
   }
 }
 
-/**
- * The extension surface handed to the shared stdio handler: three app-only tool declarations
- * beside the base tool, their calls answered read-only, and the one page resource. Panel data
- * answers publish `structuredContent` verbatim ({ items, selectedRoot } and { workspaceId, frame });
- * every `{ ok: false, code, reason }` from the reading face maps to an MCP isError whose text is
- * the reason, so 空项目 (a clean empty selector), 离线 and read failures stay distinguishable.
- */
-function createPanelExtensions({ desktop } = {}) {
+function createPanelExtensions({ desktop, vendorRoot, homeDir, ioFor, prefs }) {
   const openPanelSession = createPanelSessionOpener({ desktop })
   let panelReader = null
   let panelDocument = null
   return {
-    tools: [PANEL_ENTRY_TOOL, PANEL_PROJECTS_TOOL, PANEL_SNAPSHOT_TOOL],
+    tools: [PANEL_ENTRY_TOOL, PANEL_PROJECTS_TOOL, PANEL_SNAPSHOT_TOOL, ...panelTools],
     async callTool({ name, arguments: rawArguments, meta }) {
       const parsed = panelArgumentsOf(rawArguments)
       if (!parsed.ok) return toolError(parsed.error)
@@ -144,7 +132,7 @@ function createPanelExtensions({ desktop } = {}) {
         return {
           content: [{
             type: 'text',
-            text: 'SuperWorker panel ready. The read-only page rides the panel resource; panel_projects lists the workspace choices and panel_snapshot reads one picked workspace.',
+            text: 'SuperWorker panel ready. Choose a project to read or update its records.',
           }],
         }
       }
@@ -153,7 +141,7 @@ function createPanelExtensions({ desktop } = {}) {
         if (refused !== null) return refused
         const answer = await withPanelSession({ open: openPanelSession }, (session) => panelProjects({ session, meta }))
         if (!answer.ok) return toolError(answer.reason)
-        return { content: [], structuredContent: { items: answer.items, selectedRoot: answer.selectedRoot } }
+        return { content: [], structuredContent: { items: answer.items, selectedRoot: answer.selectedRoot, prefs: prefs.read() } }
       }
       if (name === PANEL_SNAPSHOT_TOOL.name) {
         const refused = refuseExtraKeys(value, ['workspaceId'], PANEL_SNAPSHOT_TOOL.name)
@@ -162,12 +150,20 @@ function createPanelExtensions({ desktop } = {}) {
         if (typeof workspaceId !== 'string' || workspaceId.trim() === '') {
           return toolError('workspaceId must be an absolute workspace path the selector listed')
         }
-        panelReader ??= createPanelReader()
+        panelReader ??= createPanelReader({ vendorRoot })
         const answer = await withPanelSession({ open: openPanelSession }, (session) => panelSnapshot({ workspaceId, session, reader: panelReader }))
         if (!answer.ok) return toolError(answer.reason)
         return { content: [], structuredContent: { workspaceId: answer.workspaceId, frame: answer.frame } }
       }
-      return toolError('Unknown tool: ' + String(name))
+      if (name === 'panel_prefs') {
+        const refused = refuseExtraKeys(value, ['patch'], name)
+        if (refused) return refused
+        return { content: [], structuredContent: { prefs: prefs.write(value.patch) } }
+      }
+      const refused = refuseExtraKeys(value, ['workspaceId', 'action', 'args'], name)
+      if (refused) return refused
+      const result = await panelOperation({ name, value, open: openPanelSession, vendorRoot, homeDir, desktop, ioFor })
+      return { content: [], structuredContent: { value: result } }
     },
     resources: {
       list: async () => [PANEL_RESOURCE],
@@ -220,7 +216,7 @@ export function hostGitRunner() {
 }
 
 function readPluginMetadata() {
-  let version = '0.1.5'
+  let version = '0.0.0'
   let language = 'zh'
   try {
     const manifest = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'plugin.json'), 'utf8'))
@@ -231,14 +227,6 @@ function readPluginMetadata() {
     if (typeof syncManifest?.language === 'string' && syncManifest.language.length > 0) language = syncManifest.language
   } catch { /* keep packaged fallback */ }
   return { version, language }
-}
-
-function resolveLedgerRoot(cwd) {
-  const main = gitMainRootOf(cwd)
-  if (main.ok && main.association === 'worktree' && existsSync(join(main.repoRoot, '.superworker'))) {
-    return main.repoRoot
-  }
-  return cwd
 }
 
 function validateAbsoluteDirectory(raw) {
@@ -270,7 +258,9 @@ export function createMcpHandler({
   const pluginsDir = join(vendorRoot, 'plugins')
   const metadata = readPluginMetadata()
   const serverInfo = { name: 'codex-superworker', version: metadata.version }
-  return createToolHandler({ serverInfo, vendorRoot, callTool, extensions: createPanelExtensions({ desktop }) })
+  const prefs = panelPrefs(homeDir)
+  const extensions = createPanelExtensions({ desktop, vendorRoot, homeDir, ioFor, prefs })
+  return createToolHandler({ serverInfo, vendorRoot, callTool, extensions })
 
   async function callTool({ engine, argv, cwd, noCwdNeeded }) {
     let threadCwd
@@ -279,7 +269,7 @@ export function createMcpHandler({
       const dir = validateAbsoluteDirectory(cwd)
       if (!dir.ok) return toolError(dir.error)
       threadCwd = dir.path
-      root = resolveLedgerRoot(dir.path)
+      root = panelLedgerRoot(dir.path).root
     } else if (!noCwdNeeded) {
       return toolError('cwd is required and must be an absolute path to the workspace root')
     } else {
@@ -287,6 +277,11 @@ export function createMcpHandler({
       threadCwd = root
     }
 
+    const outcome = await engine.answer(argv, ioFor(engine, root, threadCwd))
+    return engineResult(outcome, engine, argv)
+  }
+
+  function ioFor(engine, root, threadCwd) {
     const probe = hostsProbe ?? createHostsProbe({
       engine,
       vendorRoot,
@@ -307,8 +302,9 @@ export function createMcpHandler({
       desktop,
     })
 
-    const outcome = await engine.answer(argv, {
+    return {
       root,
+      disabledPlugins: prefs.disabled(),
       pluginsDir,
       packageRoot: vendorRoot,
       drivingHost: 'codex',
@@ -320,8 +316,7 @@ export function createMcpHandler({
       git: gitRunner,
       readInput: () => Promise.reject(new Error('an MCP tool call has no input stream')),
       ...(homeDir === undefined ? {} : { homeDir }),
-    })
-    return engineResult(outcome, engine, argv)
+    }
   }
 }
 

@@ -3,7 +3,7 @@
  * engine bundle and plugins, flatten the selected-language skills into Codex plugin `skills/`,
  * rewrite cross-skill links, copy the Antigravity shared MCP tree, and record both sources. The
  * standalone panel rides the same sync: DSH's built `lib/standalone-ui/` bundle (a git-ignored
- * build product that must carry the Codex read-only capability) lands in `vendor/superworker-ui/`,
+ * build product that must carry the Codex workspace notice) lands in `vendor/superworker-ui/`,
  * beside Antigravity's `sidecars/superworker/ui-theme.mjs` theme bridge copied as one traceable
  * file — never the whole sidecar. No timestamps or absolute upstream paths enter the output.
  */
@@ -22,10 +22,10 @@ export const STANDALONE_UI_FILES = ['superworker-ui.js', 'superworker-ui.css']
 export const STANDALONE_UI_DEST_DIR = 'vendor/superworker-ui'
 /**
  * The locale key only a build with the Codex host support carries: a stale bundle without the
- * Codex read-only capability fails the sync instead of shipping a panel that greets Codex users
+ * Codex workspace notice fails the sync instead of shipping a panel that greets Codex users
  * with the wrong host's instructions.
  */
-export const CODEX_UI_MARKER = 'notice.codex.i1.title'
+export const CODEX_UI_MARKER = 'notice.codex.workspace.title'
 /** Antigravity's theme bridge, synced as one traceable file — never the whole sidecar. */
 export const THEME_UPSTREAM_REL = 'sidecars/superworker/ui-theme.mjs'
 export const THEME_DEST = `${STANDALONE_UI_DEST_DIR}/ui-theme.mjs`
@@ -250,7 +250,7 @@ export function buildSyncPlan({ upstreamRoot, mcpUpstreamRoot, lang }) {
     }
     const bytes = readFileSync(full)
     if (name === 'superworker-ui.js' && !bytes.includes(CODEX_UI_MARKER)) {
-      throw new Error(`upstream standalone UI build does not carry the Codex read-only capability (missing "${CODEX_UI_MARKER}" in ${join(STANDALONE_UI_DIR, name)}); rebuild it from a DSH checkout that has the Codex host support`)
+      throw new Error(`upstream standalone UI build does not carry the Codex workspace notice (missing "${CODEX_UI_MARKER}" in ${join(STANDALONE_UI_DIR, name)}); rebuild it from a DSH checkout that has the Codex host support`)
     }
     const dest = `${STANDALONE_UI_DEST_DIR}/${name}`
     files.set(dest, Buffer.from(bytes))

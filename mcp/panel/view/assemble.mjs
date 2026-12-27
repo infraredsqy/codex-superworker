@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { THEME_STYLESHEET } from '../../../vendor/superworker-ui/ui-theme.mjs'
 
 /**
- * Resource assembly for the read-only panel entry (`mcp/panel/view/`): one self-contained,
+ * Resource assembly for the panel entry (`mcp/panel/view/`): one self-contained,
  * fully offline HTML document — the AG theme bridge, the synced DSH standalone bundle and this
  * node's page controller inlined verbatim into `panel.html`. The downstream integration node
  * imports `renderPanelDocument()` and serves the string as the `panel` entry's resource; nothing

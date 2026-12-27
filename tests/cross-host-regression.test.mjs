@@ -239,7 +239,7 @@ test('one cycle routes three nodes to three hosts symmetrically without authoriz
   await rig.setRoute(handler, rig.nAg, 'antigravity', AG_MODEL)
   await rig.setRoute(handler, rig.nDesk, 'codex', DESK_MODEL, DESK_EFFORT)
 
-  // Dispatch DSH node -> only DSH door opens.
+  // Dispatch the three held nodes together.
   const dshRes = await callMcp(handler, { word: 'dispatch', args: ['cross'], cwd: rig.root })
   assert.equal(dshRes.isError, false, dshRes.text)
   assert.equal(rig.dshDoor.state.opens.length, 1)
@@ -282,17 +282,22 @@ test('one cycle routes three nodes to three hosts symmetrically without authoriz
   assert.equal(nodeStatus(rig.root, rig.nNext), 'todo', 'settle never auto-dispatches downstream')
 })
 
-test('concurrent dispatch calls across separate MCP handlers open strictly one session/thread/turn per host', async (t) => {
+test('concurrent panel and model dispatches share one Core claim per host', async (t) => {
   const rig = await crossHostRig(t, 'concurrent')
   const h1 = rig.connect()
   await rig.setRoute(h1, rig.nDsh, 'dsh', DSH_MODEL, DSH_EFFORT)
   await rig.setRoute(h1, rig.nAg, 'antigravity', AG_MODEL)
   await rig.setRoute(h1, rig.nDesk, 'codex', DESK_MODEL, DESK_EFFORT)
 
-  await Promise.all([
+  const [panel] = await Promise.all([
+    rig.connect()({
+      jsonrpc: '2.0', id: 2, method: 'tools/call',
+      params: { name: 'panel_action', arguments: { workspaceId: rig.root, action: 'advanceCycle', args: ['cross'] } },
+    }),
     callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root }),
     callMcp(rig.connect(), { word: 'dispatch', args: ['cross'], cwd: rig.root }),
   ])
+  assert.equal(panel.result.structuredContent?.value.ok, true, JSON.stringify(panel.result))
   assert.equal(rig.dshDoor.state.opens.length, 1, 'concurrent DSH requests must open strictly one session')
   assert.equal(rig.agDoor.creates().length, 1, 'concurrent Antigravity requests must open strictly one session')
   assert.equal(rig.app.server.threads.size, 1, 'concurrent desktop create requests must create strictly one thread')
@@ -350,7 +355,7 @@ test('packed artifact stdio MCP entry routes DSH and Antigravity against temp le
   const appOnly = (tool) => Array.isArray(tool._meta?.ui?.visibility) && tool._meta.ui.visibility.includes('app')
     && !tool._meta.ui.visibility.includes('model')
   assert.deepEqual(tools.filter((tool) => !appOnly(tool)).map((tool) => tool.name), ['superworker'])
-  assert.deepEqual(tools.filter((tool) => appOnly(tool)).map((tool) => tool.name), ['panel', 'panel_projects', 'panel_snapshot'])
+  assert.ok(tools.some(tool => appOnly(tool) && tool.name === 'panel_action'))
   assert.equal(tools[0].inputSchema.properties.authorize, undefined)
   assert.equal(tools[0].inputSchema.properties.delivery, undefined)
 

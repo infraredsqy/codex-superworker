@@ -10,7 +10,7 @@
  * - `panel_projects` accepts `{}`. The source chat comes only from the request's `_meta`
  *   (`threadId`, as the desktop injects it on every tool call) — never from the MCP process cwd,
  *   never from tool arguments. `panelProjects` answers `{ ok: true, items, selectedRoot, source }`;
- *   the integration publishes `structuredContent` as exactly `{ items, selectedRoot }`. An empty
+ *   the integration adds the user's panel preferences to the selector. An empty
  *   desktop project list is a clean `{ ok: true, items: [], selectedRoot: null }` — not a
  *   failure — so 空项目, offline and read failures stay distinguishable on the wire.
  * - `panel_snapshot` accepts `{ workspaceId }` — a pick out of the selector's own list, validated
@@ -87,8 +87,7 @@ export function panelRootKey(rootPath) {
 /**
  * The ledger root a workspace's records are read at: a linked git worktree reads the main
  * repository's ledger when the main repository holds one, and reads as its own (recordless)
- * workspace otherwise — the same rule the plugin entry applies (`resolveLedgerRoot` in
- * mcp/superworker-mcp.mjs). Display paths never rewrite: the worktree stays the worktree, only
+ * workspace otherwise. Display paths never rewrite: the worktree stays the worktree, only
  * the read goes to the main repository.
  */
 export function panelLedgerRoot(workspacePath) {
@@ -236,18 +235,10 @@ export async function panelProjects({ session, meta = null }) {
   return { ok: true, items, selectedRoot: match.item.path, source: { ...source, matchedBy: match.matchedBy } }
 }
 
-/**
- * `panel_snapshot`: the frame of one explicitly picked workspace, validated against the
- * selector's own list — through a live listing (`session`) or the items a sibling
- * `panel_projects` answer already holds. The snapshot never reads an unlisted path and never
- * guesses a directory from an empty pick: without a valid workspaceId there is no frame.
- */
-export async function panelSnapshot({ workspaceId, reader, session = null, items = null }) {
+/** Reads and actions resolve the very same selector item, regardless of the source chat. */
+export async function panelWorkspace({ workspaceId, session = null, items = null }) {
   if (typeof workspaceId !== 'string' || workspaceId.trim() === '' || !isAbsolute(workspaceId)) {
     return { ok: false, code: 'bad-request', reason: `workspaceId must be an absolute workspace path the selector listed: ${JSON.stringify(workspaceId ?? null)}` }
-  }
-  if (reader === null || typeof reader !== 'object' || typeof reader.reading !== 'function' || typeof reader.sessions !== 'function') {
-    throw new Error('panelSnapshot: a ledger reader with reading() and sessions() is required')
   }
   if (!Array.isArray(items) && (session === null || typeof session.call !== 'function')) {
     throw new Error('panelSnapshot: pass the selector items or a desktop session, to validate the pick against the selector list')
@@ -266,7 +257,16 @@ export async function panelSnapshot({ workspaceId, reader, session = null, items
   if (item === undefined) {
     return { ok: false, code: 'unknown-workspace', reason: `workspaceId is not in the selector's list: ${JSON.stringify(workspaceId)}` }
   }
-  const ledger = panelLedgerRoot(item.path)
+  return { ok: true, item, ledger: panelLedgerRoot(item.path) }
+}
+
+export async function panelSnapshot({ workspaceId, reader, session = null, items = null }) {
+  const selected = await panelWorkspace({ workspaceId, session, items })
+  if (!selected.ok) return selected
+  if (reader === null || typeof reader !== 'object' || typeof reader.reading !== 'function' || typeof reader.sessions !== 'function') {
+    throw new Error('panelSnapshot: a ledger reader with reading() and sessions() is required')
+  }
+  const { item, ledger } = selected
   let reading
   let sessions
   try {

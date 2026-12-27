@@ -1,17 +1,5 @@
-"""P10-B heavy offline render (tests/panel/render-panel.py): the real packed panel page inside
-headless Chrome's sandboxed iframe. The parent test page simulates only the desktop's half of the
-MCP Apps handshake and its theme notifications; every panel_projects / panel_snapshot round trip
-is forwarded through the `tests/panel/panel-lab.mjs --bridge` child into the real shared App
-Server — the packed MCP and HTML, an isolated CODEX_HOME, ephemeral `:read-only` threads, zero
-model requests, the EXP3 ledger replay copy as the reading.
-
-Checked here, dark and light at 1440 and 440 against the same ledger bytes: the mount and the
-cwd preselection (the picker names the chat's own workspace), the nine-node board, the read
-actions (the map's re-read), the drawn-out write affordances of the readonly seat, no horizontal
-misalignment at either width, the theme flips without a remount, the manual workspace switch to
-the bare workspace, the global empty seat, and a teardown that empties the page. Screenshots land
-only in the directory given by --out (default: the ignored .tmp/p10b/render under the checkout).
-
+"""The packed MCP Apps page in Chrome. The parent supplies the handshake and theme.
+All tool calls go to an isolated real App Server, using a disposable copy of EXP3.
 usage: python tests/panel/render-panel.py [EXP3 workspace] [--out DIR]
 """
 import argparse
@@ -25,7 +13,7 @@ HERE = Path(__file__).resolve().parent
 
 HOST = """<!doctype html><meta charset="utf-8">
 <style>html,body{height:100%;margin:0}iframe{width:100%;height:100%;border:0;display:block}</style>
-<iframe sandbox="allow-scripts" title="Panel"></iframe>
+<iframe sandbox="allow-scripts allow-forms" title="Panel"></iframe>
 <script>
 const frame = document.querySelector('iframe')
 function send(body) { frame.contentWindow.postMessage({jsonrpc:'2.0', ...body}, '*') }
@@ -61,7 +49,7 @@ def mount(page, setup, scope):
     )
     panel = page.frame_locator("iframe")
     panel.locator("#superworker-root > *").first.wait_for(timeout=15000)
-    status = panel.locator('[role="status"]')
+    status = panel.locator('#panel-status')
     assert status.inner_text() == "", f"a fatal status line appeared: {status.inner_text()!r}"
     return panel
 
@@ -112,9 +100,10 @@ def capture(page, out, shots, name):
 
 
 def render_workspace_scope(page, setup, out, shots):
-    """The preselected EXP3 workspace: preselection, board, refresh, readonly absence, switch."""
+    """The preselected EXP3 workspace: preselection, board, refresh, and switch."""
     page.goto("https://host.invalid/")
     panel = mount(page, setup, "a")
+    panel.get_by_text("跳过", exact=True).first.click()
     name = panel.locator(".superworker-space-name")
     name.wait_for(timeout=6000)
     assert name.inner_text() == setup["titles"]["a"], (
@@ -124,8 +113,7 @@ def render_workspace_scope(page, setup, out, shots):
     for width in (1440, 440):
         page.set_viewport_size({"width": width, "height": 800})
         no_horizontal_overflow(panel, width)
-        # The board: all nine nodes draw as session cards; the readonly seat draws out the write
-        # affordances (no node settings opener, no planning CTA) and keeps the re-read action.
+        # Read the replay before changing any records.
         panel.locator("#tab-nodes").click()
         cards = panel.locator('button[aria-label$="的会话"]')
         cards.first.wait_for(state="attached", timeout=10000)
@@ -135,8 +123,7 @@ def render_workspace_scope(page, setup, out, shots):
         assert any(label.startswith("v: DSH verified") for label in node_cards), "the verified tail node draws"
         extras = [label for label in labels if " · " not in label]
         assert len(extras) == 1, f"exactly one board-level session control rides beside the nodes: {extras!r}"
-        assert panel.locator('button[title="打开节点配置"]').count() == 0, "the readonly seat must not draw node settings openers"
-        assert panel.locator('button[title="开启新规划"]').count() == 0, "the readonly seat must not draw planning CTAs"
+        assert panel.locator('button[title="打开节点配置"]').count() > 0, "node settings available"
         refresh = panel.locator('button[title="重新读一遍"]')
         assert refresh.count() >= 1, "the re-read action is a read and stays available"
         capture(page, out, shots, f"a-{width}-dark.png")
@@ -146,7 +133,7 @@ def render_workspace_scope(page, setup, out, shots):
         capture(page, out, shots, f"a-{width}-light.png")
         switch_theme(page, panel, "dark")
 
-    # The map's re-read is the one action the seat keeps: press it and the panel reads again.
+    # Manual re-read remains available.
     manual_refresh(page, refresh.first, setup["workspaces"]["a"])
 
     # Manual switch: the explicit pick outranks the cwd preselection and re-reads the bare pick.
@@ -182,7 +169,53 @@ def render_global_scope(page, setup, out, shots):
     capture(page, out, shots, "global-1440-dark.png")
     switch_theme(page, panel, "light")
     capture(page, out, shots, "global-1440-light.png")
+    # A new host thread reuses the guide decision, but has no implicit workspace.
+    assert not panel.get_by_text("跳过", exact=True).first.is_visible()
+    panel.locator(".superworker-space-trigger").click()
+    panel.locator('[id^="superworker-space-opt-"]', has_text=setup["titles"]["a"]).first.click()
+    panel.locator(".superworker-space-name").filter(has_text=setup["titles"]["a"]).wait_for()
+    # Without a source chat, all three settings scopes must follow the explicit workspace.
+    panel.locator("#tab-nodes").click()
+    panel.locator("button.superworker-inspector-open").click()
+    panel.locator(".superworker-inspector-body").get_by_text("本机模型", exact=True).first.wait_for()
+    panel.locator(".superworker-inspector-close").click()
+    settings = panel.get_by_role("button", name="设置", exact=True)
+    settings.click()
+    config = panel.locator("#pane-config")
+    config.get_by_text("项目默认", exact=True).first.click()
+    config.get_by_text("运行参数", exact=True).first.wait_for()
+    config.get_by_text("单条管线", exact=True).first.click()
+    config.get_by_text("管线常用", exact=True).first.wait_for()
+    settings.click()
+    panel.get_by_text("更多", exact=True).first.click()
+    panel.get_by_text("灵感", exact=True).first.click()
+    panel.get_by_role("button", name="记一条灵感").first.click()
+    title = "P11 · 写入选中的副本"
+    panel.get_by_placeholder("记一条灵感").fill(title)
+    panel.get_by_role("button", name="添加", exact=True).click()
+    panel.get_by_text(title, exact=True).first.wait_for()
+    assert not panel.get_by_placeholder("记一条灵感").is_visible()
+    capture(page, out, shots, "global-spark.png")
     teardown(page, panel, "global scope")
+
+
+def render_model_picker(page, setup, out, shots):
+    # A mouse press inside the embedded picker must not dismiss the list before click.
+    page.goto("https://host.invalid/")
+    panel = mount(page, setup, "global")
+    panel.get_by_role("button", name="设置", exact=True).click()
+    panel.get_by_text("通用能力", exact=True).click()
+    panel.get_by_text("通用核心", exact=True).click()
+    picker = panel.get_by_role("button", name="默认模型与思考强度", exact=True)
+    picker.click()
+    panel.get_by_text("模型", exact=True).first.click()
+    panel.locator('[role="option"][title="gpt-6-luna"]').click()
+    picker.filter(has_text="Luna").click()
+    panel.get_by_text("思考强度", exact=True).first.click()
+    panel.locator('[role="option"][data-effort="high"]').click()
+    picker.filter(has_text="高").wait_for()
+    capture(page, out, shots, "model-picker.png")
+    teardown(page, panel, "model picker")
 
 
 def run(bridge, setup, out):
@@ -199,12 +232,22 @@ def run(bridge, setup, out):
                    if route.request.url == "https://host.invalid/" else route.abort())
         page.expose_function("bridgeCall", lambda payload: rpc(bridge, {"action": "call", **json.loads(payload)}))
         render_workspace_scope(page, setup, out, shots)
+        assert rpc(bridge, {"action": "digest"})["ledger"] == setup["ledgerDigest"]
         render_global_scope(page, setup, out, shots)
+        render_model_picker(page, setup, out, shots)
+        reply = rpc(bridge, {"action": "call", "scope": "a", "tool": "panel_query",
+                             "arguments": {"workspaceId": "", "action": "readGlobalConfig", "args": []}})
+        entries = reply["result"]["structuredContent"]["value"]["entries"]
+        assert entries["model"]["value"]["codex"] == {"model": "gpt-6-luna", "effort": "high"}
         assert not errors, errors[:3]
         browser.close()
 
     after = rpc(bridge, {"action": "digest"})
-    assert after["ledger"] == setup["ledgerDigest"], "rendering moved a ledger byte"
+    assert after["ledger"] != setup["ledgerDigest"], "the spark did not land"
+    reply = rpc(bridge, {"action": "call", "scope": "b", "tool": "panel_snapshot",
+                         "arguments": {"workspaceId": setup["workspaces"]["a"]}})
+    reading = reply["result"]["structuredContent"]["frame"]["reading"]
+    assert json.dumps(reading, ensure_ascii=False).count("P11 · 写入选中的副本") == 1
     assert after["source"] == setup["sourceDigest"], "rendering moved a byte of the read-only EXP3 reference"
     return {"ok": True, "screenshots": [str(out / name) for name in shots], "pageErrors": errors}
 
@@ -220,7 +263,7 @@ def main():
     parser.add_argument("exp3", nargs="?", default=None, help="the read-only EXP3 workspace path")
     parser.add_argument("--out", default=None, help="screenshot directory (ignored temp output)")
     args = parser.parse_args()
-    out = Path(args.out).resolve() if args.out else (HERE.parents[1] / ".tmp" / "p10b" / "render")
+    out = Path(args.out).resolve() if args.out else (HERE.parents[1] / ".tmp" / "panel" / "render")
     out.mkdir(parents=True, exist_ok=True)
 
     argv = ["node", str(HERE / "panel-lab.mjs")]

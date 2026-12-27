@@ -8,11 +8,12 @@
 
 ## 跨宿主差异
 
-Codex 和 Antigravity 各自打包同一份 MCP 实现。共享代码在 Antigravity 仓库的 `mcp/shared/` 维护，负责 stdio、工具声明和命令参数转换。宿主入口各自解析工作区和派发请求。DSH 直接注册原生工具，运行时无需 MCP。
+Codex 和 Antigravity 各自打包 Antigravity 仓库的 `mcp/shared/`。它负责 stdio、工具声明、命令参数转换和面板的台账读写。宿主入口各自解析工作区和派发请求。独立面板由 DSH 构建，DSH 直接注册原生工具，运行时无需 MCP。
 
 ## Codex 的本机接入
 
 - Codex 在本地通过 `launcher/` 共享启动器与 `mcp/desktop/executor.mjs` 接入共享 App Server。
+- 当前 Windows 共享入口保留面板和自动接单。若要让助手通过 `codex_app` 读取其他聊天，需完全退出后用原入口启动。详见[启动器说明](desktop-launcher.md)。
 - Codex 技能在 UI 中以插件命名空间 `$codex-superworker:<skill>` 引用。
 - 工作区 `cwd` 若为 linked git worktree，MCP 自动解析回主仓库 `.superworker/` 台账。
 

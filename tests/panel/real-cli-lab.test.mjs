@@ -2,16 +2,16 @@
  * Heavy tier, run standalone (`npm run test:panel:lab`) — deliberately NOT in `npm test`:
  * the real packed artifact (`scripts/pack.mjs`) is registered into an isolated throw-away
  * CODEX_HOME through the real Codex CLI, the real shared App Server discovers the panel face,
- * and every panel call is an ephemeral `:read-only` thread's round trip through the service —
- * the same wire the desktop speaks, with zero model requests.
+ * and the panel calls use ephemeral threads, including the global `:read-only` thread, through
+ * the same service wire the desktop uses.
  *
  * Proven here, against the real service (the fast tiers prove the same shapes in-process):
  * the packed install and its discovery (`mcpServerStatus/list`), the packed HTML resource,
  * the `panel` entry accepting `{}`, the 无项目 empty selector, both projects listing with
  * their real chat-cwd preselections and isolation, the EXP3 copy read as the full nine-node
  * frame (edges, the finished cycle, the session side) with the ledger bytes untouched, the
- * isError vocabulary for a bad pick, a blank pick and junk entry arguments, and — after all
- * of it — zero model requests and a byte-identical read-only EXP3 reference.
+ * isError vocabulary for a bad pick, a blank pick and junk entry arguments, and a dispatch in
+ * project B that reaches the loopback mock once and leaves the EXP3 copy and source untouched.
  *
  * The EXP3 workspace (`../sw-cross-exp3-clean` by default, `SW_PANEL_EXP3_DIR`
  * to override) is only ever read and copied: the lab replays a temp copy inside its own
@@ -19,8 +19,10 @@
  */
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import pkg from '../../package.json' with { type: 'json' }
+import { isInside } from '../../mcp/desktop/session.mjs'
 import { PANEL_MIME, PLUGIN_ID, SERVER_NAME, startPanelLab } from './panel-lab.mjs'
 
 const rig = await startPanelLab()
@@ -30,20 +32,21 @@ const textOf = (answer) => (answer.content ?? []).filter((part) => part?.type ==
 
 test('the packed artifact installs into the isolated CODEX_HOME and the real app server discovers the panel face', async () => {
   assert.equal(existsSync(rig.packed), true, 'the pack produced the artifact the lab registered')
-  assert.equal(rig.plugin.version, '0.1.5')
+  assert.equal(rig.plugin.version, pkg.version, 'the installed build matches the source package version')
   assert.equal(existsSync(rig.plugin.installedPath), true)
 
   const list = await rig.listStatus({})
   const entry = list.data.find((item) => item.name === SERVER_NAME && item.pluginId === PLUGIN_ID)
   assert.ok(entry, `the packed server is discovered: ${JSON.stringify(list.data.map((item) => [item.name, item.pluginId]))}`)
   const toolNames = Object.keys(entry.tools ?? {})
-  for (const name of ['superworker', 'panel', 'panel_projects', 'panel_snapshot']) {
+  const panelTools = ['panel', 'panel_projects', 'panel_snapshot', 'panel_query', 'panel_action', 'panel_prefs']
+  for (const name of ['superworker', ...panelTools]) {
     assert.ok(toolNames.includes(name), `the discovered tool list carries ${name} (got ${toolNames.join(', ')})`)
   }
   const meta = entry.tools.panel._meta
   assert.deepEqual(meta.ui.resourceUri, 'ui://codex-superworker/panel')
   assert.deepEqual(meta['openai/ui'].entrypoints.map((item) => item.type), ['global', 'thread'])
-  for (const name of ['panel', 'panel_projects', 'panel_snapshot']) {
+  for (const name of panelTools) {
     assert.deepEqual(entry.tools[name]._meta.ui.visibility, ['app'], `${name} stays app-visible only`)
   }
 })
@@ -72,7 +75,8 @@ test('panel_projects lists both real roots and preselects only the calling chat 
   const globalAnswer = await rig.callTool(rig.threads.global, 'panel_projects', {})
   assert.notEqual(globalAnswer.isError, true, textOf(globalAnswer))
   const globalList = globalAnswer.structuredContent
-  assert.deepEqual(Object.keys(globalList), ['items', 'selectedRoot'])
+  assert.deepEqual(Object.keys(globalList).sort(), ['items', 'prefs', 'selectedRoot'])
+  assert.deepEqual(globalList.prefs, { disabledPlugins: [] })
   assert.equal(globalList.selectedRoot, null, 'the global host thread never preselects a project')
   for (const item of globalList.items) {
     assert.deepEqual(Object.keys(item), ['workspaceId', 'title', 'path', 'sessionIds'], 'items carry exactly the upstream WorkspaceChoice fields')
@@ -179,8 +183,71 @@ test('failures surface as MCP isError text and the same service keeps answering'
   assert.notEqual(still.isError, true, 'after the failures the same service still answers the selector')
 })
 
-test('the whole round made zero model requests and left the read-only EXP3 reference untouched', () => {
+test('panel reads made zero model requests and left both EXP3 ledgers untouched', () => {
   assert.equal(rig.lab.mock.requests.length, 0, 'no model request: every answer came from the service and the ledger')
-  assert.equal(rig.sourceLedgerDigest(), rig.sourceLedgerBefore, 'the EXP3 reference workspace is byte-identical around the whole run')
+  assert.equal(rig.sourceLedgerDigest(), rig.sourceLedgerBefore, 'the EXP3 reference workspace is byte-identical')
   assert.equal(rig.ledgerDigest(), rig.ledgerBefore, 'the replay copy is byte-identical too')
+})
+
+test('panel actions configure and advance project B twice with one local mock request', async () => {
+  const workspaceId = rig.workspaces.b
+  const { root, codexHome, mock } = rig.lab
+  assert.ok(isInside(root, workspaceId) && isInside(root, codexHome))
+  const config = readFileSync(join(codexHome, 'config.toml'), 'utf8')
+  assert.ok(config.includes('model_provider = "mock"'))
+  assert.ok(config.includes(`base_url = "http://127.0.0.1:${await mock.ready()}/v1"`))
+
+  const seed = async (word, ...args) => {
+    const answer = await rig.callTool(rig.threads.b, 'superworker', { word, args, cwd: workspaceId })
+    assert.notEqual(answer.isError, true, textOf(answer))
+  }
+  await seed('init', '--no-own-repo', '--preset', 'code')
+  await seed('dag', 'add', 'P11 mock desktop dispatch')
+  const snapshot = async () => {
+    const answer = await rig.callTool(rig.threads.b, 'panel_snapshot', { workspaceId })
+    assert.notEqual(answer.isError, true, textOf(answer))
+    return answer.structuredContent.frame
+  }
+  const nodes = Object.keys((await snapshot()).reading.nodes)
+  assert.equal(nodes.length, 1)
+  const [node] = nodes
+  await seed('cycle', 'start', 'p11', '--title', 'Isolated dispatch', '--nodes', node)
+
+  const perform = async (threadId, action, ...args) => {
+    const answer = await rig.callTool(threadId, 'panel_action', { workspaceId, action, args })
+    assert.notEqual(answer.isError, true, textOf(answer))
+    const value = answer.structuredContent.value
+    assert.equal(value.ok, true, `${action}: ${value.detail ?? textOf(answer)}`)
+    assert.equal(typeof value.text, 'string')
+  }
+  await perform(rig.threads.b, 'setNodeConfig', node, 'host', 'codex')
+  await perform(rig.threads.b, 'setNodeConfig', node, 'model', JSON.stringify({ codex: { model: 'gpt-6-luna', effort: 'high' } }))
+  assert.equal(mock.requests.length, 0)
+
+  mock.setScript({ mode: 'hold' })
+  try {
+    await perform(rig.threads.global, 'advanceCycle', 'p11')
+    await mock.whenRequests(1)
+    assert.equal(mock.requests[0].model, 'gpt-6-luna')
+    assert.equal(mock.requests[0].reasoningEffort, 'high')
+
+    const notePath = join(workspaceId, '.superworker', 'meta', 'sessions', `${node}.json`)
+    const noteBefore = readFileSync(notePath, 'utf8')
+    const { run } = JSON.parse(noteBefore)
+    assert.equal(run.length, 1)
+    assert.equal(run[0].host, 'codex')
+    const { thread } = await rig.session.call('thread/read', { threadId: run[0].session, includeTurns: false })
+    assert.equal(thread.cwd, workspaceId)
+
+    await perform(rig.threads.b, 'advanceCycle', 'p11')
+    const frame = await snapshot()
+    const panelNote = JSON.parse(frame.sessions.notes[`${node}.json`])
+    assert.deepEqual(panelNote.run, run)
+    assert.equal(readFileSync(notePath, 'utf8'), noteBefore)
+    assert.equal(mock.requests.length, 1)
+    assert.equal(rig.ledgerDigest(), rig.ledgerBefore, 'project A is byte-identical')
+    assert.equal(rig.sourceLedgerDigest(), rig.sourceLedgerBefore, 'the EXP3 reference is byte-identical')
+  } finally {
+    mock.releaseAll('P11 lab ack')
+  }
 })

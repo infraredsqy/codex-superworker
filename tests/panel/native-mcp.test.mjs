@@ -60,7 +60,7 @@ const MIME = 'text/html;profile=mcp-app'
 test('tools/list over real stdio carries the base tool and the app-only panel face, byte shapes intact', async () => {
   const client = await clientOf()
   const tools = (await client.request('tools/list', {})).result.tools
-  assert.deepEqual(tools.map((tool) => tool.name), ['superworker', 'panel', 'panel_projects', 'panel_snapshot'])
+  assert.deepEqual(tools.map((tool) => tool.name), ['superworker', 'panel', 'panel_projects', 'panel_snapshot', 'panel_query', 'panel_action', 'panel_prefs'])
   const base = tools[0]
   assert.equal(base._meta, undefined, 'the model-facing tool carries no app _meta')
   assert.equal(typeof base.description, 'string')
@@ -70,7 +70,7 @@ test('tools/list over real stdio carries the base tool and the app-only panel fa
   assert.equal(entry._meta.ui.resourceUri, 'ui://codex-superworker/panel')
   assert.deepEqual(entry._meta.ui.visibility, ['app'])
   assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'global' }, { type: 'thread' }])
-  for (const name of ['panel_projects', 'panel_snapshot']) {
+  for (const name of ['panel_projects', 'panel_snapshot', 'panel_query', 'panel_action', 'panel_prefs']) {
     const tool = tools.find((item) => item.name === name)
     assert.deepEqual(tool._meta.ui.visibility, ['app'])
     assert.equal(tool._meta.ui.resourceUri, undefined)

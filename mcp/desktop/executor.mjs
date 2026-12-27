@@ -112,23 +112,11 @@ export function createDesktopExecutor(options = {}) {
     }
   }
 
-  async function dispatch(request = {}) {
-    const host = nonEmpty(request.host)
-    if (host !== undefined && host !== DESKTOP_HOST_WORD) {
-      throw refused('host-mismatch', `this executor delivers to "${DESKTOP_HOST_WORD}" only, got "${host}"`)
-    }
-    if (request.dryRun === true) return { drill: true, host: DESKTOP_HOST_WORD }
-    const node = nonEmpty(request.node)
-    const cycle = nonEmpty(request.cycle)
-    if (node === undefined || cycle === undefined) {
-      throw refused('bad-request', 'the dispatch request names no node or cycle')
-    }
-    const model = nonEmpty(request.model)
-    const effort = nonEmpty(request.effort)
-    if (effort !== undefined && model === undefined) {
-      throw refused('selection-invalid', 'an effort requires an explicit model')
-    }
+  function findSkill(session, name) {
+    return resolveSkill({ session, cwd: chatCwd, skillName: name, pluginId: skillPluginId })
+  }
 
+  async function openTurn({ name, prompt, model, effort, provider = null, getSkill }) {
     verifyTarget()
     let session = null
     try {
@@ -138,11 +126,7 @@ export function createDesktopExecutor(options = {}) {
       const selection = model === undefined
         ? { model: undefined, effort: undefined }
         : await resolveModel({ session, model, effort })
-      const skill = await resolveSkill({ session, cwd: chatCwd, skillName, pluginId: skillPluginId }).catch(() => null)
-      const name = deliveryThreadName(node, typeof request.nodeTitle === 'string' ? request.nodeTitle : '')
-      const launchPrompt = typeof request.prompt === 'string' && request.prompt.trim() !== ''
-        ? request.prompt
-        : `/sw-conduct ${node} [pipeline]\n`
+      const input = buildTurnInput({ text: prompt, skill: getSkill === undefined ? null : await getSkill(session) })
       const created = await createDesktopThread({
         session,
         projectId: await projectIdForDispatch({ session, workspaceRoot: chatCwd, repoRoot: root, openProject: client.openProject }),
@@ -150,12 +134,8 @@ export function createDesktopExecutor(options = {}) {
         workspaceRoot: chatCwd,
         model: selection.model,
         effort: selection.effort,
-        modelProvider,
+        modelProvider: provider,
         name,
-      })
-      const input = buildTurnInput({
-        text: launchPrompt,
-        skill: skill === null ? null : { name: skill.name, path: skill.path },
       })
       const started = await session.call('turn/start', {
         threadId: created.threadId,
@@ -177,10 +157,46 @@ export function createDesktopExecutor(options = {}) {
     }
   }
 
+  async function dispatch(request = {}) {
+    const host = nonEmpty(request.host)
+    if (host !== undefined && host !== DESKTOP_HOST_WORD) {
+      throw refused('host-mismatch', `this executor delivers to "${DESKTOP_HOST_WORD}" only, got "${host}"`)
+    }
+    if (request.dryRun === true) return { drill: true, host: DESKTOP_HOST_WORD }
+    const node = nonEmpty(request.node)
+    const cycle = nonEmpty(request.cycle)
+    if (node === undefined || cycle === undefined) {
+      throw refused('bad-request', 'the dispatch request names no node or cycle')
+    }
+    const model = nonEmpty(request.model)
+    const effort = nonEmpty(request.effort)
+    if (effort !== undefined && model === undefined) {
+      throw refused('selection-invalid', 'an effort requires an explicit model')
+    }
+    return openTurn({
+      name: deliveryThreadName(node, typeof request.nodeTitle === 'string' ? request.nodeTitle : ''),
+      prompt: nonEmpty(request.prompt) === undefined ? `/sw-conduct ${node} [pipeline]\n` : request.prompt,
+      model,
+      effort,
+      provider: modelProvider,
+      getSkill: session => findSkill(session, skillName).catch(() => null),
+    })
+  }
+
+  // The selected workspace's default model and native permissions apply to a new planning chat.
+  function consult({ name, prompt, skillName: consultSkillName }) {
+    return openTurn({
+      name,
+      prompt,
+      getSkill: consultSkillName === undefined ? undefined : session => findSkill(session, consultSkillName),
+    })
+  }
+
   return {
     host: DESKTOP_HOST_WORD,
     workspaceRoot: root,
     threadCwd: chatCwd,
     dispatch,
+    consult,
   }
 }

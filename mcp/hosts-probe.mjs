@@ -339,7 +339,7 @@ function defaultResolveCodexExe(env) {
 }
 
 /** Map one `model/list` entry onto the engine's `HostModel` shape; the reasoning efforts travel beside the id. */
-function codexModelOf(entry) {
+export function codexModelOf(entry) {
   if (!isRecordObject(entry)) return null
   const id = nonEmptyString(entry.id) ?? nonEmptyString(entry.model)
   if (id === null) return null

@@ -48,7 +48,7 @@ test('the committed manifest traces every panel asset to its upstream and matche
     assert.equal(entry.bytes, bytes.length)
     assert.equal(entry.sha256, sha256(bytes))
     if (path === `${STANDALONE_UI_DEST_DIR}/superworker-ui.js`) {
-      assert.ok(bytes.includes(CODEX_UI_MARKER), 'the synced UI carries the Codex read-only notice')
+      assert.ok(bytes.includes(CODEX_UI_MARKER), 'the synced UI carries the Codex workspace notice')
     }
     if (path === THEME_DEST) assert.match(bytes.toString('utf8'), /export const THEME_STYLESHEET/)
   }
@@ -107,8 +107,8 @@ test('sync refuses a DSH upstream without a standalone UI build, with a stale bu
   assert.match(noUi.stderr, /bundle:standalone-ui/, 'the refusal names the build step that produces the missing bundle')
 
   const stale = sync(makeFakeDsh(true, true), makeFakeAg(true))
-  assert.notEqual(stale.status, 0, 'a UI build without the Codex read-only capability must be refused')
-  assert.match(stale.stderr, /does not carry the Codex read-only capability/)
+  assert.notEqual(stale.status, 0, 'a UI build without the Codex workspace notice must be refused')
+  assert.match(stale.stderr, /does not carry the Codex workspace notice/)
 
   const noTheme = sync(makeFakeDsh(true, false), makeFakeAg(false))
   assert.notEqual(noTheme.status, 0, 'an AG checkout without the theme bridge must be refused')

@@ -149,7 +149,7 @@ test('tools/list exposes the symmetric superworker schema to the model and panel
   const fx = await makeWorkspace(t)
   const listed = await fx.handler({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
   const tools = listed.result.tools
-  assert.deepEqual(tools.map((tool) => tool.name), ['superworker', 'panel', 'panel_projects', 'panel_snapshot'])
+  assert.deepEqual(tools.map((tool) => tool.name), ['superworker', 'panel', 'panel_projects', 'panel_snapshot', 'panel_query', 'panel_action', 'panel_prefs'])
   const base = tools[0]
   assert.equal(base._meta, undefined, 'the base tool carries no app-facing _meta')
   assert.equal(base.inputSchema.properties.authorize, undefined)
@@ -162,11 +162,11 @@ test('tools/list exposes the symmetric superworker schema to the model and panel
   assert.equal(entry._meta.ui.resourceUri, 'ui://codex-superworker/panel')
   assert.deepEqual(entry._meta.ui.visibility, ['app'])
   assert.deepEqual(entry._meta['openai/ui'].entrypoints, [{ type: 'global' }, { type: 'thread' }])
-  for (const name of ['panel_projects', 'panel_snapshot']) {
+  for (const name of ['panel_projects', 'panel_snapshot', 'panel_query', 'panel_action', 'panel_prefs']) {
     const tool = tools.find((item) => item.name === name)
     assert.deepEqual(tool._meta.ui.visibility, ['app'], `${name} is app-visible only`)
     assert.equal(tool._meta.ui.resourceUri, undefined, `${name} carries no resource link`)
-    assert.equal(tool.annotations.readOnlyHint, true)
+    assert.equal(tool.annotations.readOnlyHint, !['panel_action', 'panel_prefs'].includes(name))
   }
   const snapshot = tools.find((tool) => tool.name === 'panel_snapshot')
   assert.deepEqual(snapshot.inputSchema.required, ['workspaceId'])
@@ -228,7 +228,7 @@ test('panel_projects preselects only a unique real source chat; a global host th
   const picked = await fx.callTool('panel_projects', {}, { threadId: 'chat-1' })
   assert.ok(!picked.isError, picked.content[0]?.text)
   const structured = picked.structuredContent
-  assert.deepEqual(Object.keys(structured), ['items', 'selectedRoot'], 'structuredContent is exactly the two published fields')
+  assert.deepEqual(Object.keys(structured), ['items', 'selectedRoot', 'prefs'])
   assert.equal(structured.selectedRoot, fx.root)
   assert.equal(structured.items.length, 1)
   assert.deepEqual(Object.keys(structured.items[0]), ['workspaceId', 'title', 'path', 'sessionIds'], 'items are upstream WorkspaceChoice rows')
@@ -271,6 +271,56 @@ test('panel_snapshot reads the real ledger frame of a picked workspace and refus
   const outside = await fx.callTool('panel_snapshot', { workspaceId: fx.homeDir })
   assert.equal(outside.isError, true)
   assert.match(outside.content[0].text, /not in the selector's list/)
+})
+
+test('panel actions resolve only listed projects, preserve Core refusals and never run through a read tool', async t => {
+  const { root, homeDir, call, callTool, app } = await makeWorkspace(t)
+  const init = await call({ cwd: root, word: 'init', args: ['--no-own-repo'] })
+  assert.ok(!init.isError, init.content[0].text)
+  const add = { workspaceId: root, action: 'addSpark', args: ['--a dash-led idea', 'test note'] }
+  for (const [name, params] of [
+    ['panel_query', add], ['panel_action', { ...add, workspaceId: homeDir }],
+    ['panel_action', { ...add, action: 'run' }], ['panel_action', { ...add, args: [123, ''] }],
+  ]) {
+    assert.equal((await callTool(name, params)).isError, true)
+  }
+  const answer = await callTool('panel_action', add)
+  assert.equal(answer.structuredContent.value.ok, true)
+  const frame = (await callTool('panel_snapshot', { workspaceId: root })).structuredContent.frame
+  assert.equal(JSON.stringify(frame.reading.sparks).split(add.args[0]).length, 2)
+  const bad = await callTool('panel_action', { workspaceId: root, action: 'setConfig', args: ['parallel', 'bogus'] })
+  assert.equal(bad.structuredContent.value.ok, false)
+  assert.ok(bad.structuredContent.value.detail)
+  assert.equal(app.server.threads.size, 0)
+})
+
+test('machine defaults, project overrides and Codex preferences have distinct scopes', async t => {
+  const { root, call, callTool } = await makeWorkspace(t)
+  const port = async (workspaceId, action, ...args) => {
+    const answer = await callTool(action.startsWith('read') ? 'panel_query' : 'panel_action', { workspaceId, action, args })
+    assert.ok(!answer.isError, answer.content[0]?.text)
+    const value = answer.structuredContent.value
+    assert.notEqual(value.ok, false, value.detail ?? value.refusal?.detail)
+    return value
+  }
+  await port('', 'setGlobalConfig', 'parallel', '2')
+  await call({ cwd: root, word: 'init', args: ['--no-own-repo'] })
+  await port(root, 'setConfig', 'parallel', '3')
+  const project = await port(root, 'readConfig')
+  assert.equal(project.entries.parallel.value, '3')
+  assert.equal(project.routes[0].model, 'gpt-6-luna')
+  assert.deepEqual(project.routes[0].efforts, ['low', 'high'])
+  assert.equal((await port('', 'readGlobalConfig')).entries.parallel.value, '2')
+  await port(root, 'unsetConfig', 'parallel', '')
+  assert.equal((await port(root, 'readConfig')).entries.parallel.layer, 'global')
+  await port('', 'setRosterEntry', 'codex', 'gpt-6-luna', 'panel')
+  assert.equal((await port('', 'readRoster')).entries[0].model, 'gpt-6-luna')
+  await callTool('panel_prefs', { patch: { disabledPlugins: ['spark'], guideVersions: { core: 1 } } })
+  const stored = (await callTool('panel_projects', {})).structuredContent.prefs
+  assert.deepEqual(stored, { disabledPlugins: ['spark'], guideVersions: { core: 1 } })
+  assert.equal((await call({ word: 'spark', cwd: root, args: ['add', '--', 'x'] })).isError, true)
+  await callTool('panel_prefs', { patch: { disabledPlugins: [] } })
+  assert.equal((await port(root, 'addSpark', 'x', '')).ok, true)
 })
 
 test('a broken or dropped shared service refuses panel reads offline while the base tool keeps answering, then recovers', async (t) => {

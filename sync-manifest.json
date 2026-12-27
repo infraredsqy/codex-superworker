@@ -5,14 +5,14 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "b492b93a62ad69571d47280118c093003fbdfcfd",
+    "commit": "a7e3b58274acf2d84b03a97503e8b1f4411713c5",
     "corePath": "packages/superworker-core",
     "standaloneUiPath": "lib/standalone-ui"
   },
   "mcpUpstream": {
     "package": "antigravity-superworker",
     "version": "0.2.0-alpha.1",
-    "commit": "3af23b45badbdfbfd8ab4347aabe59c22ad77876",
+    "commit": "2f26cc257a3296ae5d921ab95987b6334760d3ca",
     "path": "mcp/shared",
     "themePath": "sidecars/superworker/ui-theme.mjs"
   },
@@ -66,10 +66,17 @@
   "files": [
     {
       "path": "mcp/shared/ledger-reading.mjs",
-      "bytes": 18256,
-      "sha256": "efd4679bd970f5e4291a2f80903ccde30e984c9bea7dd674cb9ae08c29be7f1c",
+      "bytes": 18263,
+      "sha256": "c363590ba92c39a2ad0d93b665d80af5de0e4ef14734436c95dd42e4edf5ca38",
       "kind": "mcp",
       "origin": "mcp/shared/ledger-reading.mjs"
+    },
+    {
+      "path": "mcp/shared/ledger-words.mjs",
+      "bytes": 22043,
+      "sha256": "6f87d88fa09ee310b5049ae2ada83f7e65564af68b5fc9989dac3a7edbcc8238",
+      "kind": "mcp",
+      "origin": "mcp/shared/ledger-words.mjs"
     },
     {
       "path": "mcp/shared/server.mjs",
@@ -1214,15 +1221,15 @@
     },
     {
       "path": "vendor/superworker-ui/superworker-ui.css",
-      "bytes": 371525,
-      "sha256": "ab179a6b3ec3de929176449318921725640ca546ffd46bb82a63a6a1920e8569",
+      "bytes": 371894,
+      "sha256": "f703cb10c25feedf8b6bde0c2578bef9457cb55fca4fffc1192470d8e20b0590",
       "kind": "ui",
       "origin": "lib/standalone-ui/superworker-ui.css"
     },
     {
       "path": "vendor/superworker-ui/superworker-ui.js",
-      "bytes": 1312381,
-      "sha256": "a5588e4c726dddb01579ae6cd1ad046b7d557e79dc1b2d2e1b1ab351021492c0",
+      "bytes": 1314660,
+      "sha256": "10013471e50884c6c689d0f25ab51bf63e22e5b4204b54c1e6c8a8b395355591",
       "kind": "ui",
       "origin": "lib/standalone-ui/superworker-ui.js"
     },

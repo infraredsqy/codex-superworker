@@ -1,8 +1,8 @@
 /**
- * The Codex read-only panel page's controller. One plain script, inlined into the single offline
+ * The Codex panel page's controller. One plain script, inlined into the single offline
  * document the `panel` entry serves (`assemble.mjs`), and the one place this node owns browser
- * adaptation: the MCP Apps handshake, the host context (theme, language), the two app tools
- * (`panel_projects`, `panel_snapshot`) mapped onto the upstream panel's seams, and the refresh
+ * adaptation: the MCP Apps handshake, the host context (theme, language), the app tools
+ * mapped onto the upstream panel's seams, and the refresh
  * engine — only-visible refreshing, merged manual/focus/restore requests, stale answers dropped on
  * a workspace switch, timeouts that recover, and a teardown that leaves no timer, callback,
  * subscription or request behind.
@@ -13,7 +13,7 @@
  * (theme attributes, status line).
  *
  * Contract it implements (spec「前后端对接格式」):
- * - `panel_projects` `{}` → `{items, selectedRoot}`; items are DSH `WorkspaceChoice` rows, one
+ * - `panel_projects` `{}` → `{items, selectedRoot, prefs}`; items are DSH `WorkspaceChoice` rows, one
  *   per root. The request metadata side of the contract belongs to the server; this page only
  *   reads the items. The single real session identity — when and only when exactly one item
  *   carries exactly one thread id — is the mount identity; global, unmatched and ambiguous
@@ -21,9 +21,10 @@
  * - `panel_snapshot` `{workspaceId}` → `{workspaceId, frame}`; the frame is the upstream
  *   `SuperworkerFrame` and is pushed through `port.watch` verbatim. Snapshots are read for the
  *   explicitly picked workspace only; an empty selection reads nothing.
- * - The mount is read-only browsing: `host: 'codex'`, `readonly: true`, no global settings page,
- *   an in-memory preferences source (the iframe offers no persistent storage and none is used),
- *   and a port whose every write or door refuses without sending anything.
+ * - `panel_query` / `panel_action` `{workspaceId, action, args}` → `{value}`; `action` is the
+ *   upstream port's method name, `args` are its arguments besides session and workspace ids.
+ *   Machine settings and the roster use an empty workspace id.
+ * - `panel_prefs` `{patch}` → `{prefs}`; both preference payloads use the upstream field names.
  */
 ;(function (global) {
 'use strict'
@@ -121,38 +122,62 @@ function createWorkspacesStore(items) {
   }
 }
 
-/**
- * The display preferences: in-memory only. The seat has no persistent storage (a sandboxed
- * iframe's storage is not guaranteed) and none is assumed; a change lives on this screen for the
- * mount's life. Writes always land — this source is the display state itself.
- */
-function createPrefsSource(defaults) {
-  const base = defaults && typeof defaults === 'object' ? defaults : {}
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** The panel reads and writes preferences through the host's settings document. */
+function createPrefsSource(defaults, save) {
+  const base = isRecord(defaults) ? defaults : {}
   const listeners = new Set()
-  let overrides = {}
-  let snapshot = null
-  const publish = () => {
-    snapshot = Object.freeze({
-      prefs: Object.freeze({ ...base, ...overrides }),
-      status: 'ready',
-      settled: true,
-      revision: undefined,
-      writable: true,
-      refused: false,
-    })
+  let writes = null
+
+  const makeSnapshot = (prefs, refused) => Object.freeze({
+    prefs,
+    status: 'ready',
+    settled: true,
+    revision: undefined,
+    writable: true,
+    refused,
+  })
+  let snapshot = makeSnapshot(Object.freeze({ ...base }), false)
+
+  const publish = (next) => {
+    snapshot = next
+    for (const listener of [...listeners]) listener()
   }
-  publish()
+  const load = (stored) => {
+    const { pinnedTabs, ...rest } = isRecord(stored) ? stored : {}
+    const prefs = { ...base, ...rest }
+    if (Array.isArray(pinnedTabs)) prefs.pinned = pinnedTabs
+    publish(makeSnapshot(Object.freeze(prefs), false))
+  }
   return {
     getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
+    load,
+    afterWrites(read) {
+      return writes === null ? read() : writes.then(read)
+    },
     write(field, value) {
-      overrides = { ...overrides, [field]: value }
-      publish()
-      for (const listener of [...listeners]) listener()
-      return Promise.resolve(true)
+      // Submit immediately and consume snapshots in order if the host posts replies out of order.
+      const saved = save({ [field]: value }).catch(() => null)
+      const settle = async () => {
+        const result = await saved
+        if (isRecord(result?.prefs)) {
+          load(result.prefs)
+          return true
+        }
+        if (!snapshot.refused) publish(makeSnapshot(snapshot.prefs, true))
+        return false
+      }
+      const attempt = writes === null ? settle() : writes.then(settle)
+      writes = attempt
+      void attempt.then(() => { if (writes === attempt) writes = null })
+      return attempt
     },
   }
 }
@@ -172,13 +197,14 @@ function textOf(error) {
  * - `applyContext(ctx)`: the host context's DOM side (theme attributes); called per change.
  * - `mountPanel(props)`: the upstream mount hand, wrapped; returns `{ unmount() }`.
  * - `setStatus(text | null, retry?)`: the pre-mount status line and optional retry action.
- * - `appInfo`, `callTimeoutMs`, `refreshIntervalMs`: handshake identity and engine pacing.
+ * - `appInfo`, `callTimeoutMs`, `actionTimeoutMs`, `refreshIntervalMs`: handshake identity and pacing.
  */
 function createRuntime(deps) {
   const ui = deps.ui
   const transport = deps.transport
   const schedule = deps.schedule
   const callTimeoutMs = deps.callTimeoutMs ?? 10000
+  const actionTimeoutMs = deps.actionTimeoutMs ?? 120000
   const refreshIntervalMs = deps.refreshIntervalMs ?? 5000
   const appInfo = deps.appInfo && typeof deps.appInfo === 'object'
     ? deps.appInfo
@@ -195,11 +221,10 @@ function createRuntime(deps) {
   let subscription = null
   let timer = null
   let handle = null
-  let items = []
 
   const locale = createLocaleSource(ui && ui.WORD_TABLES)
   const workspaces = createWorkspacesStore([])
-  const prefs = createPrefsSource(ui && ui.DEFAULT_PREFS)
+  const prefs = createPrefsSource(ui && ui.DEFAULT_PREFS, (patch) => callTool('panel_prefs', { patch }))
 
   const visible = () => (typeof deps.visible === 'function' ? deps.visible() : true)
 
@@ -212,14 +237,14 @@ function createRuntime(deps) {
 
   /* ---- JSON-RPC over the transport ---- */
 
-  function call(method, params) {
+  function call(method, params, timeoutMs = callTimeoutMs) {
     return new Promise((resolve, reject) => {
       if (closed) {
         reject(new Error('destroyed'))
         return
       }
       const id = ++nextId
-      const cancel = schedule.setTimeout(callTimeoutMs, () => {
+      const cancel = schedule.setTimeout(timeoutMs, () => {
         pending.delete(id)
         reject(new Error(method + ' timed out'))
       })
@@ -252,8 +277,8 @@ function createRuntime(deps) {
     entry.resolve(message.result)
   }
 
-  async function callTool(name, args) {
-    const result = await call('tools/call', { name, arguments: args })
+  async function callTool(name, args, timeoutMs) {
+    const result = await call('tools/call', { name, arguments: args }, timeoutMs)
     const held = result !== null && typeof result === 'object' ? result : {}
     const content = Array.isArray(held.content) ? held.content : []
     if (held.isError === true) {
@@ -269,8 +294,8 @@ function createRuntime(deps) {
 
   function workspaceIdOf(root) {
     if (typeof root !== 'string' || root.length === 0) return null
-    const hit = items.find((item) => item.path === root)
-    return hit === undefined ? null : hit.workspaceId
+    const id = workspaces.getSnapshot().items.find((item) => item.path === root)?.workspaceId
+    return typeof id === 'string' && id.length > 0 ? id : null
   }
 
   /** One snapshot read for the explicitly named root; throws with the tool's own words on refusal. */
@@ -295,15 +320,29 @@ function createRuntime(deps) {
 
   /* ---- the port the panel is mounted with ---- */
 
-  const refusedWrite = async () => ({ ok: false, code: 'tool-refused', detail: 'read-only' })
-  const noConfig = async () => null
-  const noEvents = async () => []
+  async function callPort(tool, workspaceId, action, args, timeoutMs) {
+    if (workspaceId === null) throw new Error('unknown workspace for ' + action)
+    const data = await callTool(tool, { workspaceId, action, args }, timeoutMs)
+    if (!Object.hasOwn(data, 'value')) throw new Error(tool + ' returned no value for ' + action)
+    return data.value
+  }
+
+  async function perform(workspaceId, action, args) {
+    try {
+      const value = await callPort('panel_action', workspaceId, action, args, actionTimeoutMs)
+      if (value?.ok === true && typeof value.text === 'string') {
+        // Without a chat-navigation API a successful consultation stays on the panel.
+        if (action.startsWith('consult') && !value.text) return { ...value, text: locale.getSnapshot().t('tour.stage.plus.toast') }
+        return value
+      }
+      if (value?.ok === false && typeof value.code === 'string') return value
+      return { ok: false, code: 'unparsable-answer', detail: action }
+    } catch (error) {
+      return { ok: false, code: 'transport-failed', detail: textOf(error) }
+    }
+  }
 
   function createPort() {
-    const readFrame = async (root) => {
-      const frame = await fetchFrame(root)
-      return frame
-    }
     const port = {
       source: 'carrier',
       watch(sessionId, workspaceRoot, onFrame) {
@@ -316,32 +355,41 @@ function createRuntime(deps) {
         }
       },
       read: async (sessionId, workspaceRoot) => {
-        const frame = await readFrame(workspaceRoot)
+        const frame = await fetchFrame(workspaceRoot)
         if (frame.reading === null || frame.reading === undefined) throw new Error('no reading for ' + String(workspaceRoot))
         return frame.reading
       },
       readSessions: async (sessionId, workspaceRoot) => {
-        const frame = await readFrame(workspaceRoot)
+        const frame = await fetchFrame(workspaceRoot)
         if (frame.sessions === null || frame.sessions === undefined) throw new Error('no sessions for ' + String(workspaceRoot))
         return frame.sessions
       },
-      readConfig: noConfig,
-      readGlobalConfig: noConfig,
-      readNodeConfig: noConfig,
-      readLineConfig: noConfig,
-      readPluginEvents: noEvents,
+      write: (verb, sessionId, workspaceRoot, id) => perform(workspaceIdOf(workspaceRoot), 'write', [verb, id]),
+      readGlobalConfig: () => prefs.afterWrites(() => callPort('panel_query', '', 'readGlobalConfig', [])),
+      unsetGlobalConfig: (sessionId, workspaceRoot, key, host) => (
+        perform('', 'unsetGlobalConfig', host === undefined ? [key] : [key, host])
+      ),
     }
-    /* Every write, door and navigation road refuses without sending anything: the readonly mount
-     * draws the affordances out, this is the floor that keeps a pressed leftover harmless. */
-    const writeNames = [
-      'say', 'write', 'addSpark', 'dropSpark', 'doneSpark',
+    for (const name of ['readConfig', 'readLineConfig', 'readNodeConfig', 'readPluginEvents']) {
+      port[name] = (sessionId, workspaceRoot, ...args) => callPort('panel_query', workspaceIdOf(workspaceRoot), name, args)
+    }
+    for (const name of ['readRoster', 'readRosterModels']) {
+      port[name] = (sessionId, workspaceRoot, ...args) => callPort('panel_query', '', name, args)
+    }
+    const projectActions = [
+      'say', 'addSpark', 'dropSpark', 'doneSpark',
       'setConfig', 'unsetConfig', 'setLineConfig', 'unsetLineConfig',
-      'setNodeConfig', 'unsetNodeConfig', 'setGlobalConfig', 'unsetGlobalConfig',
-      'applyGlobalPreset', 'resetGlobalConfig', 'backfillProjectPreset', 'dismissPluginEvent',
+      'setNodeConfig', 'unsetNodeConfig', 'backfillProjectPreset', 'dismissPluginEvent',
       'openNodeSession', 'advanceCycle', 'retryNode',
       'consultMigration', 'consultRoute', 'consultConduct', 'consultUnassigned', 'consultInit',
     ]
-    for (const name of writeNames) port[name] = refusedWrite
+    for (const name of projectActions) {
+      port[name] = (sessionId, workspaceRoot, ...args) => perform(workspaceIdOf(workspaceRoot), name, args)
+    }
+    const globalActions = ['setGlobalConfig', 'applyGlobalPreset', 'resetGlobalConfig', 'setRosterEntry', 'removeRosterEntry', 'setRosterPolicy']
+    for (const name of globalActions) {
+      port[name] = (sessionId, workspaceRoot, ...args) => perform('', name, args)
+    }
     return port
   }
 
@@ -409,8 +457,9 @@ function createRuntime(deps) {
     try {
       const data = await callTool('panel_projects', {})
       if (closed) return
-      items = itemList(data.items)
+      const items = itemList(data.items)
       workspaces.setItems(items)
+      prefs.load(data.prefs)
       deps.setStatus?.(null)
       handle = deps.mountPanel({
         container: deps.container,
@@ -419,9 +468,9 @@ function createRuntime(deps) {
         sessionId: sessionIdOf(items),
         prefs,
         workspaces,
-        includeGlobalSettings: false,
+        includeGlobalSettings: true,
         host: 'codex',
-        readonly: true,
+        readonly: false,
       })
     } catch (error) {
       // The handshake already succeeded. Retry only the project list, on demand.

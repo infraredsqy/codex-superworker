@@ -90,17 +90,20 @@ export async function resolveProject({ session, workspaceRoot, repoRoot }) {
   if (!association.ok) throw new DesktopDispatchError('workspace-association', association.reason)
   const projectRoot = realpathSync.native(repoRoot)
   const allowRoots = [resolve(workspaceRoot), resolve(repoRoot), projectRoot]
-  const matches = []
+  const candidates = []
   let cursor
   do {
     const page = await session.call('project/list', cursor ? { cursor } : {})
     for (const project of page.data) {
       const roots = projectRootsOf(project)
       const matchedRoot = allowRoots.find(allowed => roots.some(root => sameFilePath(root, allowed)))
-      if (matchedRoot !== undefined) matches.push({ project, matchedRoot })
+      if (matchedRoot !== undefined) candidates.push({ project, matchedRoot })
     }
     cursor = page.nextCursor
   } while (cursor)
+  // A worktree may also be listed as a desktop project in its own right.
+  const exact = candidates.filter(({ matchedRoot }) => sameFilePath(matchedRoot, workspaceRoot))
+  const matches = exact.length ? exact : candidates
   if (matches.length === 0) return { projectId: null, projectRoot, association }
   if (matches.length > 1) {
     throw new DesktopDispatchError(

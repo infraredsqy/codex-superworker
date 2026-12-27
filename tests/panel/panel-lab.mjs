@@ -12,8 +12,8 @@
  * the installer-written desktop binding names, and the panel's verified open path consumes it
  * unchanged. The EXP3 workspace is used read-only: the runner copies its `.superworker` ledger
  * into a lab workspace (临时副本) and digests the source before and after, so the read-only
- * reference can never be mutated. No model request is needed or made: every call is an ephemeral
- * `:read-only` thread's tool or resource round trip.
+ * reference can never be mutated. Panel tool and resource calls use ephemeral threads, with a
+ * `:read-only` global thread. The dispatch test uses the lab's loopback mock model.
  *
  * As a module it hands the rig to `tests/panel/real-cli-lab.test.mjs`. As a main it runs the
  * `--bridge` server the Python renderer (`tests/panel/render-panel.py`) drives over stdin/stdout
@@ -145,7 +145,8 @@ export async function startPanelLab({ exp3Source = defaultExp3Source() } = {}) {
       const cli = cliOf({ exe, env, cwd: workspace })
       cli('marketplace', 'add', pack.packed)
       const added = cli('add', PLUGIN_ID)
-      assert.equal(added.version, '0.1.5', 'the installed plugin reports the packed version')
+      const manifest = JSON.parse(readFileSync(join(pack.packed, 'plugin.json'), 'utf8'))
+      assert.equal(added.version, manifest.version, 'the installed plugin reports the packed version')
       assert.equal(typeof added.installedPath, 'string', 'the install names its path')
       assert.equal(isInside(codexHome, added.installedPath), true, 'the install stays inside the isolated CODEX_HOME')
       registered = { ...added, ms: Date.now() - started, root, exe }
@@ -195,8 +196,7 @@ export async function startPanelLab({ exp3Source = defaultExp3Source() } = {}) {
   const emptyAnswer = await callTool(globalThread.id, 'panel_projects', {})
   assert.notEqual(emptyAnswer.isError, true, `the empty listing is not an error: ${JSON.stringify(emptyAnswer.content)}`)
   const emptyProjects = emptyAnswer.structuredContent
-  assert.deepEqual(Object.keys(emptyProjects ?? {}), ['items', 'selectedRoot'])
-  assert.deepEqual(emptyProjects, { items: [], selectedRoot: null })
+  assert.deepEqual(emptyProjects, { items: [], selectedRoot: null, prefs: { disabledPlugins: [] } })
 
   // Two projects: the EXP3 copy root and a bare root, then one ephemeral chat thread per project.
   const projectIdA = await lab.createProject(session, 'Panel Exp3', lab.workspace)
