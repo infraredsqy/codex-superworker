@@ -5,7 +5,7 @@
  * Answers, from evidence only, where an install/launch problem lives and how to recover:
  *   入口可用 / 连接已建立 / 聊天可见 / 原生工具可用 are judged separately, each marked known or
  *   unknown, each with recovery advice. Basis: ⑥'s connection judgment (launcher/plugin-link)
- *   and ⑦'s compatibility conclusions (experiments/native-compat/RESULTS.md).
+ *   and the scoped runtime evidence in experiments/native-compat/P12.md.
  *
  * Red lines (enforced by construction): no daily service is started, no session or thread is
  * created, no quota is consumed, no configuration is written, no global scope is touched. The
@@ -21,7 +21,7 @@
  * Usage:
  *   node diagnostics/diagnose.mjs [--state-root <dir>] [--expect auto|shared|normal]
  *                                 [--json <out.json>] [--json-stdout]
- *                                 [--skip-connect] [--app-tools-dir <dir>]
+ *                                 [--skip-connect] [--app-tools-dir <dir>] [--thread-id <id>]
  *
  * Exit codes: 0 diagnosis completed (finding faults is success), 2 usage error, 1 internal error.
  */
@@ -37,7 +37,7 @@ import {
   STATE_LABELS, TESTED_VERSIONS, buildReport, checkResult, classifyConnection, classifyEntry,
   classifyNativeTools, classifyTurnScan, classifyVersion, classifyVisibility,
 } from './diagnose-lib.mjs'
-import { judgeConnectionLayer, probeInstallLayer } from './native-tools.mjs'
+import { probeInstallLayer, probeNativeConnection } from './native-tools.mjs'
 
 const CONNECT_TIMEOUT_MS = 6000
 const SESSION_TIMEOUT_MS = 8000
@@ -68,7 +68,7 @@ function materializeSample(name) {
 }
 
 function parseArgs(argv) {
-  const out = { stateRoot: null, expect: 'auto', json: null, jsonStdout: false, skipConnect: false, appToolsDir: null, sample: null, help: false }
+  const out = { stateRoot: null, expect: 'auto', json: null, jsonStdout: false, skipConnect: false, appToolsDir: null, threadId: null, sample: null, help: false }
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     const value = () => {
@@ -84,6 +84,10 @@ function parseArgs(argv) {
     else if (arg === '--json-stdout') out.jsonStdout = true
     else if (arg === '--skip-connect') out.skipConnect = true
     else if (arg === '--app-tools-dir' || arg.startsWith('--app-tools-dir=')) out.appToolsDir = resolve(value())
+    else if (arg === '--thread-id' || arg.startsWith('--thread-id=')) {
+      out.threadId = value()?.trim()
+      if (!out.threadId || out.threadId.startsWith('--')) throw new Error('--thread-id requires an existing chat ID')
+    }
     else if (arg === '--sample' || arg.startsWith('--sample=')) out.sample = value()
     else throw new Error(`unknown argument: ${arg}`)
   }
@@ -110,28 +114,26 @@ async function defaultStateRoot() {
  * The connection check reuses ⑥'s own judgment pieces in the same order openVerifiedDesktopClient
  * uses (pointer → record → state gate → per-client proxy dial → codexHome pin → same-launch
  * binding), but keeps each refusal granular so the diagnostic can name which evidence failed.
- * Returns the check answer plus the native-tools connection-layer answer gathered on the same
- * session (or the reason no session was joined), and — once the same-launch binding passed —
- * the ⑦ advisory turn-scan facts (`turnsRun`, null when no session was opened). The session —
- * when one was opened — is closed by this function on every path.
+ * After binding, returns the advisory turn snapshot and the optional scoped native-tool status
+ * from the same client. The client is closed on every path.
  */
-async function runConnectionCheck({ pointer, record: loaded, stateRoot, expectation, skipConnect }) {
+async function runConnectionCheck({ pointer, record: loaded, expectation, skipConnect, threadId }) {
   if (skipConnect) {
-    return { result: classifyConnection({ skipped: true, reason: '--skip-connect (offline mode)' }), statusAnswer: { error: 'skipped: --skip-connect' }, turnsRun: null }
+    return { result: classifyConnection({ skipped: true, reason: '--skip-connect (offline mode)' }) }
   }
   if (!pointer.ok) {
-    return { result: classifyConnection({ stage: 'record', code: pointer.code, reason: pointer.reason, expectation }), statusAnswer: { error: `skipped: no verified launch record (${pointer.code})` }, turnsRun: null }
+    return { result: classifyConnection({ stage: 'record', code: pointer.code, reason: pointer.reason, expectation }) }
   }
   if (!loaded.ok) {
-    return { result: classifyConnection({ stage: 'record', code: loaded.code, reason: loaded.reason }), statusAnswer: { error: `skipped: no verified launch record (${loaded.code})` }, turnsRun: null }
+    return { result: classifyConnection({ stage: 'record', code: loaded.code, reason: loaded.reason }) }
   }
   const gate = dispatchAvailability(loaded.record)
   if (!gate.allowed) {
-    return { result: classifyConnection({ stage: 'gate', code: gate.code, reason: gate.reason ?? '' }), statusAnswer: { error: `skipped: launch state ${gate.code}` }, turnsRun: null }
+    return { result: classifyConnection({ stage: 'gate', code: gate.code, reason: gate.reason ?? '' }) }
   }
   const exe = loaded.record.service?.exe
   if (typeof exe !== 'string' || exe === '') {
-    return { result: classifyConnection({ stage: 'gate', code: 'exe', reason: 'the launch record carries no service executable' }), statusAnswer: { error: 'skipped: no recorded service executable' }, turnsRun: null }
+    return { result: classifyConnection({ stage: 'gate', code: 'exe', reason: 'the launch record carries no service executable' }) }
   }
   const startedAt = Date.now()
   let transport = null
@@ -142,7 +144,7 @@ async function runConnectionCheck({ pointer, record: loaded, stateRoot, expectat
       transport,
       clientName: 'sw-diagnostics',
       expectedCodexHome: loaded.record.codexHome,
-      grants: ['mcpServerStatus/list'],
+      grants: threadId === null ? [] : ['mcpServerStatus/list'],
       timeoutMs: SESSION_TIMEOUT_MS,
     })
   } catch (error) {
@@ -153,29 +155,21 @@ async function runConnectionCheck({ pointer, record: loaded, stateRoot, expectat
     if (error instanceof AppServerError && error.appServerCode === 'codex-home-mismatch') {
       // The captured group already carries its JSON quoting from the refusal message itself.
       const answered = /codexHome ("(?:[^"\\]|\\.)*")/.exec(error.message)?.[1] ?? '(unreadable)'
-      return { result: classifyConnection({ stage: 'handshake', answeredHome: answered }), statusAnswer: { error: 'skipped: the connection was refused (codexHome mismatch)' }, turnsRun: null }
+      return { result: classifyConnection({ stage: 'handshake', answeredHome: answered }) }
     }
-    return { result: classifyConnection({ stage: 'dial', error: error instanceof Error ? error.message : String(error) }), statusAnswer: { error: `skipped: the endpoint did not accept a connection (${error instanceof Error ? error.message : String(error)})` }, turnsRun: null }
+    return { result: classifyConnection({ stage: 'dial', error: error instanceof Error ? error.message : String(error) }) }
   }
   try {
     const binding = await verifySameLaunch({ session, record: loaded.record })
     if (!binding.ok) {
-      return { result: classifyConnection({ stage: 'bind', code: binding.code, reason: binding.reason }), statusAnswer: { error: `skipped: the same-launch binding refused (${binding.code})` }, turnsRun: null }
+      return { result: classifyConnection({ stage: 'bind', code: binding.code, reason: binding.reason }) }
     }
-    let statusAnswer
-    try {
-      statusAnswer = { answer: await session.call('mcpServerStatus/list', {}, { timeoutMs: SESSION_TIMEOUT_MS }) }
-    } catch (error) {
-      statusAnswer = { error: error instanceof Error ? error.message : String(error) }
-    }
+    const result = classifyConnection({ stage: 'established', servicePid: binding.pid, latencyMs: Date.now() - startedAt })
+    const nativeConnection = await probeNativeConnection(session, { threadId, timeoutMs: SESSION_TIMEOUT_MS })
     // Advisory turn-activity snapshot on the verified connection — one read-only thread/list +
     // thread/read snapshot (scanTurns); never creates, resumes, claims, approves, or interrupts.
     const turnsRun = await scanTurns(session)
-    return {
-      result: classifyConnection({ stage: 'established', servicePid: binding.pid, latencyMs: Date.now() - startedAt }),
-      statusAnswer,
-      turnsRun,
-    }
+    return { result, nativeConnection, turnsRun }
   } finally {
     try { session?.close() } catch { /* already gone */ }
     try { transport?.close() } catch { /* already gone */ }
@@ -272,14 +266,19 @@ async function diagnose(options) {
     })
   }
 
-  const connectionRun = await runConnectionCheck({ pointer, record: loaded, stateRoot, expectation: options.expect, skipConnect: options.skipConnect })
+  const connectionRun = await runConnectionCheck({
+    pointer, record: loaded, expectation: options.expect, skipConnect: options.skipConnect, threadId: options.threadId,
+  })
   const connection = connectionRun.result
   const turns = classifyTurnScan(connectionRun.turnsRun ?? null)
 
   const visibility = classifyVisibility()
 
   const installProbe = probeInstallLayer(options.appToolsDir)
-  const connectionLayer = judgeConnectionLayer(connectionRun.statusAnswer)
+  const connectionLayer = connectionRun.nativeConnection ?? {
+    state: 'unknown',
+    reason: `native MCP status was not queried: ${connection.detail}`,
+  }
   const nativeTools = classifyNativeTools({ install: installProbe.verdict, connection: connectionLayer, installProbe })
 
   const report = buildReport({
@@ -298,10 +297,10 @@ async function diagnose(options) {
 function versionBandNotes({ installProbe, version }) {
   const notes = []
   if (version.status === 'version-drift') {
-    notes.push(`⑦ 复测触发器：服务版本已离开启动记录；实测判据绑定 codex-cli ${TESTED_VERSIONS.codexCli}，任一版本变化需整套复测（experiments/native-compat/RESULTS.md）。`)
+    notes.push(`服务版本与启动记录不同。兼容性验证使用 codex-cli ${TESTED_VERSIONS.codexCli}，版本变化后请按安装指南重新核验兼容性。`)
   }
   if (installProbe.resolved.version !== null && installProbe.versionBand.matches === false) {
-    notes.push(`⑦ 复测触发器：codex-app-tools 缓存版本 ${installProbe.resolved.version} 不是实测带 ${installProbe.versionBand.tested}。`)
+    notes.push(`本机 codex-app-tools 缓存版本为 ${installProbe.resolved.version}，兼容性验证使用 ${installProbe.versionBand.tested}。版本变化后请按安装指南重新核验兼容性。`)
   }
   return notes
 }
@@ -338,13 +337,15 @@ async function main(argv = process.argv.slice(2)) {
     options = parseArgs(argv)
   } catch (error) {
     console.error(`[diagnostics] ${error instanceof Error ? error.message : String(error)}`)
-    console.error('usage: node diagnostics/diagnose.mjs [--state-root <dir>] [--expect auto|shared|normal] [--json <out.json>] [--json-stdout] [--skip-connect] [--app-tools-dir <dir>] [--sample win32|darwin|linux]')
+    console.error('usage: node diagnostics/diagnose.mjs [--state-root <dir>] [--expect auto|shared|normal] [--json <out.json>] [--json-stdout] [--skip-connect] [--thread-id <id>] [--app-tools-dir <dir>] [--sample win32|darwin|linux]')
     return 2
   }
   if (options.help) {
     console.log('usage: node diagnostics/diagnose.mjs [--state-root <dir>] [--expect auto|shared|normal]')
     console.log('                                     [--json <out.json>] [--json-stdout] [--skip-connect]')
-    console.log('                                     [--app-tools-dir <dir>] [--sample win32|darwin|linux]')
+    console.log('                                     [--thread-id <id>] [--app-tools-dir <dir>]')
+    console.log('                                     [--sample win32|darwin|linux]')
+    console.log('--thread-id scopes native-tool status to codex_app in the specified existing shared chat.')
     console.log('read-only diagnosis of the shared desktop launch: entry / connection / visibility / native')
     console.log('tools are judged separately, plus an advisory turn scan (read-only snapshot; never')
     console.log('creates, resumes, claims, approves, or interrupts a turn); no service is started, no')

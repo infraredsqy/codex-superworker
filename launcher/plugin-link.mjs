@@ -5,8 +5,8 @@
  *
  * It reuses the existing desktop session library only (transport/session/dispatch); no new
  * node operations are introduced here. Every refusal carries its reason:
- * - no protected launch record at all → the shared entry was never opened (the normal entry
- *   keeps planning and DSH; this layer never forwards anywhere)
+ * - no protected launch record → the shared entry is not open. The normal entry supports
+ *   planning and dispatch to DSH and Antigravity. This layer never forwards anywhere.
  * - a stale pointer or record (launch dir gone) → the desktop was closed; reopen it
  * - record state `starting` / `desktop-lost` / `faulted` / `draining` → dispatch paused or
  *   stopped; `faulted` and `draining` mean the desktop must be reopened
@@ -71,7 +71,7 @@ export function readLaunchPointer({ stateRoot }) {
   const pointerPath = join(resolve(stateRoot), POINTER_NAME)
   let text
   try { text = readFileSync(pointerPath, 'utf8') } catch {
-    return { ok: false, code: 'no-launcher', reason: 'no shared desktop launch is recorded — open the shared desktop entry first (the normal entry keeps planning and DSH; nothing is auto-forwarded)' }
+    return { ok: false, code: 'no-launcher', reason: 'no shared desktop launch is recorded — open SuperWorker Desktop for Codex dispatch and the panel. The normal entry supports planning and dispatch to DSH and Antigravity. Nothing is auto-forwarded.' }
   }
   let pointer
   try {
@@ -194,7 +194,7 @@ export function readDesktopBinding(path = new URL('../mcp/desktop-binding.json',
       return { ok: true, binding }
     }
   } catch { /* ordinary entry or incomplete installation */ }
-  return { ok: false, code: 'not-installed', reason: 'no valid SuperWorker installation binding; install the plugin and use the shared desktop entry. Planning and DSH remain available' }
+  return { ok: false, code: 'not-installed', reason: 'no valid SuperWorker installation binding. Install the plugin and use the shared desktop entry. Planning and dispatch to DSH and Antigravity remain available.' }
 }
 
 const changed = () => ({

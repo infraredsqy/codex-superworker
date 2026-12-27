@@ -8,8 +8,7 @@
  * can prove a GUI rendered, so only the user on the machine can confirm it.
  *
  * Basis: ⑥'s connection judgment (launcher/plugin-link.mjs refusal codes and the launch-record
- * gate) and ⑦'s compatibility conclusions (experiments/native-compat/RESULTS.md — the three-layer
- * codex_app criteria, the approver-strand criterion and the version-bound retest trigger). Both
+ * gate) and the compatibility experiments (experiments/native-compat/RESULTS.md and P12.md). Both
  * are read-only facts; this module never starts a service, never creates a session, never touches
  * configuration. ⑦'s turn-scan reading (advisory snapshot) is carried *inside* this fixed
  * vocabulary — never as a tenth state. A single `inProgress` snapshot only proves an active turn
@@ -69,13 +68,13 @@ export function versionCore(text) {
 
 const ADVICE = Object.freeze({
   'missing-dependency': '安装或修复 Codex CLI（走安装入口，诊断本身不改任何配置），或用 SW_CODEX_EXE 明确指向可执行文件；修复后重开共享桌面入口。',
-  'version-drift': '重开共享桌面入口：重新启动会用当前版本创建新服务与新记录；版本已离开 ⑦ 实测带时，兼容性判据需整套复测后再下结论。',
-  'normal-entry': '这不是故障：普通入口保留规划与 DSH 能力。需要桌面派单时，从共享入口打开一次桌面。',
+  'version-drift': '重开共享桌面入口，用当前版本创建新服务与新记录。版本变化后请按安装指南重新核验兼容性。',
+  'normal-entry': '普通入口可以规划任务并向 DSH 和 Antigravity 派单。需要面板或向 Codex 派单时，请在任务结束后完全退出，再从 SuperWorker Desktop 启动。',
   'desktop-not-open': '从共享入口打开桌面（一次启动创建一个专属服务）；打开后重跑诊断。',
   'stale-launch': '记录属于已结束的旧启动：重开共享桌面入口建立新启动；旧记录与旧确认一律作废，不会被自动接管。',
   'identity-mismatch': '连接上的服务身份与记录不符：不得在该连接上派发。重开共享桌面入口，让记录、服务与连接三方重新一致。',
   'shared-service-available': '无需恢复：连接已建立且身份三方一致，可以派单。聊天可见性仍需用户在现场确认（探针无法证明 GUI 渲染）。',
-  'native-tools-limited': '按 ⑦ 判据当前连接不承载桌面原生工具：需要 codex_app 能力时使用普通入口；缺安装件时先用 ⑦ 的复跑命令核对缓存。',
+  'native-tools-limited': '该共享聊天的 codex_app 当前受限。需要桌面原生工具时请使用普通入口。',
   unverified: '证据不足，无法下结论：补齐前提后重跑；涉及界面显示的，由用户现场确认，探针绝不代替用户确认。',
 })
 
@@ -84,8 +83,8 @@ const ADVICE = Object.freeze({
  * overclaim (m1): an entry-only answer never proves the connection, and a desktop-lost answer
  * means dispatch is paused — "可以派单" would contradict the evidence.
  */
-const ENTRY_ONLY_ADVICE = '记录在位（⑥ 实例判定通过）；连接面另测：连接是否建立由 connection 检查单独判定，聊天可见仍需用户现场确认。'
-const DESKTOP_LOST_ADVICE = '同一桌面重连前派发暂停（⑥ desktop-lost 态明令暂停派发）：等同一桌面重连，或重开共享桌面入口；恢复派发前重跑诊断确认。'
+const ENTRY_ONLY_ADVICE = '启动记录在位。连接是否建立由 connection 检查单独判定，聊天可见仍需用户现场确认。'
+const DESKTOP_LOST_ADVICE = '派发暂停。等同一桌面重连，或重开共享桌面入口。恢复派发前重跑诊断确认。'
 const VERSION_ONLY_ADVICE = '版本核对通过；连接是否建立由 connection 检查单独判定，聊天可见仍需用户现场确认。'
 
 /** One recovery-advice line per state code. */
@@ -136,7 +135,7 @@ export function classifyEntry({ pointerCode, recordCode = null, availabilityCode
     // record store, neither is a fault verdict.
     return expectation === 'shared'
       ? checkResult('desktop-not-open', { detail: 'no shared desktop launch is recorded (no current-launch pointer); the shared entry is not open now', evidence })
-      : checkResult('normal-entry', { detail: 'no shared desktop launch is recorded; the normal entry keeps planning and DSH (the shared entry is simply not open)', evidence })
+      : checkResult('normal-entry', { detail: 'no shared desktop launch is recorded. The normal entry supports planning and dispatch to DSH and Antigravity.', evidence })
   }
   if (pointerCode === 'corrupt') {
     return checkResult('stale-launch', { detail: 'the launch pointer is unreadable/corrupt; the recorded launch cannot be claimed', evidence })
@@ -149,10 +148,10 @@ export function classifyEntry({ pointerCode, recordCode = null, availabilityCode
   }
   if (availabilityCode === 'open') {
     const desktopOnline = launcherAlive === true && evidence.desktopPidRecorded
-      ? 'yes (launcher process alive and a validated desktop pid is recorded; per the ⑥ instance judgment)'
+      ? 'yes (launcher process alive and a validated desktop pid is recorded)'
       : 'unknown'
     evidence.desktopOnline = desktopOnline
-    return checkResult('shared-service-available', { detail: 'the recorded launch is open per the protected record (⑥ instance judgment); connection re-verification is a separate check', advice: ENTRY_ONLY_ADVICE, evidence })
+    return checkResult('shared-service-available', { detail: 'the launch record shows the shared entry is open. See the connection check for live verification.', advice: ENTRY_ONLY_ADVICE, evidence })
   }
   if (availabilityCode === 'desktop-lost') {
     evidence.desktopOnline = launcherAlive === true ? 'no (the desktop connection dropped; the same desktop may reconnect)' : 'unknown'
@@ -197,9 +196,9 @@ export function classifyVersion({ recordedVersion = null, currentVersion = null,
   if (currentCore !== TESTED_VERSIONS.codexCli) {
     // Known and matching the record — but outside the band ⑦'s criteria were proven on. The
     // check passes; the out-of-band fact rides along as the detail line.
-    return checkResult('shared-service-available', { detail: `version matches the recorded launch (${currentCore}); it is outside the version band ⑦'s criteria were proven on — retest trigger`, advice: VERSION_ONLY_ADVICE, evidence })
+    return checkResult('shared-service-available', { detail: `version matches the recorded launch (${currentCore}). Compatibility retest trigger: the tested version is ${TESTED_VERSIONS.codexCli}.`, advice: VERSION_ONLY_ADVICE, evidence })
   }
-  return checkResult('shared-service-available', { detail: `version matches the recorded launch and the ⑦ tested band (${currentCore})`, advice: VERSION_ONLY_ADVICE, evidence })
+  return checkResult('shared-service-available', { detail: `version matches the recorded launch and the tested band (${currentCore})`, advice: VERSION_ONLY_ADVICE, evidence })
 }
 
 /* ----------------------------------------------------- connection check (连接已建立) */
@@ -466,58 +465,32 @@ export function classifyVisibility() {
 /* --------------------------------------------- native tools check (原生工具受限) */
 
 /**
- * ⑦'s three-layer codex_app judgment (RESULTS.md §判据): "available" needs install present AND
- * the codex_app entry connected on the current connection AND a tool listed+called on a thread.
- * The diagnostic never creates threads, so the third layer can never be proven here — per ⑦,
- * missing any layer reports *unavailable* (受限), never available. The reason line distinguishes
- * 缺安装件 (install layer fails) from 缺桌面绑定 / 共享形态不承载 (connection layer not proven).
- * `facts` = { install: {state, reason, version?}, connection: {state, reason, entries?} } with
- * ⑦ three-state layer values 'verified' | 'unavailable' | 'unknown'.
+ * A definitive negative requires the scoped thread runtime. Cache facts and tool counts can
+ * inform the report independently. The diagnostic does not exercise a real invocation.
  */
 export function classifyNativeTools({ install, connection, installProbe = null }) {
+  const toolCount = connection.entries?.[0]?.toolCount ?? null
+  const listing = toolCount === null
+    ? { state: 'unknown', reason: 'no tool catalog was verified' }
+    : { state: 'verified', toolCount, reason: `the status reply listed ${toolCount} tool(s)` }
+  const invocation = { state: 'unknown', reason: 'read-only diagnosis does not invoke codex_app tools' }
   const layers = {
     install: { ...install },
     connection: { ...connection },
-    // The invocation layer is structurally out of reach for a read-only diagnostic (⑦ layer 4
-    // needs the desktop process tree and a dispatch thread this tool must never create).
-    invocation: { state: 'unknown', reason: 'a read-only diagnostic never creates a dispatch thread, so a tool invocation cannot be proven here (⑦ keeps this layer out of reach for isolated probes)' },
+    listing,
+    invocation,
   }
   const evidence = { layers, ...(installProbe === null ? {} : { installProbe: { root: installProbe.resolved.root, version: installProbe.resolved.version, versionBand: installProbe.versionBand } }) }
-  if (install.state === 'unavailable') {
+  if (connection.state === 'unavailable') {
     return checkResult('native-tools-limited', {
-      detail: `缺安装件: ${install.reason} — install-layer evidence per ⑦`,
+      detail: `${connection.reason}. ${listing.reason}.`,
       evidence,
     })
   }
-  if (install.state === 'unknown') {
-    return checkResult('native-tools-limited', {
-      detail: `install layer could not be read: ${install.reason}`,
-      evidence,
-    })
-  }
-  if (connection.state === 'verified') {
-    const entries = Array.isArray(connection.entries) ? connection.entries : []
-    const codexApp = entries.find((entry) => entry?.name === 'codex_app')
-    if (codexApp === undefined) {
-      return checkResult('native-tools-limited', {
-        detail: '该版本共享连接不承载桌面原生工具，普通入口保留此能力（codex_app absent from the connection status; the expected shared-mode reading per ⑦）',
-        evidence,
-      })
-    }
-    // Even a present entry is not "available" without the thread-level listing+call layer:
-    // ⑦ is fail-closed on purpose. ⑦'s criterion #1 also demands runtimeStatus='connected' on
-    // the connection layer: a present-but-not-connected entry leaves that layer unmet, and the
-    // detail must say so instead of reading the entry as if only the third layer were missing.
-    const connected = codexApp.runtimeStatus === 'connected'
-    return checkResult('native-tools-limited', {
-      detail: connected
-        ? `codex_app appears on the connection (${JSON.stringify(codexApp.runtimeStatus)}) but the thread-level listing+invocation layer cannot be proven without creating a dispatch thread, which a diagnostic must never do; per ⑦ any missing layer reports unavailable`
-        : `codex_app appears on the connection but the ⑦ connection layer is unmet (连接层未满足: runtimeStatus=${JSON.stringify(codexApp.runtimeStatus ?? null)}, criterion #1 requires 'connected'); and the thread-level listing+invocation layer cannot be proven without creating a dispatch thread, which a diagnostic must never do; per ⑦ any missing layer reports unavailable`,
-      evidence,
-    })
-  }
-  return checkResult('native-tools-limited', {
-    detail: `缺桌面绑定/连接层未证实: ${connection.reason} — per ⑦, a criterion layer that cannot be proven reports unavailable, not available`,
+  return checkResult('unverified', {
+    known: false,
+    detail: `${connection.reason}. ${listing.reason}. ${invocation.reason}.`,
+    advice: '如需检查运行状态，可在已有共享连接上用 --thread-id 指定当前已加载的聊天。实际调用情况请在原聊天核对。',
     evidence,
   })
 }
@@ -537,10 +510,8 @@ const OVERALL_PRIORITY = Object.freeze([
 ])
 
 /**
- * One overall verdict from the per-check answers. ⑦ wording makes the absent codex_app entry the
- * normal shared-mode reading, not a fault — the limitation stays visible as its own check and
- * ranks below both the service verdict and the plain normal-entry answer (a machine that never
- * opened the shared entry is not "broken native tools").
+ * One overall verdict from the per-check answers. Native-tool limitations rank below the
+ * shared service and normal-entry verdicts because they describe a single tool in a chat.
  */
 export function summarize(checks) {
   const values = Object.values(checks).filter(isKnown)
@@ -584,7 +555,7 @@ export function buildReport({ stateRoot, expectation, platform, checks, startedA
     notes: [
       'read-only diagnosis: no daily service was started, no session or thread created, no quota consumed, no configuration changed',
       'turn scan (advisory): one read-only thread/list + thread/read snapshot; a single inProgress snapshot cannot distinguish running, awaiting approval, or stalled turns — never creates, resumes, claims, approves, or interrupts a turn',
-      'basis: ⑥ connection judgment (launcher/plugin-link) + ⑦ compatibility conclusions (experiments/native-compat/RESULTS.md)',
+      'native tool status is checked only for a specified existing shared chat. The diagnostic does not invoke tools.',
     ],
   }
 }

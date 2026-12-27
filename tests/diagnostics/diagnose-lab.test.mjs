@@ -9,7 +9,7 @@
  * - 错误身份: a record pinning the wrong codexHome / wrong service pid is refused (identity).
  * - 升级漂移: a record whose version no longer matches the executable refuses (version drift).
  * - 旧连接: a record whose service has been stopped dials into a stale-launch answer.
- * - 原生能力受限: on a real shared connection the native-tools check stays limited (⑦ fail-closed).
+ * - 原生能力: the default run skips MCP status; an explicitly scoped check reports the chat's disabled fixture.
  * - 宿主互不影响: diagnosing host A never changes host B's answers, records or processes.
  *
  *   SW_CODEX_EXE=<codex.exe> node --test --test-force-exit tests/diagnostics/diagnose-lab.test.mjs
@@ -64,6 +64,9 @@ function writeHome(codexHome, mockPort) {
     'request_max_retries = 0',
     'stream_max_retries = 0',
     'requires_openai_auth = false',
+    '[mcp_servers.codex_app]',
+    'command = "__disabled_diagnostic_fixture__"',
+    'enabled = false',
     '',
   ].join('\n'), 'utf8')
 }
@@ -157,7 +160,7 @@ async function runDiagnose(args) {
 }
 
 async function diagnoseTo(stateRoot, jsonPath, extraArgs = []) {
-  const run = await runDiagnose(['--state-root', stateRoot, '--json', jsonPath, ...extraArgs])
+  const run = await runDiagnose(['--state-root', stateRoot, '--app-tools-dir', join(stateRoot, 'no-app-tools-cache'), '--json', jsonPath, ...extraArgs])
   assert.equal(run.code, 0, run.stderr)
   return JSON.parse(readFileSync(jsonPath, 'utf8'))
 }
@@ -177,7 +180,7 @@ async function assertStillAnswers(service, what) {
   transport.close()
 }
 
-test('diagnostic vs isolated real services: connect, wrong identity, drift, stale, native limit, host independence', { timeout: 120000 }, async () => {
+test('diagnostic vs isolated real services: connect, wrong identity, drift, stale, default native check, host independence', { timeout: 120000 }, async () => {
   const root = makeLabRoot('lab')
   let hostA = null
   let hostB = null
@@ -203,7 +206,7 @@ test('diagnostic vs isolated real services: connect, wrong identity, drift, stal
       wrongPid: () => writeRecordAt({ stateRoot, name: 'wrongpid', sockPath: hostA.sockPath, codexHome: hostA.codexHome, exe: hostA.exe, version: hostA.version, pid: hostB.pid }),
     }
 
-    // -- 真实连接: the correct record connects and binds; visibility stays unknown; native tools stay limited.
+    // The correct record connects and binds, but the native tool check needs an explicit chat.
     facts.good()
     const good = await diagnoseTo(stateRoot, jsonPath('good-diagnosis'), ['--expect', 'shared'])
     assert.equal(good.overall.status, 'shared-service-available')
@@ -211,8 +214,9 @@ test('diagnostic vs isolated real services: connect, wrong identity, drift, stal
     assert.equal(good.checks.connection.evidence.servicePid, hostA.pid, 'server/diagnostics answered the recorded service pid')
     assert.equal(good.coverage.realConnection, true, 'a real connection is claimed only here, where it happened')
     assert.equal(good.checks.visibility.status, 'unverified', 'chat visibility is never claimed by a probe')
-    assert.equal(good.checks.nativeTools.status, 'native-tools-limited', '⑦ fail-closed holds on the real connection too')
-    assert.equal(good.checks.nativeTools.evidence.layers.install.state, 'verified', 'the install layer is read-only evidence from this machine')
+    assert.equal(good.checks.nativeTools.status, 'unverified')
+    assert.match(good.checks.nativeTools.detail, /no existing chat ID supplied/)
+    assert.equal(good.checks.nativeTools.evidence.layers.install.state, 'unavailable', 'the lab only checks its own cache path')
     assert.equal(good.checks.entry.status, 'shared-service-available')
     assert.equal(good.checks.entry.evidence.launcherAlive, true, 'this test process is the recorded launcher pid')
     // ⑦ criterion #3's advisory scan ran on the real connection and read the empty service
@@ -344,12 +348,19 @@ test('diagnostic vs active inProgress turn: stays shared-service-available with 
     await Promise.race([requestHit, sleep(5000)])
 
     const jsonPath = join(root, 'active-diagnosis.json')
-    const run = await runDiagnose(['--state-root', stateRoot, '--expect', 'shared', '--json', jsonPath])
+    const run = await runDiagnose([
+      '--state-root', stateRoot, '--expect', 'shared', '--thread-id', threadId,
+      '--app-tools-dir', join(stateRoot, 'no-app-tools-cache'), '--json', jsonPath,
+    ])
     assert.equal(run.code, 0, run.stderr)
     const report = JSON.parse(readFileSync(jsonPath, 'utf8'))
 
     assert.equal(report.overall.status, 'shared-service-available', 'single inProgress must not promote overall to identity-mismatch')
     assert.equal(report.checks.connection.status, 'shared-service-available')
+    assert.equal(report.checks.nativeTools.status, 'native-tools-limited')
+    assert.equal(report.checks.nativeTools.evidence.layers.connection.threadId, threadId)
+    assert.equal(report.checks.nativeTools.evidence.layers.connection.entries[0].runtimeStatus, 'disabled')
+    assert.equal(report.checks.nativeTools.evidence.layers.invocation.state, 'unknown')
     assert.equal(report.checks.turns.status, 'unverified')
     assert.equal(report.checks.turns.known, false)
     assert.equal(report.checks.turns.evidence.classification.kind, 'insufficient-evidence')

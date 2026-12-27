@@ -17,7 +17,7 @@ import {
   STATE_CODES, STATE_LABELS, TESTED_VERSIONS, adviceFor, buildReport, checkResult, classifyConnection,
   classifyEntry, classifyNativeTools, classifyTurnScan, classifyVersion, classifyVisibility, summarize, unknownResult, versionCore,
 } from '../../diagnostics/diagnose-lib.mjs'
-import { judgeConnectionLayer, probeInstallLayer, resolveAppToolsDir } from '../../diagnostics/native-tools.mjs'
+import { probeInstallLayer, probeNativeConnection, resolveAppToolsDir } from '../../diagnostics/native-tools.mjs'
 import { initialLaunchRecord, probeExeVersion, serializeRecord } from '../../launcher/platforms/common.mjs'
 import { POINTER_NAME, RECORD_NAME } from '../../launcher/desktop-launcher.mjs'
 
@@ -47,7 +47,8 @@ function writeLaunch({ root, state, version = probeExeVersion(process.execPath),
 }
 
 async function runCli(args) {
-  const child = spawn(process.execPath, [DIAGNOSE_CLI, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+  const appToolsDir = join(import.meta.dirname, 'no-app-tools-cache')
+  const child = spawn(process.execPath, [DIAGNOSE_CLI, '--app-tools-dir', appToolsDir, ...args], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   let stdout = ''
   let stderr = ''
   child.stdout.on('data', (chunk) => { stdout += chunk })
@@ -116,7 +117,7 @@ test('honesty: unknown answers are unverified and name what is missing; visibili
 test('entry classification: expectation splits normal-entry vs desktop-not-open; stale/faulted are old launches', () => {
   const none = classifyEntry({ pointerCode: 'no-launcher', expectation: 'auto' })
   assert.equal(none.status, 'normal-entry')
-  assert.match(none.detail, /normal entry keeps planning and DSH/)
+  assert.match(none.detail, /normal entry.*planning.*DSH.*Antigravity/)
   const expected = classifyEntry({ pointerCode: 'no-launcher', expectation: 'shared' })
   assert.equal(expected.status, 'desktop-not-open')
   assert.equal(classifyEntry({ pointerCode: 'corrupt' }).status, 'stale-launch')
@@ -195,50 +196,73 @@ test('connection classification maps ⑥ refusal codes; dial/handshake/bind fail
   assert.equal(established.evidence.servicePid, 4242)
 })
 
-test('native tools: ⑦ fail-closed — every unproven layer keeps the verdict limited, never available', () => {
-  const missingInstall = classifyNativeTools({ install: { state: 'unavailable', reason: 'no cache dir' }, connection: { state: 'verified', reason: 'answered', entries: [] } })
-  assert.equal(missingInstall.status, 'native-tools-limited')
-  assert.match(missingInstall.detail, /缺安装件/)
+const NATIVE_SCOPE = { threadId: 'existing-chat', serverName: 'codex_app', detail: 'toolsAndAuthOnly' }
+const NATIVE_INSTALL = { state: 'unavailable', reason: 'no cache dir' }
 
-  const absentEntry = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'verified', reason: 'answered', entries: [{ name: 'other', runtimeStatus: 'connected' }] } })
-  assert.equal(absentEntry.status, 'native-tools-limited')
-  assert.match(absentEntry.detail, /不承载桌面原生工具/, 'the ⑦ shared-mode wording is kept verbatim')
-
-  const presentButUnproven = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'verified', reason: 'answered', entries: [{ name: 'codex_app', runtimeStatus: 'connected' }] } })
-  assert.equal(presentButUnproven.status, 'native-tools-limited', 'even a connected entry stays limited without the thread-level proof')
-  assert.equal(presentButUnproven.evidence.layers.invocation.state, 'unknown')
-
-  const unknownConnection = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'unknown', reason: 'needs a thread' } })
-  assert.equal(unknownConnection.status, 'native-tools-limited')
-  assert.match(unknownConnection.detail, /缺桌面绑定/)
-
-  // The layer composition contract of judgeConnectionLayer (⑦ shapes in, three states out).
-  const judged = judgeConnectionLayer({ answer: { data: [{ name: 'codex_app', runtimeStatus: 'connected' }] } })
-  assert.equal(judged.state, 'verified')
-  assert.equal(judged.entries[0].name, 'codex_app')
-  const refused = judgeConnectionLayer({ error: 'requires a thread' })
-  assert.equal(refused.state, 'unknown')
-  const skipped = judgeConnectionLayer({ error: 'skipped: no verified launch record (no-launcher)' })
-  assert.equal(skipped.state, 'unknown')
-  assert.match(skipped.reason, /was not asked/, 'a skipped connection never initiated the status call')
-  assert.match(skipped.reason, /skipped: no verified launch record/, 'the skipped reason is carried verbatim')
-  assert.doesNotMatch(skipped.reason, /dispatch thread/, 'the dispatch-thread speculation stays out of the never-asked case')
-  assert.match(judgeConnectionLayer({ error: 'the session closed mid-call' }).reason, /dispatch thread/, 'only a real call failure keeps the speculation')
+test('native tools: no thread ID means no discovery even when the cache is missing', async () => {
+  const session = { call: () => assert.fail('unexpected status probe without a thread ID') }
+  const connection = await probeNativeConnection(session, { threadId: null, timeoutMs: 8000 })
+  const result = classifyNativeTools({ install: NATIVE_INSTALL, connection })
+  assert.equal(result.status, 'unverified')
+  assert.equal(result.known, false)
+  assert.match(result.detail, /--thread-id/)
+  assert.equal(result.evidence.layers.install.state, 'unavailable')
 })
 
-test('native tools (m2): a codex_app entry without runtimeStatus=connected names the unmet connection layer', () => {
-  const facts = { install: { state: 'verified', reason: 'cache ok' }, connection: { state: 'verified', reason: 'answered' } }
-  const failed = classifyNativeTools({ ...facts, connection: { ...facts.connection, entries: [{ name: 'codex_app', runtimeStatus: 'failed' }] } })
-  assert.equal(failed.status, 'native-tools-limited', 'still fail-closed')
-  assert.match(failed.detail, /连接层未满足/)
-  assert.match(failed.detail, /"failed"/)
-  assert.match(failed.detail, /criterion #1/, '⑦ criterion #1 is the named rule')
+test('native tools: scoped pagination, explicit limitations, and catalog evidence independent of calls', async () => {
+  for (const runtimeStatus of ['disabled', 'failed', 'connected']) {
+    const toolCatalog = runtimeStatus === 'connected' ? { read_chat: { description: 'do not include this' } } : {}
+    const replies = [
+      { data: [], nextCursor: 'next' },
+      { data: [{ name: 'codex_app', runtimeStatus, tools: toolCatalog }], nextCursor: null },
+    ]
+    const requests = []
+    const session = { async call(method, params) { requests.push({ method, params }); return replies.shift() } }
+    const connection = await probeNativeConnection(session, { ...NATIVE_SCOPE, timeoutMs: 8000 })
+    assert.deepEqual(requests, [
+      { method: 'mcpServerStatus/list', params: NATIVE_SCOPE },
+      { method: 'mcpServerStatus/list', params: { ...NATIVE_SCOPE, cursor: 'next' } },
+    ])
 
-  const unreadable = classifyNativeTools({ ...facts, connection: { ...facts.connection, entries: [{ name: 'codex_app' }] } })
-  assert.match(unreadable.detail, /连接层未满足/, 'a missing runtimeStatus is not silently read as satisfied')
+    const result = classifyNativeTools({ install: NATIVE_INSTALL, connection })
+    assert.equal(result.status, runtimeStatus === 'connected' ? 'unverified' : 'native-tools-limited')
+    assert.equal(result.known, runtimeStatus !== 'connected')
+    assert.match(result.detail, new RegExp(runtimeStatus))
+    assert.equal(result.evidence.layers.listing.toolCount, Object.keys(toolCatalog).length)
+    assert.equal(result.evidence.layers.invocation.state, 'unknown')
+    assert.doesNotMatch(JSON.stringify(result), /read_chat|do not include this/)
+  }
+})
 
-  const connected = classifyNativeTools({ ...facts, connection: { ...facts.connection, entries: [{ name: 'codex_app', runtimeStatus: 'connected' }] } })
-  assert.equal(/连接层未满足/.test(connected.detail), false, 'a connected entry keeps the original, accurate wording')
+test('native tools: empty, ambiguous, incomplete and errored scoped reads stay unverified', async () => {
+  const disabled = { name: 'codex_app', runtimeStatus: 'disabled', tools: {} }
+  const scenarios = [
+    [{ data: [], nextCursor: null }],
+    [{ data: [{ name: 'superworker', runtimeStatus: 'connected' }], nextCursor: null }],
+    [{ data: [{ name: 'codex_app', runtimeStatus: null, tools: {} }], nextCursor: null }],
+    [{ data: [{ name: 'codex_app', runtimeStatus: 'connected', tools: {}, toolsError: 'tool discovery failed' }], nextCursor: null }],
+    [{ data: [{ name: 'codex_app', runtimeStatus: 'starting', tools: {} }], nextCursor: null }],
+    [{ data: [disabled, disabled], nextCursor: null }],
+    [{ data: [disabled] }],
+    [{ data: [disabled], nextCursor: 'repeat' }, { data: [], nextCursor: 'repeat' }],
+    Array.from({ length: 6 }, (_, index) => ({ data: index === 0 ? [disabled] : [], nextCursor: `next-${index}` })),
+    [{ data: [disabled], nextCursor: 'then-error' }, Error('session closed')],
+    [{}],
+  ]
+  for (const replies of scenarios) {
+    const session = {
+      async call() {
+        const reply = replies.shift()
+        if (reply instanceof Error) throw reply
+        return reply
+      },
+    }
+    const connection = await probeNativeConnection(session, { ...NATIVE_SCOPE, timeoutMs: 8000 })
+    const result = classifyNativeTools({ install: { state: 'verified', reason: 'cache ok' }, connection })
+    assert.equal(result.status, 'unverified')
+    assert.equal(result.known, false)
+  }
+  assert.equal(scenarios[8].length, 1, 'the read stops at five pages')
 })
 
 test('turn scan: single inProgress stays conservative; verified evidence splits running / awaiting-approval / suspected-stall', () => {
@@ -430,7 +454,7 @@ test('turn scan: single inProgress stays conservative; verified evidence splits 
 test('turn scan red line (C1): the diagnostic source never resumes, starts or interrupts a turn', () => {
   for (const name of DIAGNOSTIC_SOURCES) {
     const source = readFileSync(join(REPO_ROOT, 'diagnostics', name), 'utf8')
-    for (const forbidden of ['thread/resume', 'turn/start', 'thread/start', 'turn/interrupt', 'thread/queue', 'thread/goal']) {
+    for (const forbidden of ['thread/resume', 'turn/start', 'thread/start', 'turn/interrupt', 'thread/queue', 'thread/goal', 'mcpServer/tool/call']) {
       // The strand ADVICE may cite ⑦'s recovery wording ("thread/resume 认领") — what must never
       // appear is the call site or a grant widening.
       const callPattern = new RegExp(`call\\(\\s*['"\`]${forbidden.replaceAll('/', '\\/')}`)
@@ -440,13 +464,13 @@ test('turn scan red line (C1): the diagnostic source never resumes, starts or in
     }
   }
   const cli = readFileSync(join(REPO_ROOT, 'diagnostics', 'diagnose.mjs'), 'utf8')
-  assert.match(cli, /grants: \['mcpServerStatus\/list'\]/, 'the connection surface keeps its single read-only grant')
+  assert.match(cli, /grants: threadId === null \? \[\] : \['mcpServerStatus\/list'\]/, 'only the opt-in read gets a grant')
 })
 
 test('advice honesty (m1): entry-only answers never claim the connection; desktop-lost never claims dispatch', () => {
   const open = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'open', launcherAlive: true, desktopPid: 4242 })
   assert.equal(/连接已建立|可以派单/.test(open.advice), false, 'entry-only advice does not claim an established connection')
-  assert.match(open.advice, /连接面另测/)
+  assert.match(open.advice, /connection 检查单独判定/)
 
   const lost = classifyEntry({ pointerCode: 'present', recordCode: 'present', availabilityCode: 'desktop-lost', launcherAlive: true })
   assert.match(lost.advice, /派发暂停/)
@@ -499,9 +523,13 @@ test('CLI: --help exits clean; usage errors exit 2 without diagnosing', async ()
   const help = await runCli(['--help'])
   assert.equal(help.code, 0)
   assert.match(help.stdout, /--state-root/)
+  assert.match(help.stdout, /--thread-id/)
   const bad = await runCli(['--nope'])
   assert.equal(bad.code, 2)
   assert.match(bad.stderr, /unknown argument/)
+  const missingId = await runCli(['--thread-id', '--json-stdout'])
+  assert.equal(missingId.code, 2)
+  assert.match(missingId.stderr, /existing chat ID/)
 })
 
 test('CLI samples: all three platforms materialize, diagnose offline, and clean their temp copy', async (t) => {
@@ -512,7 +540,9 @@ test('CLI samples: all three platforms materialize, diagnose offline, and clean 
     const jsonPath = join(out, 'report.json')
     const run = await runCli(['--sample', sample, '--json', jsonPath])
     assert.equal(run.code, 0, run.stderr)
+    assert.doesNotMatch(run.stdout, /[⑥⑦⑩]|experiments\//)
     const report = JSON.parse(readFileSync(jsonPath, 'utf8'))
+    assert.doesNotMatch(JSON.stringify(report), /[⑥⑦⑩]|experiments\//)
     assert.equal(report.schema, 1)
     assert.equal(report.overall.status, expected, `${sample} sample overall`)
     assert.equal(report.platform, process.platform, 'the diagnostic answers for the platform it runs on; the sample only changes the record shape')
@@ -520,6 +550,8 @@ test('CLI samples: all three platforms materialize, diagnose offline, and clean 
     assert.equal(report.checks.version.status, 'unverified', 'sample paths are placeholders')
     assert.equal(report.checks.turns.status, 'unverified', 'the advisory turn scan never runs offline')
     assert.equal(report.checks.visibility.status, 'unverified')
+    assert.equal(report.checks.nativeTools.status, 'unverified')
+    assert.equal(report.checks.nativeTools.known, false)
     assert.equal(existsSync(report.stateRoot), false, 'the sample temp dir is removed after the run')
   }))
 })
@@ -529,7 +561,7 @@ test('CLI machine envelope: hygiene red lines hold on a fabricated root', async 
   const jsonPath = join(root, '..', 'hygiene-report.json')
   try {
     writeLaunch({ root, state: 'open', launcherPid: process.pid })
-    const run = await runCli(['--state-root', root, '--skip-connect', '--json', jsonPath])
+    const run = await runCli(['--state-root', root, '--skip-connect', '--thread-id=existing-chat', '--json', jsonPath])
     assert.equal(run.code, 0, run.stderr)
     const report = JSON.parse(readFileSync(jsonPath, 'utf8'))
     const text = JSON.stringify(report)
@@ -538,6 +570,7 @@ test('CLI machine envelope: hygiene red lines hold on a fabricated root', async 
     assert.match(report.checks.version.detail, /retest trigger/, 'a matching but out-of-band version names the ⑦ trigger')
     assert.equal(report.checks.connection.status, 'unverified', '--skip-connect marks the connection unknown, never guessed')
     assert.equal(report.checks.turns.status, 'unverified', 'no connection, no turn scan — the strand question stays open')
+    assert.equal(report.checks.nativeTools.status, 'unverified', 'no native status call when the connection is skipped')
     assert.equal(report.checks.visibility.status, 'unverified')
     assert.equal(report.coverage.realConnection, false, 'no real-connection claim without a real connection')
     // Privacy red lines: no environment dump, no proxy values, no credential-shaped fields.
