@@ -343,7 +343,7 @@ function assertIsolated(root) {
  * connect, createProject, close }`. The socket path must stay under the Windows named-pipe name
  * limit (104 chars), so the temp prefix is kept short and checked.
  */
-export async function startDesktopLab({ simulateLaunch = false } = {}) {
+export async function startDesktopLab({ simulateLaunch = false, beforeStart } = {}) {
   const exe = simulateLaunch ? resolveAbsoluteExe() : resolveCodexExe()
   const base = simulateLaunch && process.platform === 'win32' ? process.env.LOCALAPPDATA
     : process.env.SW_DESKTOP_ISOLATION_ROOT ?? realpathTmp()
@@ -400,6 +400,8 @@ export async function startDesktopLab({ simulateLaunch = false } = {}) {
   }
   let server
   try {
+    // Let cold-start probes install their fixture in the isolated home before discovery.
+    await beforeStart?.({ root, exe, env, workspace, codexHome })
     server = await startSharedServer({ exe, env, codexHome, workspace, sockPath, explicit: simulateLaunch })
   } catch (error) {
     await mock.close()

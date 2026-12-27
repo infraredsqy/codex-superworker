@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SuperWorker Lab</title>
+<style>
+/* THEME */
+/* UI_CSS */
+:root { color-scheme: dark; --background: #151517; --foreground: #f7f8f9; --primary: #83b5ff }
+:root[data-theme=light] { color-scheme: light; --background: #fafafa; --foreground: #202124; --primary: #195fbe }
+body { display: flex; flex-direction: column; margin: 0; font: 13px/1.45 system-ui, sans-serif }
+#bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:9px 14px;
+  color:var(--foreground); border-bottom:1px solid var(--dsw-alias-border-l2) }
+#bar span { color:var(--dsw-alias-label-secondary); font-size:12px }
+#bar button { cursor:pointer; margin-left:auto; color:var(--primary); font:inherit; background:transparent;
+  padding:3px 9px; border:1px solid var(--dsw-alias-border-l3); border-radius:7px }
+#bar button:disabled { opacity:.45; cursor:default }
+#superworker-root { flex:1; height:auto; min-height:0 }
+</style>
+<div id="bar"><strong>EXP3 · 只读样本</strong><span id="status" role="status">连接宿主中…</span>
+  <button type="button" id="refresh" disabled>重新读取</button></div>
+<div id="superworker-root"></div>
+<script>/* UI_JS */</script>
+<script>
+'use strict'
+const el = id => document.getElementById(id)
+const statusLabel = el('status'), refresh = el('refresh')
+let next = 0, host, context = {}, handle, pushFrame, current, closed = false
+const pending = new Map()
+const send = msg => parent.postMessage({ jsonrpc:'2.0', ...msg }, '*')
+function rpc(method, params) {
+  const id = ++next
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(Error(method + ' 超时')) }, 15000)
+    pending.set(id, msg => { clearTimeout(timer); msg.error ? reject(Error(msg.error.message)) : resolve(msg.result) })
+    send({ method, params, id })
+  })
+}
+function update(ctx) {
+  context = { ...context, ...ctx }
+  const theme = context.theme ?? 'dark'
+  document.documentElement.dataset.theme = theme
+  document.body.toggleAttribute('data-ds-dark-theme', theme === 'dark')
+  statusLabel.title = 'hostContext · ' + Object.keys(context).sort().join(', ')
+}
+window.addEventListener('message', event => {
+  const m = event.data
+  if (event.source !== parent || m?.jsonrpc !== '2.0' || closed) return
+  if (m.method === 'ui/notifications/host-context-changed') update(m.params)
+  else if (m.method === 'ui/resource-teardown') {
+    closed = true
+    handle?.unmount()
+    send({ id:m.id, result:{} })
+  } else if (!m.method && pending.has(m.id)) {
+    pending.get(m.id)(m)
+    pending.delete(m.id)
+  }
+})
+function mount() {
+  const ui = window.SuperworkerUI
+  const prefs = { status:'ready', settled:true, writable:false, refused:false,
+    prefs:{ ...ui.DEFAULT_PREFS, guideVersions:{ core:2 } } }
+  const choices = { items:[{ workspaceId:'sample', title:'EXP3', path:'/exp3', sessionIds:['sample'] }] }
+  const fixed = value => ({ getSnapshot:() => value, subscribe:() => () => {}, write:async () => false })
+  const unavailable = async () => ({ ok:false, code:'tool-refused', detail:'只读实验样本' })
+  // The lab serves a single frame. There is no live workspace or executor behind the buttons.
+  const port = new Proxy({
+    source:'carrier',
+    watch(_id, _root, cb) { pushFrame = cb; cb(current); return () => { pushFrame = null } },
+    read:async () => current.reading, readSessions:async () => current.sessions,
+    readPluginEvents:async () => [],
+    readConfig:async () => null, readGlobalConfig:async () => null,
+    readNodeConfig:async () => null, readLineConfig:async () => null,
+  }, { get:(target, key) => target[key] ?? unavailable })
+  handle = ui.mountSuperworkerPanel({ container:el('superworker-root'), port, sessionId:'sample',
+    prefs:fixed(prefs), workspaces:fixed(choices), includeGlobalSettings:false })
+}
+async function load() {
+  refresh.disabled = true
+  try {
+    const result = await rpc('tools/call', { name:'snapshot', arguments:{} })
+    if (closed) return
+    const data = result.structuredContent
+    if (!data?.reading) throw Error(result.content?.[0]?.text || '缺少样本')
+    current = { reading:data.reading, workspaceRoot:'/exp3', at:Date.now(), sessions:null }
+    if (!handle) mount()
+    else pushFrame?.(current)
+    statusLabel.textContent = host + ' · ' + Object.keys(data.reading.nodes).length + ' 节点 · 读取 ' + data.reads
+    refresh.title = 'MCP _meta · ' + data.metaKeys.join(', ')
+  } catch (err) { statusLabel.textContent = err.message }
+  finally { refresh.disabled = false }
+}
+async function boot() {
+  if (parent === window) throw Error('请从实验插件入口打开')
+  const info = await rpc('ui/initialize', { protocolVersion:'2026-01-26',
+    appInfo:{ name:'SuperWorker Lab', version:'0.0.1' }, appCapabilities:{} })
+  host = info.hostInfo.name
+  update(info.hostContext)
+  send({ method:'ui/notifications/initialized', params:{} })
+  refresh.onclick = load
+  await load()
+}
+boot().catch(err => { statusLabel.textContent = err.message })
+</script>
+</html>
