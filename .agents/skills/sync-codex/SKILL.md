@@ -16,8 +16,10 @@ description: 在 codex-superworker 源码仓检查并同步 DSH 的 Core、插�
 ## 选择同步范围
 
 - DSH 提供引擎、内置插件和同语言技能。Core 源码变化或构建产物缺失时，在 DSH 根运行 `pnpm --filter superworker-core build`。同步脚本读取本地构建产物。
+- DSH 的独立面板构建产物 `lib/standalone-ui/superworker-ui.js` 与 `superworker-ui.css` 同步到 `vendor/superworker-ui/`。该目录是 git 忽略的构建输出：面板源码或构建脚本变化时，先在 DSH 根运行 `npm run bundle:standalone-ui` 再同步。同步脚本校验产物携带 Codex 只读能力标记（`notice.codex.i1.title`），过期构建会被拒绝。
 - Antigravity 提供 `mcp/shared/`。工具声明、参数映射和 stdio 协议在该仓维护。两边入口各自负责工作区和派发。
-- 对照 DSH 的 `src/host/`、AG 的 `mcp/superworker-mcp.mjs` 与 `sidecars/superworker/`，只移植与 Codex 有关的变化。检查宿主间接口、工作树、选型和会话注记。保留 Codex 的桌面连接与权限继承。当前同步脚本不包含 GUI。
+- Antigravity 的 `sidecars/superworker/ui-theme.mjs` 主题桥作为单个可追溯文件随同步交付到 `vendor/superworker-ui/ui-theme.mjs`，不打进整套 sidecar；该文件按上游 git blob 规范化为 LF。
+- 对照 DSH 的 `src/host/`、AG 的 `mcp/superworker-mcp.mjs` 与 `sidecars/superworker/`，只移植与 Codex 有关的变化。检查宿主间接口、工作树、选型和会话注记。保留 Codex 的桌面连接与权限继承。
 
 ## 生成与验证
 

@@ -2,9 +2,10 @@
 /**
  * Pack the runtime plugin artifact into a standalone directory: portable plugin.json, mcp.json,
  * local marketplace entry, the single-tool MCP server, vendored engine/plugins, synced skills,
- * the sync manifest, the shared desktop launcher, the user-level installer, the environment
- * diagnostics CLI and the agent-facing guides (AGENTS.md entry signpost, INSTALL.md install and
- * recovery guide). Development scripts and tests are intentionally excluded.
+ * the standalone panel bundle and theme bridge (vendor/superworker-ui), the sync manifest, the
+ * shared desktop launcher, the user-level installer, the environment diagnostics CLI and the
+ * agent-facing guides (AGENTS.md entry signpost, INSTALL.md install and recovery guide).
+ * Development scripts and tests are intentionally excluded.
  *
  * The output directory is written safely: a fresh path is created, an empty one filled, and an
  * existing one accepted only when it is this plugin's own prior pack output (its sync-manifest.json
@@ -18,7 +19,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { REPO_ROOT, verifyManifest } from './lib/sync-core.mjs'
 
 const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md', 'AGENTS.md', 'INSTALL.md']
-const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'skills', 'docs', 'launcher', 'install', 'diagnostics']
+const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'vendor/superworker-ui', 'skills', 'docs', 'launcher', 'install', 'diagnostics']
 /** The top-level entries a pack output owns (files and the roots of the copied trees). */
 const OUTPUT_OWNED_TOP = ['plugin.json', 'mcp.json', 'README.md', 'AGENTS.md', 'INSTALL.md', 'sync-manifest.json', '.agents', ...RUNTIME_DIRS]
 /** The top-level names those entries cover: their first path segment, directories included. */

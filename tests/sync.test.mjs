@@ -70,7 +70,9 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
   assert.equal(manifest.language, 'zh')
   assert.equal(manifest.upstream.package, pkg.name)
   assert.equal(manifest.upstream.version, pkg.version)
+  assert.equal(manifest.upstream.standaloneUiPath, 'lib/standalone-ui')
   assert.equal(manifest.mcpUpstream.package, 'antigravity-superworker')
+  assert.equal(manifest.mcpUpstream.themePath, 'sidecars/superworker/ui-theme.mjs')
   assert.deepEqual(summary.mcpUpstream, manifest.mcpUpstream)
   assert.equal(manifest.files.length, summary.files)
   assert.deepEqual(manifest.skills.map((skill) => skill.method).sort(), [
@@ -83,16 +85,38 @@ test('sync is deterministic, traced, verify catches missing/changed/extra, check
 
   const byPath = new Map(manifest.files.map((entry) => [entry.path, entry]))
   assert.equal(byPath.get('mcp/shared/server.mjs').kind, 'mcp')
+  assert.equal(byPath.get('vendor/superworker-ui/superworker-ui.js').kind, 'ui')
+  assert.equal(byPath.get('vendor/superworker-ui/superworker-ui.css').kind, 'ui')
+  assert.equal(byPath.get('vendor/superworker-ui/ui-theme.mjs').kind, 'theme')
   for (const entry of manifest.files) {
     const mcp = entry.kind === 'mcp'
-    const source = mcp ? mcpUpstream : upstream
-    assert.match(entry.path, mcp ? /^mcp\/shared\// : /^(vendor\/superworker-core|skills)\//)
-    assert.ok(entry.origin.startsWith(mcp ? 'mcp/shared/' : 'packages/superworker-core/'), `${entry.path} origin`)
+    const theme = entry.kind === 'theme'
+    const source = mcp || theme ? mcpUpstream : upstream
+    assert.match(entry.path, mcp
+      ? /^mcp\/shared\//
+      : theme
+        ? /^vendor\/superworker-ui\/ui-theme\.mjs$/
+        : /^(vendor\/superworker-core|vendor\/superworker-ui|skills)\//)
+    const expectedOrigin = mcp
+      ? 'mcp/shared/'
+      : theme
+        ? 'sidecars/superworker/'
+        : entry.kind === 'ui'
+          ? 'lib/standalone-ui/'
+          : 'packages/superworker-core/'
+    assert.ok(entry.origin.startsWith(expectedOrigin), `${entry.path} origin`)
     assert.equal(entry.bytes, existsSync(join(target, entry.path)) ? statSync(join(target, entry.path)).size : -1)
     assert.equal(entry.sha256, snap1[entry.path])
     assert.ok(existsSync(join(source, entry.origin)), `origin exists upstream: ${entry.origin}`)
-    if (mcp || entry.kind === 'vendored') {
-      assert.equal(entry.sha256, sha256(readFileSync(join(source, entry.origin))), `vendored file is verbatim: ${entry.path}`)
+    if (mcp || theme || entry.kind === 'vendored' || entry.kind === 'ui') {
+      // Upstream-sourced bytes ride verbatim, except the theme bridge: like skill markdown it is
+      // normalized to LF, which is exactly the upstream git blob's own form (the AG working tree
+      // may hold CRLF that its eol=lf .gitattributes normalizes away).
+      const originBytes = readFileSync(join(source, entry.origin))
+      const faithful = theme
+        ? Buffer.from(originBytes.toString('utf8').replace(/\r\n?/g, '\n'), 'utf8')
+        : originBytes
+      assert.equal(entry.sha256, sha256(faithful), `upstream-sourced file is faithful: ${entry.path}`)
       assert.equal(entry.adaptations, undefined)
     }
   }
@@ -163,6 +187,8 @@ test('an MCP-only upstream change is detected, copied and verified independently
   const module = 'mcp/shared/server.mjs'
   cpSync(join(mcpUpstream, 'mcp/shared'), join(ag, 'mcp/shared'), { recursive: true })
   cpSync(join(mcpUpstream, 'plugin.json'), join(ag, 'plugin.json'))
+  mkdirSync(join(ag, 'sidecars', 'superworker'), { recursive: true })
+  cpSync(join(mcpUpstream, 'sidecars/superworker/ui-theme.mjs'), join(ag, 'sidecars/superworker/ui-theme.mjs'))
   const args = ['--upstream', upstream, '--mcp-upstream', ag, '--root', root, '--json']
   const sync = (...flags) => runNode('scripts/sync.mjs', [...args, ...flags])
   const first = sync()

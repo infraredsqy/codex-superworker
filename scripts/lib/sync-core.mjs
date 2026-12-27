@@ -1,8 +1,11 @@
 /**
  * The deterministic sync core: read the chosen DSH superworker-core inputs (read-only), copy the
  * engine bundle and plugins, flatten the selected-language skills into Codex plugin `skills/`,
- * rewrite cross-skill links, copy the Antigravity shared MCP tree, and record both sources. No
- * timestamps or absolute upstream paths enter the output.
+ * rewrite cross-skill links, copy the Antigravity shared MCP tree, and record both sources. The
+ * standalone panel rides the same sync: DSH's built `lib/standalone-ui/` bundle (a git-ignored
+ * build product that must carry the Codex read-only capability) lands in `vendor/superworker-ui/`,
+ * beside Antigravity's `sidecars/superworker/ui-theme.mjs` theme bridge copied as one traceable
+ * file — never the whole sidecar. No timestamps or absolute upstream paths enter the output.
  */
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -12,6 +15,21 @@ import { fileURLToPath } from 'node:url'
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 export const SUPPORTED_LANGS = ['en', 'zh']
+
+/** The built standalone panel bundle inside the DSH checkout (git-ignored build output). */
+export const STANDALONE_UI_DIR = 'lib/standalone-ui'
+export const STANDALONE_UI_FILES = ['superworker-ui.js', 'superworker-ui.css']
+export const STANDALONE_UI_DEST_DIR = 'vendor/superworker-ui'
+/**
+ * The locale key only a build with the Codex host support carries: a stale bundle without the
+ * Codex read-only capability fails the sync instead of shipping a panel that greets Codex users
+ * with the wrong host's instructions.
+ */
+export const CODEX_UI_MARKER = 'notice.codex.i1.title'
+/** Antigravity's theme bridge, synced as one traceable file — never the whole sidecar. */
+export const THEME_UPSTREAM_REL = 'sidecars/superworker/ui-theme.mjs'
+export const THEME_DEST = `${STANDALONE_UI_DEST_DIR}/ui-theme.mjs`
+const THEME_EXPORT_MARKER = 'export const THEME_STYLESHEET'
 
 export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex')
@@ -220,6 +238,35 @@ export function buildSyncPlan({ upstreamRoot, mcpUpstreamRoot, lang }) {
     originOf.set(dest, { origin: dest, kind: 'mcp' })
   }
 
+  // The standalone panel bundle comes from DSH's built (git-ignored) lib/standalone-ui output and
+  // is copied verbatim; the theme bridge comes from Antigravity's sidecar tree as a single file.
+  // The theme working tree may hold CRLF although the upstream repo normalizes to LF (its
+  // .gitattributes says eol=lf), so like skill markdown it is normalized to LF: the synced bytes
+  // then equal the upstream git blob and stay stable across checkouts of this eol=lf repository.
+  for (const name of STANDALONE_UI_FILES) {
+    const full = join(upstreamAbs, ...`${STANDALONE_UI_DIR}/${name}`.split('/'))
+    if (!existsSync(full)) {
+      throw new Error(`upstream standalone UI build missing: ${join(STANDALONE_UI_DIR, name)} (build it in the DSH checkout with npm run bundle:standalone-ui)`)
+    }
+    const bytes = readFileSync(full)
+    if (name === 'superworker-ui.js' && !bytes.includes(CODEX_UI_MARKER)) {
+      throw new Error(`upstream standalone UI build does not carry the Codex read-only capability (missing "${CODEX_UI_MARKER}" in ${join(STANDALONE_UI_DIR, name)}); rebuild it from a DSH checkout that has the Codex host support`)
+    }
+    const dest = `${STANDALONE_UI_DEST_DIR}/${name}`
+    files.set(dest, Buffer.from(bytes))
+    originOf.set(dest, { origin: `${STANDALONE_UI_DIR}/${name}`, kind: 'ui' })
+  }
+  const themeFull = join(mcpRoot, ...THEME_UPSTREAM_REL.split('/'))
+  if (!existsSync(themeFull)) {
+    throw new Error(`antigravity theme source missing: ${THEME_UPSTREAM_REL}`)
+  }
+  const themeBytes = readFileSync(themeFull)
+  if (!themeBytes.toString('utf8').includes(THEME_EXPORT_MARKER)) {
+    throw new Error(`antigravity theme source does not export the theme stylesheet (missing "${THEME_EXPORT_MARKER}" in ${THEME_UPSTREAM_REL})`)
+  }
+  files.set(THEME_DEST, Buffer.from(themeBytes.toString('utf8').replace(/\r\n?/g, '\n'), 'utf8'))
+  originOf.set(THEME_DEST, { origin: THEME_UPSTREAM_REL, kind: 'theme' })
+
   const entries = []
   for (const destKey of [...files.keys()].sort(byCodepoint)) {
     const bytes = files.get(destKey)
@@ -236,12 +283,14 @@ export function buildSyncPlan({ upstreamRoot, mcpUpstreamRoot, lang }) {
       version: typeof pkg.version === 'string' ? pkg.version : '',
       commit: upstreamCommit(upstreamAbs),
       corePath: 'packages/superworker-core',
+      standaloneUiPath: STANDALONE_UI_DIR,
     },
     mcpUpstream: {
       package: plugin.name,
       version: plugin.version,
       commit: upstreamCommit(mcpRoot),
       path: 'mcp/shared',
+      themePath: THEME_UPSTREAM_REL,
     },
     skills: chosen.map((entry) => ({ method: entry.method, plugin: entry.plugin, lang: entry.lang })),
     files: entries,
@@ -260,7 +309,7 @@ function scanManaged(root) {
 }
 
 /** The managed output directories the sync owns (and the only ones it ever clears). */
-const MANAGED_DIRS = ['vendor/superworker-core', 'skills', 'mcp/shared']
+const MANAGED_DIRS = ['vendor/superworker-core', STANDALONE_UI_DEST_DIR, 'skills', 'mcp/shared']
 
 /** Whether two paths name the same directory, case-insensitively where the platform does. */
 function samePath(left, right) {

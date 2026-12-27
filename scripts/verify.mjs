@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Verify the committed sync output against sync-manifest.json: every recorded file must exist
- * with the recorded size and sha256. Detect extra files in vendor/superworker-core, skills
- * and mcp/shared without either upstream checkout.
+ * with the recorded size and sha256. Detect extra files in vendor/superworker-core,
+ * vendor/superworker-ui, skills and mcp/shared without either upstream checkout.
  *
  *   node scripts/verify.mjs [--root <plugin root>] [--json]
  */

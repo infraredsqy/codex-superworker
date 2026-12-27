@@ -38,6 +38,7 @@ test('sync accepts Windows paths with spaces and a linked Git worktree as upstre
   cpSync(join(coreDir, 'dist'), join(main, 'packages', 'superworker-core', 'dist'), { recursive: true })
   cpSync(join(coreDir, 'plugins'), join(main, 'packages', 'superworker-core', 'plugins'), { recursive: true })
   cpSync(join(coreDir, 'package.json'), join(main, 'packages', 'superworker-core', 'package.json'))
+  cpSync(join(upstream, 'lib/standalone-ui'), join(main, 'lib', 'standalone-ui'), { recursive: true })
   assert.equal(runGit(main, ['init', '-q', '-b', 'main']).status, 0)
   assert.equal(runGit(main, ['add', '.']).status, 0)
   const commit = runGit(main, ['-c', 'user.email=sync-test@example.invalid', '-c', 'user.name=Sync Test', 'commit', '-q', '-m', 'chore: upstream snapshot'])
@@ -62,6 +63,12 @@ test('sync accepts Windows paths with spaces and a linked Git worktree as upstre
     sha256(readFileSync(join(target, 'vendor/superworker-core/dist/index.mjs'))),
     sha256(readFileSync(join(worktreeUpstream, 'packages/superworker-core/dist/index.mjs'))),
   )
+  assert.equal(
+    sha256(readFileSync(join(target, 'vendor/superworker-ui/superworker-ui.js'))),
+    sha256(readFileSync(join(worktreeUpstream, 'lib/standalone-ui/superworker-ui.js'))),
+  )
+  assert.equal(manifest.upstream.standaloneUiPath, 'lib/standalone-ui')
+  assert.equal(manifest.mcpUpstream.themePath, 'sidecars/superworker/ui-theme.mjs')
   assert.equal(runNode('scripts/verify.mjs', ['--root', target]).status, 0)
   const check = runNode('scripts/sync.mjs', ['--upstream', worktreeUpstream, '--lang', 'zh', '--root', target, '--check', '--json'])
   assert.equal(check.status, 0, check.stderr)

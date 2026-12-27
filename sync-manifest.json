@@ -5,14 +5,16 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "2155740e0f06aa0d99f84166ec15acbcf68c8672",
-    "corePath": "packages/superworker-core"
+    "commit": "a783d726efcb6638ebd5de6f9d4cab68f7b680e6",
+    "corePath": "packages/superworker-core",
+    "standaloneUiPath": "lib/standalone-ui"
   },
   "mcpUpstream": {
     "package": "antigravity-superworker",
     "version": "0.2.0-alpha.1",
-    "commit": "25448d20ab05319af3ade97de7231bd428925535",
-    "path": "mcp/shared"
+    "commit": "3af23b45badbdfbfd8ab4347aabe59c22ad77876",
+    "path": "mcp/shared",
+    "themePath": "sidecars/superworker/ui-theme.mjs"
   },
   "skills": [
     {
@@ -63,9 +65,16 @@
   ],
   "files": [
     {
+      "path": "mcp/shared/ledger-reading.mjs",
+      "bytes": 18256,
+      "sha256": "efd4679bd970f5e4291a2f80903ccde30e984c9bea7dd674cb9ae08c29be7f1c",
+      "kind": "mcp",
+      "origin": "mcp/shared/ledger-reading.mjs"
+    },
+    {
       "path": "mcp/shared/server.mjs",
-      "bytes": 7495,
-      "sha256": "46470b53702a56166650fd4bf107fda26d6b1db8c2190ece08286cc73e7eb95d",
+      "bytes": 10750,
+      "sha256": "20902f576acb24e844e05783451caa9aae8663c003206dd81eb41088ce92d324",
       "kind": "mcp",
       "origin": "mcp/shared/server.mjs"
     },
@@ -1202,6 +1211,27 @@
       "sha256": "38fd7f23ee51fadd2a4b86bf203eb863008690cb83d47c80d3f949dd366a50d5",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/test-audit/skills/zh/sw-test-audit/garbage-patterns.md"
+    },
+    {
+      "path": "vendor/superworker-ui/superworker-ui.css",
+      "bytes": 371525,
+      "sha256": "ab179a6b3ec3de929176449318921725640ca546ffd46bb82a63a6a1920e8569",
+      "kind": "ui",
+      "origin": "lib/standalone-ui/superworker-ui.css"
+    },
+    {
+      "path": "vendor/superworker-ui/superworker-ui.js",
+      "bytes": 1312772,
+      "sha256": "6c2bd08eb1b521c96b1464782d9bee88c76624786beaf926fdda6fe433e39107",
+      "kind": "ui",
+      "origin": "lib/standalone-ui/superworker-ui.js"
+    },
+    {
+      "path": "vendor/superworker-ui/ui-theme.mjs",
+      "bytes": 6833,
+      "sha256": "e9a5588b80ef92c79350670c44e0d7927d378992370344f190112689f987346d",
+      "kind": "theme",
+      "origin": "sidecars/superworker/ui-theme.mjs"
     }
   ]
 }
