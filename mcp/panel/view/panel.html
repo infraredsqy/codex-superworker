@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SuperWorker</title>
+<style>
+/* The page's own two lines: the theme bridge falls back to these while the host has not handed
+ * its palette over yet, so the first paint is already dark and a light host corrects on context. */
+:root { color-scheme: dark; --background: #151517; --foreground: #f7f8f9; --primary: #83b5ff }
+:root[data-theme=light] { color-scheme: light; --background: #fafafa; --foreground: #202124; --primary: #195fbe }
+/* THEME */
+/* UI_CSS */
+</style>
+<body data-ds-dark-theme>
+<div id="superworker-root"></div>
+<script>/* APP_INFO */</script>
+<script>/* UI_JS */</script>
+<script>/* PAGE_JS */</script>
+</body>
+</html>
