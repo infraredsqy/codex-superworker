@@ -4,6 +4,7 @@ usage: python tests/panel/render-panel.py [EXP3 workspace] [--out DIR]
 """
 import argparse
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def capture(page, out, shots, name):
     shots.append(name)
 
 
-def render_workspace_scope(page, setup, out, shots):
+def render_workspace_scope(page, setup, out, shots, bridge):
     """The preselected EXP3 workspace: preselection, board, refresh, and switch."""
     page.goto("https://host.invalid/")
     panel = mount(page, setup, "a")
@@ -150,6 +151,15 @@ def render_workspace_scope(page, setup, out, shots):
     welcome.or_(sentence).first.wait_for()
     assert len([label for label in switched.evaluate_all("els => els.map(e => e.getAttribute('aria-label'))") if " · " in label]) == 0, \
         "the bare workspace draws no node cards of its own or of the previous one"
+    # Add a project in the desktop while the panel stays mounted on a manual pick.
+    panel.locator(".superworker-space-trigger").click()
+    added = rpc(bridge, {"action": "add-project"})
+    option = panel.locator('[id^="superworker-space-opt-"]', has_text=added["title"])
+    option.wait_for(timeout=12000)
+    assert name.inner_text() == setup["titles"]["b"], "refresh lost the manual pick"
+    option.click()
+    name.filter(has_text=added["title"]).wait_for()
+    assert panel.locator(".superworker-space-trigger").get_attribute("title") == added["root"]
     no_horizontal_overflow(panel, 440)
     capture(page, out, shots, "a-switched-bare-440.png")
     teardown(page, panel, "workspace scope")
@@ -218,6 +228,40 @@ def render_model_picker(page, setup, out, shots):
     teardown(page, panel, "model picker")
 
 
+def render_current_run(page, setup, out, shots, bridge):
+    """Launch from the global panel, then see the session, reply and settlement without reopening."""
+    run = rpc(bridge, {"action": "prepare-run"})
+    assert "node" in run, run
+    page.goto("https://host.invalid/")
+    panel = mount(page, setup, "global")
+    panel.locator(".superworker-space-trigger").click()
+    panel.locator('[id^="superworker-space-opt-"]', has_text=setup["titles"]["b"]).first.click()
+    panel.get_by_role("button", name="开始推进").click()
+    panel.locator(".superworker-oplate-n", has_text=run["title"]).wait_for(timeout=12000)
+    panel.locator(".superworker-obadge-wave").wait_for()
+    panel.locator(".superworker-ofeed", has_text="/sw-conduct").wait_for()
+    panel.locator(".superworker-ocorner", has_text=re.compile(r"[2-9]秒")).wait_for()
+    capture(page, out, shots, "current-running.png")
+    reply = "Local model finished the sample."
+    assert rpc(bridge, {"action": "reply", "text": reply}) == {"requests": 1}
+    panel.locator(".superworker-ofeed", has_text=reply).wait_for(timeout=12000)
+    capture(page, out, shots, "current-reply.png")
+
+    # The mock model only replies. Deliver its work through the real conductor commands.
+    for word, args in [
+        ("handoff", ["p11", run["node"], "completed", "-s", reply, "-o",
+                     '{"deliverable":"sample","acceptance":"verified","touched":"fixture"}']),
+        ("settle", [run["node"], "--json"]),
+    ]:
+        answer = rpc(bridge, {"action": "call", "scope": "b", "tool": "superworker",
+                              "arguments": {"cwd": setup["workspaces"]["b"], "word": word, "args": args}})
+        assert not answer["result"].get("isError"), answer
+    panel.locator(".superworker-oplate-n").wait_for(state="detached", timeout=12000)
+    panel.locator(".superworker-ofin-title, .superworker-oidle.is-done").first.wait_for()
+    capture(page, out, shots, "current-done.png")
+    teardown(page, panel, "current session")
+
+
 def run(bridge, setup, out):
     shots = []
     print(f"packed page: {setup['bytes']} bytes sha256 {setup['sha256']}", flush=True)
@@ -231,7 +275,7 @@ def run(bridge, setup, out):
         page.route("**/*", lambda route: route.fulfill(body=HOST, content_type="text/html")
                    if route.request.url == "https://host.invalid/" else route.abort())
         page.expose_function("bridgeCall", lambda payload: rpc(bridge, {"action": "call", **json.loads(payload)}))
-        render_workspace_scope(page, setup, out, shots)
+        render_workspace_scope(page, setup, out, shots, bridge)
         assert rpc(bridge, {"action": "digest"})["ledger"] == setup["ledgerDigest"]
         render_global_scope(page, setup, out, shots)
         render_model_picker(page, setup, out, shots)
@@ -239,6 +283,7 @@ def run(bridge, setup, out):
                              "arguments": {"workspaceId": "", "action": "readGlobalConfig", "args": []}})
         entries = reply["result"]["structuredContent"]["value"]["entries"]
         assert entries["model"]["value"]["codex"] == {"model": "gpt-6-luna", "effort": "high"}
+        render_current_run(page, setup, out, shots, bridge)
         assert not errors, errors[:3]
         browser.close()
 

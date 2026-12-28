@@ -310,9 +310,15 @@ test('a snapshot read maps the picked root to its workspaceId and pushes the fra
 
   const frame = frameOf('/two')
   const pending = host.calls('tools/call').at(-1)
-  host.deliver({ jsonrpc: '2.0', id: pending.id, result: { structuredContent: { workspaceId: 'w2', frame } } })
+  const activity = [{ row: { id: 'worker', running: true }, events: [{ type: 'session/start' }] }]
+  host.deliver({ jsonrpc: '2.0', id: pending.id, result: { structuredContent: { workspaceId: 'w2', frame, activity } } })
   await flush()
   assert.deepEqual(seen, [frame], 'the frame passes through untouched')
+  assert.equal(props.sessions.byId.worker.running, true)
+  assert.equal(props.windows.getSnapshot().worker, activity[0].events)
+  props.port.watch('', '/one', () => {})
+  assert.equal(props.sessions.ids.length, 0, 'switching drops the old worker even before the new frame')
+  assert.equal(props.windows.getSnapshot().worker, undefined)
   runtime.destroy()
 })
 
@@ -358,7 +364,7 @@ test('a workspace switch drops the previous project late success and late refusa
   runtime.destroy()
 })
 
-test('clearing the workspace stops refreshes even with a queued read and a pending answer', async () => {
+test('clearing the workspace stops ledger reads but the visible picker still discovers projects', async () => {
   const rig = await boot()
   const { runtime, schedule } = rig
   const off = runtime.port.watch('', '/one', () => assert.fail('cleared workspace received a frame'))
@@ -366,12 +372,15 @@ test('clearing the workspace stops refreshes even with a queued read and a pendi
   off()
   rig.answerSnapshot()
   await flush()
-  runtime.requestRefresh()
-  runtime.visibilityChanged()
-  await schedule.advance(15000)
+  await schedule.advance(5000)
+  const added = { workspaceId: 'w3', title: 'Three', path: '/three', sessionIds: [] }
+  rig.answerTool('panel_projects', {}, { structuredContent: { items: [...GLOBAL_ITEMS, added] } })
+  await flush()
+  assert.equal(runtime.workspaces.getSnapshot().items.at(-1).path, '/three')
   assert.equal(rig.snapshotCalls().length, 1)
-  assert.equal(schedule.count(), 0)
+  assert.equal(schedule.count(), 1)
   runtime.destroy()
+  assert.equal(schedule.count(), 0)
 })
 
 test('manual, focus, restore and timer requests merge into one read and one queued follow-up', async () => {
@@ -583,7 +592,7 @@ test('workspace guards and host errors reach the shared refusal paths without re
   const outcome = await consult
   assert.equal(outcome.ok, false)
   assert.equal(outcome.detail, 'workspace offline', 'a dispatch can take longer than a read deadline')
-  assert.equal(host.sent.length, before + 2, 'the write was sent once')
+  assert.equal(host.sent.filter(m => m.params?.name === 'panel_action').length, 1, 'the write was sent once')
 
   const advance = port.advanceCycle('', '/two', 'c1')
   rig.answerTool('panel_action', { workspaceId: 'w2', action: 'advanceCycle', args: ['c1'] }, {
@@ -701,21 +710,30 @@ test('machine config waits for submitted prefs and the latest acknowledged prefs
   runtime.destroy()
 })
 
-test('the workspace seam publishes a stable, live list', async () => {
-  const rig = await boot()
+test('live snapshots refresh the picker while retaining the source chat and manual choice', async () => {
+  const rig = await boot({ items: PRESELECT_ITEMS })
   const { runtime } = rig
   const workspaces = runtime.workspaces
   const listBefore = workspaces.getSnapshot()
-  workspaces.setItems(GLOBAL_ITEMS)
+  const respond = (workspaceId, items) => rig.answerTool('panel_snapshot', { workspaceId }, {
+    structuredContent: { workspaceId, items, frame: frameOf(items.find(it => it.workspaceId === workspaceId).path) },
+  })
+  respond('w1', structuredClone(GLOBAL_ITEMS))
+  await flush()
   assert.equal(workspaces.getSnapshot(), listBefore, 'an unchanged list does not churn the panel')
-  const fresh = [{ workspaceId: 'w3', title: 'Three', path: '/three', sessionIds: [] }]
-  const toldList = []
-  workspaces.subscribe(() => toldList.push(workspaces.getSnapshot().items.length))
-  workspaces.setItems(fresh)
-  assert.deepEqual(toldList, [1], 'a new list reaches the picker live')
-  const reading = runtime.port.read('', '/three')
-  rig.answerSnapshot()
-  assert.equal((await reading).workspaceRoot, '/three', 'the port resolves ids from the current list')
+  runtime.port.watch('thread-9', '/two', () => {})
+  const fresh = [...GLOBAL_ITEMS, { workspaceId: 'w3', title: 'Three', path: '/three', sessionIds: [] }]
+  respond('w2', fresh)
+  await flush()
+  assert.equal(workspaces.getSnapshot().items.length, 3)
+  assert.equal(VIEW.sessionIdOf(workspaces.getSnapshot().items), 'thread-9')
+  await rig.schedule.advance(5000)
+  rig.answerTool('panel_snapshot', { workspaceId: 'w2' }, {
+    isError: true, content: [{ type: 'text', text: 'removed' }], structuredContent: { items: [fresh[2]] },
+  })
+  await flush()
+  assert.deepEqual(Array.from(workspaces.getSnapshot().items, it => it.path), ['/three'])
+  assert.equal(rig.mounts.length, 1)
   runtime.destroy()
 })
 

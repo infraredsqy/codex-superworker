@@ -18,9 +18,9 @@
  *   reads the items. The single real session identity — when and only when exactly one item
  *   carries exactly one thread id — is the mount identity; global, unmatched and ambiguous
  *   sources mount with no session identity and stay unselected until an explicit pick.
- * - `panel_snapshot` `{workspaceId}` → `{workspaceId, frame}`; the frame is the upstream
+ * - `panel_snapshot` `{workspaceId}` → `{workspaceId, frame, items, activity}`; the frame is the upstream
  *   `SuperworkerFrame` and is pushed through `port.watch` verbatim. Snapshots are read for the
- *   explicitly picked workspace only; an empty selection reads nothing.
+ *   explicitly picked workspace only. Without a pick only the project list refreshes.
  * - `panel_query` / `panel_action` `{workspaceId, action, args}` → `{value}`; `action` is the
  *   upstream port's method name, `args` are its arguments besides session and workspace ids.
  *   Machine settings and the roster use an empty workspace id.
@@ -104,9 +104,8 @@ function sessionIdOf(items) {
 function createWorkspacesStore(items) {
   let snapshot = Object.freeze({ items: itemList(items) })
   const listeners = new Set()
-  const same = (left, right) => (
-    left.length === right.length && left.every((item, index) => item === right[index])
-  )
+  // WorkspaceChoice is a small, fixed-shape JSON record. MCP returns fresh objects every time.
+  const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
   return {
     getSnapshot: () => snapshot,
     subscribe(listener) {
@@ -124,6 +123,32 @@ function createWorkspacesStore(items) {
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** The panel takes its session list at mount and reads it again on each frame.
+ * Event rows come on that same beat, without a second watch or streaming channel. */
+function createActivityStore() {
+  const sessions = { ids: [], byId: {} }
+  const empty = Object.freeze({})
+  const listeners = new Set()
+  let events = empty
+  const windows = {
+    getSnapshot: () => events,
+    getLive: () => empty,
+    watch() {},
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+  function replace(activity = []) {
+    if (!activity.length && !sessions.ids.length) return
+    sessions.ids = activity.map(({ row }) => row.id)
+    sessions.byId = Object.fromEntries(activity.map(({ row }) => [row.id, row]))
+    events = Object.fromEntries(activity.map(({ row, events }) => [row.id, events]))
+    for (const listener of listeners) listener()
+  }
+  return { sessions, windows, replace }
 }
 
 /** The panel reads and writes preferences through the host's settings document. */
@@ -219,11 +244,13 @@ function createRuntime(deps) {
   /* A subscription owns its pending read and queued follow-up. An old answer or disposer
    * can only affect the subscription it came from. */
   let subscription = null
+  let sourceWorkspace = null
   let timer = null
   let handle = null
 
   const locale = createLocaleSource(ui && ui.WORD_TABLES)
   const workspaces = createWorkspacesStore([])
+  const activity = createActivityStore()
   const prefs = createPrefsSource(ui && ui.DEFAULT_PREFS, (patch) => callTool('panel_prefs', { patch }))
 
   const visible = () => (typeof deps.visible === 'function' ? deps.visible() : true)
@@ -283,7 +310,7 @@ function createRuntime(deps) {
     const content = Array.isArray(held.content) ? held.content : []
     if (held.isError === true) {
       const text = content.filter((part) => part && part.type === 'text').map((part) => part.text).join('\n')
-      throw new Error(text.length > 0 ? text : name + ' failed')
+      throw Object.assign(new Error(text.length > 0 ? text : name + ' failed'), { data: held.structuredContent })
     }
     const data = held.structuredContent
     if (data === null || typeof data !== 'object') throw new Error(name + ' returned no structured content')
@@ -299,13 +326,13 @@ function createRuntime(deps) {
   }
 
   /** One snapshot read for the explicitly named root; throws with the tool's own words on refusal. */
-  async function fetchFrame(root) {
+  async function fetchSnapshot(root) {
     const workspaceId = workspaceIdOf(root)
     if (workspaceId === null) throw new Error('unknown workspace: ' + String(root))
     const data = await callTool('panel_snapshot', { workspaceId })
     const frame = data && typeof data === 'object' ? data.frame : null
     if (frame === null || typeof frame !== 'object') throw new Error('panel_snapshot returned no frame')
-    return frame
+    return data
   }
 
   function failureFrame(root, error) {
@@ -346,21 +373,29 @@ function createRuntime(deps) {
     const port = {
       source: 'carrier',
       watch(sessionId, workspaceRoot, onFrame) {
+        if (workspaceRoot !== subscription?.root) activity.replace()
+        if (!workspaceRoot) {
+          subscription = { root: null }
+          onFrame(failureFrame(workspaceRoot, 'unknown workspace: ' + workspaceRoot))
+          return () => {}
+        }
         const current = { root: workspaceRoot, deliver: onFrame, inFlight: false, again: false }
         subscription = current
-        armTimer()
         requestRefresh()
         return () => {
-          if (current === subscription) unsubscribe()
+          if (current === subscription) {
+            subscription = { root: null }
+            activity.replace()
+          }
         }
       },
       read: async (sessionId, workspaceRoot) => {
-        const frame = await fetchFrame(workspaceRoot)
+        const { frame } = await fetchSnapshot(workspaceRoot)
         if (frame.reading === null || frame.reading === undefined) throw new Error('no reading for ' + String(workspaceRoot))
         return frame.reading
       },
       readSessions: async (sessionId, workspaceRoot) => {
-        const frame = await fetchFrame(workspaceRoot)
+        const { frame } = await fetchSnapshot(workspaceRoot)
         if (frame.sessions === null || frame.sessions === undefined) throw new Error('no sessions for ' + String(workspaceRoot))
         return frame.sessions
       },
@@ -397,11 +432,6 @@ function createRuntime(deps) {
 
   /* ---- the refresh engine ---- */
 
-  function unsubscribe() {
-    subscription = null
-    clearTimer()
-  }
-
   /** Manual, focus, restore and timer requests share one read and one queued follow-up. */
   async function requestRefresh() {
     const current = subscription
@@ -412,15 +442,26 @@ function createRuntime(deps) {
     }
 
     current.inFlight = true
-    let frame
+    let data
+    let failure
     try {
-      frame = await fetchFrame(current.root)
+      data = current.root === null ? await callTool('panel_projects', {}) : await fetchSnapshot(current.root)
     } catch (error) {
-      frame = failureFrame(current.root, error)
+      // A removed pick can still return the updated list. On a transport failure
+      // leave the last good choices in place until the next visible refresh.
+      data = error.data
+      failure = failureFrame(current.root, error)
+    }
+    if (current !== subscription) return
+    if (Array.isArray(data?.items)) {
+      const items = itemList(data.items).map(item => sourceWorkspace && item.workspaceId === sourceWorkspace.workspaceId
+        ? { ...item, sessionIds: sourceWorkspace.sessionIds } : item)
+      workspaces.setItems(items)
     }
     if (current !== subscription) return
     current.inFlight = false
-    current.deliver(frame)
+    activity.replace(data?.activity)
+    current.deliver?.(failure ?? data.frame)
     if (current === subscription && current.again) {
       current.again = false
       requestRefresh()
@@ -458,6 +499,8 @@ function createRuntime(deps) {
       const data = await callTool('panel_projects', {})
       if (closed) return
       const items = itemList(data.items)
+      const sessionId = sessionIdOf(items)
+      sourceWorkspace = sessionId ? items.find(item => item.sessionIds?.includes(sessionId)) : null
       workspaces.setItems(items)
       prefs.load(data.prefs)
       deps.setStatus?.(null)
@@ -465,13 +508,18 @@ function createRuntime(deps) {
         container: deps.container,
         locale,
         port,
-        sessionId: sessionIdOf(items),
+        sessionId,
+        sessions: activity.sessions,
+        windows: activity.windows,
         prefs,
         workspaces,
         includeGlobalSettings: true,
         host: 'codex',
         readonly: false,
       })
+      // A global panel with no selection still needs to discover its first project.
+      subscription ??= { root: null }
+      armTimer()
     } catch (error) {
       // The handshake already succeeded. Retry only the project list, on demand.
       if (!closed) deps.setStatus?.(textOf(error), loadProjects)
@@ -501,7 +549,8 @@ function createRuntime(deps) {
   function destroy() {
     if (closed) return
     closed = true
-    unsubscribe()
+    subscription = null
+    clearTimer()
     for (const entry of pending.values()) {
       entry.cancel()
       entry.reject(new Error('destroyed'))

@@ -246,6 +246,32 @@ export async function startPanelLab({ exp3Source = defaultExp3Source() } = {}) {
   }
 }
 
+/** Prepare the bare project for a single click. Only the loopback provider can receive it. */
+export async function preparePanelRun(rig) {
+  const workspaceId = rig.workspaces.b
+  const call = async (tool, args) => {
+    const answer = await rig.callTool(rig.threads.b, tool, args)
+    assert.notEqual(answer.isError, true, JSON.stringify(answer.content))
+    return answer.structuredContent
+  }
+  const seed = (word, ...args) => call('superworker', { word, args, cwd: workspaceId })
+  await seed('init', '--no-own-repo', '--preset', 'code')
+  const title = 'P11 mock desktop dispatch'
+  await seed('dag', 'add', title)
+  const nodes = Object.keys((await call('panel_snapshot', { workspaceId })).frame.reading.nodes)
+  assert.equal(nodes.length, 1)
+  const [node] = nodes
+  await seed('cycle', 'create', 'p11', '--title', 'Isolated dispatch')
+  await seed('cycle', 'add', 'p11', node)
+  const model = JSON.stringify({ codex: { model: 'gpt-6-luna', effort: 'high' } })
+  for (const [key, setting] of [['host', 'codex'], ['model', model]]) {
+    const { value } = await call('panel_action', { workspaceId, action: 'setNodeConfig', args: [node, key, setting] })
+    assert.equal(value.ok, true, value.detail)
+  }
+  rig.lab.mock.setScript({ mode: 'hold' })
+  return { node, title }
+}
+
 /* ---- the bridge main: one line in, one line out, the setup line first ---- */
 
 function isMainModule() {
@@ -301,6 +327,23 @@ if (isMainModule()) {
       if (request.action === 'quit') { lines.close(); console.log(JSON.stringify({ bye: true })); return }
       if (request.action === 'html') { console.log(JSON.stringify({ document })); return }
       if (request.action === 'digest') { console.log(JSON.stringify({ ledger: rig.ledgerDigest(), source: rig.sourceLedgerDigest() })); return }
+      if (request.action === 'prepare-run') {
+        console.log(JSON.stringify(await preparePanelRun(rig)))
+        return
+      }
+      if (request.action === 'reply') {
+        await rig.lab.mock.whenRequests(1)
+        rig.lab.mock.releaseAll(request.text)
+        console.log(JSON.stringify({ requests: rig.lab.mock.requests.length }))
+        return
+      }
+      if (request.action === 'add-project') {
+        const root = mkdtempSync(join(rig.lab.root, 'added-'))
+        const title = 'Panel Added'
+        await rig.lab.createProject(rig.session, title, root)
+        console.log(JSON.stringify({ title, root }))
+        return
+      }
       if (request.action === 'call') {
         const result = await rig.callTool(scopeThread(request.scope), String(request.tool), request.arguments ?? {})
         console.log(JSON.stringify({ result }))

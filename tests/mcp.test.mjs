@@ -259,7 +259,9 @@ test('panel_snapshot reads the real ledger frame of a picked workspace and refus
   const frame = await fx.callTool('panel_snapshot', { workspaceId: fx.root }, { threadId: 'chat-1' })
   assert.ok(!frame.isError, frame.content[0]?.text)
   const structured = frame.structuredContent
-  assert.deepEqual(Object.keys(structured), ['workspaceId', 'frame'], 'structuredContent is exactly the pick and its frame')
+  assert.deepEqual(structured.activity, [], 'an unstarted node has no worker activity')
+  assert.deepEqual(structured.items.map(item => item.path), [fx.root])
+  assert.deepEqual(structured.items[0].sessionIds, [], 'refresh leaves source selection to the mounted panel')
   assert.equal(structured.workspaceId, fx.root)
   assert.deepEqual(Object.keys(structured.frame), ['workspaceRoot', 'at', 'reading', 'sessions'], 'the frame is the upstream SuperworkerFrame shape')
   assert.equal(structured.frame.workspaceRoot, fx.root)
@@ -271,6 +273,7 @@ test('panel_snapshot reads the real ledger frame of a picked workspace and refus
   const outside = await fx.callTool('panel_snapshot', { workspaceId: fx.homeDir })
   assert.equal(outside.isError, true)
   assert.match(outside.content[0].text, /not in the selector's list/)
+  assert.deepEqual(outside.structuredContent, { items: structured.items }, 'a removed pick returns current choices without a frame')
 })
 
 test('panel actions resolve only listed projects, preserve Core refusals and never run through a read tool', async t => {

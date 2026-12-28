@@ -1,7 +1,8 @@
 /**
  * The Codex panel's reading face: real SuperWorker ledger data for a request that already names its
  * workspace. This module owns no MCP surface of its own — the integration entry registers the
- * tools and adds panel preferences to the project list:
+ * tools, adds preferences to the project list and attaches the separate desktop activity
+ * from activity.mjs alongside the shared ledger frame:
  *
  * - `panel_projects` accepts `{}` and publishes exactly `{ items, selectedRoot }`: one upstream
  *   `WorkspaceChoice` (`{ workspaceId, title, path, sessionIds }`, the shape of

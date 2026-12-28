@@ -17,10 +17,51 @@ import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createPanelReader, panelProjects, panelSnapshot } from '../../mcp/panel/reading.mjs'
+import { readPanelActivity } from '../../mcp/panel/activity.mjs'
 
 const BASE = join(tmpdir(), 'sw-reading')
 const rootA = join(BASE, 'alpha')
 const rootB = join(BASE, 'beta')
+
+test('parallel holds show current local runs only, even when a peer takes over a retry', async () => {
+  const run = (session, host = 'codex') => ({ session, host, at: '2026-12-20T10:00:00Z' })
+  const note = (...entries) => JSON.stringify({ discussion: [run('planner')], run: entries })
+  const frame = {
+    workspaceRoot: rootA,
+    reading: { cycles: [{ holding: [{ id: 'one' }, 'two', 'peer', 'foreign', 'missing', 'gone'] }] },
+    sessions: { notes: {
+      'one.json': note(run('first')),
+      'two.json': note(run('second'), { ...run('old'), at: '2026-12-20T11:00:00+02:00' }),
+      'peer.json': note(run('first-attempt'), run('now-on-ag', 'antigravity')),
+      'foreign.json': note(run('different-project')),
+      'missing.json': note(),
+      'gone.json': note(run('unavailable')),
+      'done.json': note(run('history')),
+    } },
+  }
+  const calls = []
+  const session = { async call(method, { threadId }) {
+    calls.push([method, threadId])
+    if (threadId === 'unavailable') throw Error('not found')
+    if (method === 'thread/read') {
+      const cwd = threadId === 'different-project' ? rootB : rootA
+      return { thread: { id: threadId, cwd, status: { type: 'active' } } }
+    }
+    if (threadId === 'second') throw Error('item page unavailable')
+    return { data: [
+      { item: { type: 'agentMessage', text: 'done' } },
+      { item: { type: 'commandExecution', command: 'npm test', aggregatedOutput: 'raw output' } },
+    ] }
+  } }
+  const activity = await readPanelActivity(session, frame)
+  assert.deepEqual(activity.map(entry => entry.row.id), ['first', 'second'])
+  assert.deepEqual(activity[0].events.map(event => event.type), ['tool/call', 'assistant/message'])
+  assert.ok(!JSON.stringify(activity).includes('raw output'))
+  assert.deepEqual(calls.filter(([method]) => method === 'thread/read').map(([, id]) => id),
+    ['first', 'second', 'different-project', 'unavailable'])
+  assert.deepEqual(calls.filter(([method]) => method !== 'thread/read'),
+    [['thread/items/list', 'first'], ['thread/items/list', 'second']])
+})
 
 /** A temp workspace with a real `.superworker` ledger laid out by relative paths under it. */
 function ledgerFixture(t, { ledger = {} } = {}) {

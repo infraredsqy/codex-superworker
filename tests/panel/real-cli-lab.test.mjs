@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import pkg from '../../package.json' with { type: 'json' }
 import { isInside } from '../../mcp/desktop/session.mjs'
-import { PANEL_MIME, PLUGIN_ID, SERVER_NAME, startPanelLab } from './panel-lab.mjs'
+import { PANEL_MIME, PLUGIN_ID, SERVER_NAME, preparePanelRun, startPanelLab } from './panel-lab.mjs'
 
 const rig = await startPanelLab()
 after(() => rig.close())
@@ -112,7 +112,8 @@ test('panel_snapshot reads the EXP3 copy as the full nine-node frame and moves n
   const answer = await rig.callTool(rig.threads.a, 'panel_snapshot', { workspaceId: rig.workspaces.a })
   assert.notEqual(answer.isError, true, textOf(answer))
   const data = answer.structuredContent
-  assert.deepEqual(Object.keys(data), ['workspaceId', 'frame'])
+  assert.deepEqual(data.activity, [], 'archived nodes stay off the current session list')
+  assert.deepEqual(data.items.map(item => item.path).sort(), [rig.workspaces.a, rig.workspaces.b].sort())
   assert.equal(data.workspaceId, rig.workspaces.a, 'the workspace identity answers as the pick')
   const frame = data.frame
   assert.deepEqual(Object.keys(frame), ['workspaceRoot', 'at', 'reading', 'sessions'], 'the frame is the upstream SuperworkerFrame shape')
@@ -197,21 +198,12 @@ test('panel actions configure and advance project B twice with one local mock re
   assert.ok(config.includes('model_provider = "mock"'))
   assert.ok(config.includes(`base_url = "http://127.0.0.1:${await mock.ready()}/v1"`))
 
-  const seed = async (word, ...args) => {
-    const answer = await rig.callTool(rig.threads.b, 'superworker', { word, args, cwd: workspaceId })
-    assert.notEqual(answer.isError, true, textOf(answer))
-  }
-  await seed('init', '--no-own-repo', '--preset', 'code')
-  await seed('dag', 'add', 'P11 mock desktop dispatch')
+  const { node } = await preparePanelRun(rig)
   const snapshot = async () => {
     const answer = await rig.callTool(rig.threads.b, 'panel_snapshot', { workspaceId })
     assert.notEqual(answer.isError, true, textOf(answer))
-    return answer.structuredContent.frame
+    return answer.structuredContent
   }
-  const nodes = Object.keys((await snapshot()).reading.nodes)
-  assert.equal(nodes.length, 1)
-  const [node] = nodes
-  await seed('cycle', 'start', 'p11', '--title', 'Isolated dispatch', '--nodes', node)
 
   const perform = async (threadId, action, ...args) => {
     const answer = await rig.callTool(threadId, 'panel_action', { workspaceId, action, args })
@@ -220,11 +212,8 @@ test('panel actions configure and advance project B twice with one local mock re
     assert.equal(value.ok, true, `${action}: ${value.detail ?? textOf(answer)}`)
     assert.equal(typeof value.text, 'string')
   }
-  await perform(rig.threads.b, 'setNodeConfig', node, 'host', 'codex')
-  await perform(rig.threads.b, 'setNodeConfig', node, 'model', JSON.stringify({ codex: { model: 'gpt-6-luna', effort: 'high' } }))
   assert.equal(mock.requests.length, 0)
 
-  mock.setScript({ mode: 'hold' })
   try {
     await perform(rig.threads.global, 'advanceCycle', 'p11')
     await mock.whenRequests(1)
@@ -240,7 +229,10 @@ test('panel actions configure and advance project B twice with one local mock re
     assert.equal(thread.cwd, workspaceId)
 
     await perform(rig.threads.b, 'advanceCycle', 'p11')
-    const frame = await snapshot()
+    const { frame, activity } = await snapshot()
+    assert.deepEqual(activity.map(({ row }) => [row.id, row.running]), [[thread.id, true]])
+    const prompt = activity[0].events.find(event => event.type === 'user/message')
+    assert.match(prompt.data.content[0].text, /\/sw-conduct /)
     const panelNote = JSON.parse(frame.sessions.notes[`${node}.json`])
     assert.deepEqual(panelNote.run, run)
     assert.equal(readFileSync(notePath, 'utf8'), noteBefore)
