@@ -127,6 +127,11 @@ async function handleOpen(body, { installation, launchId, executorFor, current, 
   if (key) opening.add(key)
   try {
     if (!current()) return unavailable()
+    const core = node === undefined ? null : open(workspaceRoot, { packageRoot: root, pluginsDir: join(root, 'plugins'), homeDir })
+    if (core && (await core.ledger.dag.get(node))?.inserted_by === 'review') {
+      return refuse('review_host', 'Acceptance review opens from its source on the driving Codex desktop.')
+    }
+    if (!current()) return unavailable()
     const executor = executorFor({ installation, expectedLaunchId: launchId, workspaceRoot, threadCwd })
     const opened = await executor.dispatch({
       host,
@@ -140,9 +145,7 @@ async function handleOpen(body, { installation, launchId, executorFor, current, 
       return refuse('open_failed', 'Codex returned no session id.')
     }
     if (node !== undefined) {
-      await open(workspaceRoot, { packageRoot: root, pluginsDir: join(root, 'plugins'), homeDir })
-        .sessions.note(node, 'run', opened.sessionId, host)
-        .catch(() => undefined)
+      await core.sessions.note(node, 'run', opened.sessionId, host).catch(() => undefined)
     }
     return { ok: true, sessionId: opened.sessionId, ...(text(opened.turnId) ? { turnId: opened.turnId } : {}) }
   } catch (error) {

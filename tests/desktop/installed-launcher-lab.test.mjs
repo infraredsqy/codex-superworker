@@ -19,7 +19,7 @@ import { describeLaunch } from '../../launcher/plugin-link.mjs'
 import { applyPrivateAcl } from '../../launcher/platforms/win32.mjs'
 import { createDesktopThread } from '../../mcp/desktop/dispatch.mjs'
 import { deliveryThreadName } from '../../mcp/desktop/executor.mjs'
-import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
+import { connectDesktopSession, isInside } from '../../mcp/desktop/session.mjs'
 import { createProxyTransport } from '../../mcp/desktop/transport.mjs'
 import { resolveCodexExe } from '../../launcher/platforms/common.mjs'
 import { makeLabEnv, startMockModel } from './helpers/lab.mjs'
@@ -142,7 +142,7 @@ async function withDesktop(lab, { registerProject }, exercise) {
     const normalize = value => value.replaceAll('\\', '/').toLowerCase()
     const version = await call('version', [])
     assert.ok(normalize(version).includes(normalize(join(lab.installedPath, 'vendor', 'superworker-core'))))
-    return await exercise({ lab, project, session, connect, call, peer, launcherPid: child.pid, stateRoot, launchId: launch.launchId, log: () => log })
+    return await exercise({ lab, project, threadId, session, connect, call, peer, launcherPid: child.pid, stateRoot, launchId: launch.launchId, log: () => log })
   } catch (error) {
     error.message += '\n' + log
     throw error
@@ -344,3 +344,114 @@ test('installed plugin dispatches once through the launcher and handles desktop 
       rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
     }
   })
+
+test('installed Codex forks the planning chat, then compacts and delivers a second cycle review', {
+  skip: process.platform !== 'win32' && 'Windows installer and desktop surrogate',
+}, async () => {
+  const base = mkdtempSync(join(process.env.LOCALAPPDATA, 'sw-'))
+  const mock = startMockModel()
+  try {
+    applyPrivateAcl(base)
+    const lab = await install(base, mock)
+    await withDesktop(lab, { registerProject: true }, async ({ session, call, project, threadId }) => {
+      const { workspace, engine, packageRoot } = lab
+      const cycle = 'installed-review'
+      const core = engine.open(workspace, { packageRoot, pluginsDir: join(packageRoot, 'plugins'), homeDir: base })
+      const marker = 'The plan is to preserve this acceptance criterion.'
+      const verdict = 'The first review requires a follow-up.'
+      const summary = marker + ' ' + verdict
+      const completed = async (id, input) => {
+        const deadline = Date.now() + 15000
+        while (Date.now() < deadline) {
+          const { data: [turn] } = await session.call('thread/turns/list', { threadId: id, itemsView: 'full', limit: 1 })
+          const prompt = turn?.items.find(item => item.type === 'userMessage')
+          if (prompt?.content.some(content => content.type === 'text' && content.text.includes(input)) &&
+              turn.status !== 'inProgress') {
+            assert.equal(turn.status, 'completed', JSON.stringify(turn.error))
+            return
+          }
+          await sleep(40)
+        }
+        assert.fail(`chat ${id} did not complete the turn containing ${input}`)
+      }
+      const add = async title => {
+        const text = await call('dag', ['add', title, '--cycle', cycle, '--mode', 'auto'])
+        const node = /Node created: ([0-9a-f-]{36})/.exec(text)?.[1]
+        assert.ok(node, text)
+        return node
+      }
+      const advance = async () => {
+        const answer = JSON.parse(await call('advance', ['--cycle', cycle, '--json']))
+        assert.equal(answer.spawned.length, 1, JSON.stringify(answer))
+        const [chat] = answer.spawned
+        const row = (await core.sessions.list()).find(({ note }) => note.run.some(run => run.session === chat && run.host === 'codex'))
+        assert.ok(row, `no Core session note for ${chat}`)
+        await completed(chat, row.node)
+        return { node: row.node, chat }
+      }
+      const finish = async ({ node, chat }) => {
+        await call('handoff', [cycle, node, 'completed', '-s', 'Delivered', '-o',
+          '{"deliverable":"OK","acceptance":"verified","touched":"none"}'], { from: chat })
+        await call('settle', [node, '--json'], { from: chat })
+      }
+      const reply = text => [{ type: 'message', role: 'assistant', id: 'msg_lab_review',
+        content: [{ type: 'output_text', text }] }]
+      const input = 'text(await tools.mcp__superworker__superworker(' +
+        JSON.stringify({ word: 'cycle', args: ['create', cycle], cwd: workspace }) + '))'
+      mock.setScript({ mode: 'handler', handler: (_, n) => n === 1
+        ? [{ type: 'custom_tool_call', id: 'ctc_create_cycle', name: 'exec', call_id: 'call_create_cycle', input }]
+        : reply('Plan recorded') })
+      await session.call('thread/settings/update', { threadId, permissions: ':danger-full-access', approvalPolicy: 'never' })
+      await session.call('turn/start', { threadId, input: [{ type: 'text', text: marker, text_elements: [] }] })
+      await completed(threadId, marker)
+      const planner = await session.call('thread/turns/list', { threadId, itemsView: 'full', limit: 1 })
+      const planningCall = planner.data[0]?.items.find(item => item.type === 'mcpToolCall' && item.tool === 'superworker')
+      assert.equal(planningCall?.status, 'completed', JSON.stringify(planningCall?.error))
+      assert.deepEqual(await core.sessions.route(cycle), { session: threadId, host: 'codex' })
+      for (const [key, value] of [['review_auto', 'on'], ['max_review_rounds', '2'], ['node_review_rounds', '0']]) {
+        await call('config', ['set', key, value, '--cycle', cycle])
+      }
+      await call('config', ['set', 'worktree_mode', 'off', '--project', workspace])
+      await call('config', ['set', 'model', model, '--cycle', cycle, '--host', 'codex', '--effort', effort])
+      await add('Ordinary work before acceptance')
+      mock.setScript({ mode: 'reply', text: 'Work delivered' })
+      await finish(await advance())
+
+      mock.setScript({ mode: 'reply', text: verdict })
+      const first = await advance()
+      const firstRequest = mock.requests.at(-1)
+      assert.equal(firstRequest.reasoningEffort, effort)
+      assert.ok(JSON.stringify(firstRequest.input).includes(marker))
+      const { thread: firstChat } = await session.call('thread/read', { threadId: first.chat, includeTurns: false })
+      assert.equal(firstChat.forkedFromId, threadId)
+      assert.equal(firstChat.projectId, project.id)
+      assert.ok(isInside(lab.codexHome, firstChat.path))
+      const firstContext = readFileSync(firstChat.path, 'utf8').trim().split('\n').map(JSON.parse)
+        .findLast(entry => entry.type === 'turn_context').payload
+      assert.equal(firstContext.active_permission_profile.id, ':read-only')
+      const fix = await add('Fix the first review finding')
+      await call('dag', ['depend', fix, '--on', first.node])
+      writeFileSync(join(workspace, '.superworker', 'nodes', first.node, 'report.md'), verdict, 'utf8')
+      await finish(first)
+      mock.setScript({ mode: 'reply', text: 'Fix delivered' })
+      const fixed = await advance()
+      assert.equal(fixed.node, fix)
+      await finish(fixed)
+
+      const beforeSecond = mock.requests.length
+      mock.setScript({ mode: 'handler', handler: (_, n) => reply(n === beforeSecond + 1 ? summary : 'Accepted') })
+      const second = await advance()
+      const { thread: secondChat } = await session.call('thread/read', { threadId: second.chat, includeTurns: false })
+      assert.equal(secondChat.forkedFromId, first.chat)
+      assert.equal(secondChat.projectId, project.id)
+      assert.equal(mock.requests.length - beforeSecond, 2, 'only the compaction and its following review call the model')
+      assert.ok(JSON.stringify(mock.requests.at(-1).input).includes(summary))
+      await finish(second)
+      assert.match(await call('cycle', ['list']), /installed-review[^\n]*archived/)
+    })
+    assert.equal(lab.cli('uninstall').registration.state, 'removed')
+  } finally {
+    await mock.close()
+    rmSync(base, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+  }
+})

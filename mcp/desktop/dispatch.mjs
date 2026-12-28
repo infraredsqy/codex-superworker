@@ -241,6 +241,18 @@ export async function readServiceIdentity(session) {
   return { pid }
 }
 
+export function threadStartParams({ projectId, workspaceRoot, threadPermissions, model, effort, modelProvider, ephemeral = false }) {
+  return {
+    ...threadPermissions,
+    ...(projectId == null ? {} : { projectId }),
+    cwd: resolve(workspaceRoot),
+    ephemeral,
+    ...(model === undefined ? {} : { model, allowProviderModelFallback: false }),
+    ...(modelProvider == null ? {} : { modelProvider }),
+    ...(effort === undefined ? {} : { config: { model_reasoning_effort: effort } }),
+  }
+}
+
 /**
  * Create the session with the strict creation parameters the experiments validated: persistent
  * (`ephemeral: false`), model fallback disabled, inherit host permissions and approval settings, the
@@ -266,15 +278,9 @@ export async function createDesktopThread({
   }
   const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : undefined
   const selectedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
-  const started = await session.call('thread/start', {
-    ...threadPermissions,
-    ...(projectId === null ? {} : { projectId }),
-    cwd: resolve(workspaceRoot),
-    ephemeral: false,
-    ...(selectedModel === undefined ? {} : { model: selectedModel, allowProviderModelFallback: false }),
-    ...(modelProvider === null ? {} : { modelProvider }),
-    ...(selectedEffort === undefined ? {} : { config: { model_reasoning_effort: selectedEffort } }),
-  })
+  const started = await session.call('thread/start', threadStartParams({
+    projectId, workspaceRoot, threadPermissions, model: selectedModel, effort: selectedEffort, modelProvider,
+  }))
   const threadId = started?.thread?.id
   if (typeof threadId !== 'string' || threadId === '') {
     throw new DesktopDispatchError('bad-start', `thread/start answered no thread id: ${JSON.stringify(started)}`)

@@ -12,7 +12,9 @@ Codex 和 Antigravity 各自打包 Antigravity 仓库的 `mcp/shared/`。它负�
 
 ## 整线复审
 
-当前 Codex 适配器未接入从规划聊天派生整线验收会话的能力。由 Codex 驱动时，若开启 `review_auto`，预检会提示 `review-auto-fork-unavailable`，整线结束后跳过自动验收。单个节点的独立复审仍由 `node_review_rounds` 控制。需要整线验收时可在交付后另开聊天复核。
+Windows 共享桌面支持由 Codex 规划并驱动收尾的整线验收。通过规划聊天建线时，Core 记录会话来源。开启 `review_auto` 后，第一轮从规划聊天派生，后续轮次从上一次验收聊天派生并压缩上下文，复审会话采用目标项目生效的权限与模型设置。
+
+缺少同宿主的规划来源或在另一宿主收尾时，预检会提示 `review-auto-fork-unavailable`，整线结束后跳过自动验收。派生或投递结果不明时按普通派发故障处理，先核对原聊天和已创建的子聊天。单个节点的独立复审由 `node_review_rounds` 控制。
 
 ## Codex 的本机接入
 

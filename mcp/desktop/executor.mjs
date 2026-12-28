@@ -15,6 +15,7 @@ import {
   verifyWorktreeAssociation,
 } from './dispatch.mjs'
 import { desktopThreadPermissions, PERMISSION_READS } from './permissions.mjs'
+import { createDesktopReviewThread, REVIEW_METHODS } from './review.mjs'
 import { openDesktopProject, openVerifiedDesktopClient, readDesktopBinding } from '../../launcher/plugin-link.mjs'
 
 /** The host word this executor serves: the driving host — the current Codex desktop. */
@@ -76,6 +77,7 @@ export function createDesktopExecutor(options = {}) {
     skillPluginId = null,
     submissionTimeoutMs = 30000,
     handshakeTimeoutMs = 10000,
+    compactionTimeoutMs = 60000,
     connect,
     installation,
     expectedLaunchId,
@@ -87,14 +89,15 @@ export function createDesktopExecutor(options = {}) {
   const root = resolve(workspaceRoot)
   const chatCwd = resolve(threadCwd ?? root)
 
-  async function openClient() {
-    if (connect) return { session: await connect({ grants: PERMISSION_READS }), openProject: options.openProject }
+  async function openClient(review) {
+    const grants = review ? [...PERMISSION_READS, ...REVIEW_METHODS] : PERMISSION_READS
+    if (connect) return { session: await connect({ grants }), openProject: options.openProject }
     const bound = installation ? { ok: true, binding: installation } : readDesktopBinding()
     if (!bound.ok) throw refused(bound.code, bound.reason)
     const client = await openVerifiedDesktopClient({
       installation: bound.binding,
       clientName: 'codex-superworker-desktop-delivery',
-      grants: PERMISSION_READS,
+      grants,
       timeoutMs: handshakeTimeoutMs,
     })
     if (!client.ok) throw refused(client.code, client.reason)
@@ -102,7 +105,7 @@ export function createDesktopExecutor(options = {}) {
       client.session.close()
       throw refused('launch-changed', 'the shared desktop changed before delivery')
     }
-    return { session: client.session, openProject: root => openDesktopProject(client, root) }
+    return { session: client.session, openProject: root => openDesktopProject(client, root), check: client.check }
   }
 
   function verifyTarget() {
@@ -116,32 +119,42 @@ export function createDesktopExecutor(options = {}) {
     return resolveSkill({ session, cwd: chatCwd, skillName: name, pluginId: skillPluginId })
   }
 
-  async function openTurn({ name, prompt, model, effort, provider = null, getSkill }) {
+  async function openTurn({ name, prompt, model, effort, provider = null, getSkill, review }) {
     verifyTarget()
     let session = null
+    let reviewThreadId
     try {
-      const client = await openClient()
+      const client = await openClient(review)
       session = client.session
       if (!session.shared) throw refused('not-shared', 'desktop delivery requires a shared connection')
       const selection = model === undefined
         ? { model: undefined, effort: undefined }
         : await resolveModel({ session, model, effort })
       const input = buildTurnInput({ text: prompt, skill: getSkill === undefined ? null : await getSkill(session) })
-      const created = await createDesktopThread({
-        session,
+      const checkLaunch = () => {
+        const current = client.check?.()
+        if (current && !current.ok) throw refused(current.code, current.reason)
+      }
+      const threadOptions = {
+        session, workspaceRoot: chatCwd, model: selection.model, effort: selection.effort, modelProvider: provider, name,
+      }
+      const created = review ? await createDesktopReviewThread({
+        ...threadOptions, repoRoot: root, review, timeoutMs: compactionTimeoutMs, checkLaunch,
+      }) : await createDesktopThread({
+        ...threadOptions,
         projectId: await projectIdForDispatch({ session, workspaceRoot: chatCwd, repoRoot: root, openProject: client.openProject }),
         threadPermissions: await desktopThreadPermissions({ session, cwd: chatCwd, model: selection.model }),
-        workspaceRoot: chatCwd,
-        model: selection.model,
-        effort: selection.effort,
-        modelProvider: provider,
-        name,
       })
+      if (review) {
+        reviewThreadId = created.threadId
+        checkLaunch()
+      }
+      const turnSelection = review ? created : selection
       const started = await session.call('turn/start', {
         threadId: created.threadId,
         input,
-        ...(selection.model === undefined ? {} : { model: selection.model }),
-        ...(selection.effort === undefined ? {} : { effort: selection.effort }),
+        ...(turnSelection.model === undefined ? {} : { model: turnSelection.model }),
+        ...(turnSelection.effort === undefined ? {} : { effort: turnSelection.effort }),
       }, { timeoutMs: Math.min(submissionTimeoutMs, 30000) })
       const turnId = started?.turn?.id
       if (typeof turnId !== 'string' || turnId === '') {
@@ -149,6 +162,9 @@ export function createDesktopExecutor(options = {}) {
       }
       return { sessionId: created.threadId, turnId, host: DESKTOP_HOST_WORD }
     } catch (error) {
+      if (reviewThreadId !== undefined) {
+        throw refused('review-turn', `review chat ${reviewThreadId} was created but its first task was not confirmed: ${error.message}`)
+      }
       if (error instanceof DesktopDeliveryError) throw error
       const code = error instanceof DesktopDispatchError && typeof error.code === 'string' && error.code !== '' ? error.code : 'open-failed'
       throw refused(code, error instanceof Error ? error.message : String(error))
@@ -173,13 +189,18 @@ export function createDesktopExecutor(options = {}) {
     if (effort !== undefined && model === undefined) {
       throw refused('selection-invalid', 'an effort requires an explicit model')
     }
+    const review = request.inserted_by === 'review' ? request.review : undefined
+    if (request.inserted_by === 'review' && (process.platform !== 'win32' || !nonEmpty(review?.threadId))) {
+      throw refused('review-source', 'acceptance review requires a local Codex source on the Windows shared desktop')
+    }
     return openTurn({
-      name: deliveryThreadName(node, typeof request.nodeTitle === 'string' ? request.nodeTitle : ''),
+      name: deliveryThreadName(node, typeof request.nodeTitle === 'string' ? request.nodeTitle : review?.title),
       prompt: nonEmpty(request.prompt) === undefined ? `/sw-conduct ${node} [pipeline]\n` : request.prompt,
       model,
       effort,
       provider: modelProvider,
       getSkill: session => findSkill(session, skillName).catch(() => null),
+      review,
     })
   }
 

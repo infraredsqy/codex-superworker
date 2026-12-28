@@ -15,6 +15,7 @@ import {
 } from '../../mcp/desktop/dispatch.mjs'
 import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
 import { createDesktopExecutor } from '../../mcp/desktop/executor.mjs'
+import { createDesktopReviewThread } from '../../mcp/desktop/review.mjs'
 import { openDesktopProject } from '../../launcher/plugin-link.mjs'
 import { createFakeAppServer, fakeProject, fakeModel, fakeSkill } from './helpers/fake-app-server.mjs'
 
@@ -338,5 +339,43 @@ test('create omits all permission fields when no desktop selection is supplied',
     const created = await createDesktopThread({ session, projectId: 'p', workspaceRoot: join(tmpdir(), 'checkout'),
       model: 'm', effort: 'low', name: 'Inherit host permissions' })
     assert.equal(created.threadId, 'sample')
+  }
+})
+
+test('a review validates the source project and asks for a persistent fork at most once', async () => {
+  const root = trackWs(mkdtempSync(join(tmpdir(), 'swd-review-')))
+  const project = fakeProject({ id: 'local-project', roots: [root] })
+  for (const matching of [false, true]) {
+    const calls = []
+    const session = { async call(method, params) {
+      calls.push(method)
+      switch (method) {
+        case 'project/list': return { data: [project] }
+        case 'thread/read': return { thread: {
+          id: 'planning', cwd: root, ephemeral: false, projectId: matching ? project.id : 'other-project',
+        } }
+        case 'thread/turns/list': return { data: [{ status: 'inProgress', id: 'active' }, { status: 'completed', id: 'last' }] }
+        case 'account/read': throw new Error('no desktop mode choice')
+        case 'thread/start':
+          assert.equal(params.ephemeral, true)
+          return { thread: { id: 'settings-check', ephemeral: true, projectId: project.id },
+            cwd: root, model: 'gpt-6-luna', modelProvider: 'mock', reasoningEffort: 'low',
+            activePermissionProfile: { id: ':read-only' }, sandbox: { type: 'readOnly' },
+            approvalPolicy: 'on-request', approvalsReviewer: 'user', runtimeWorkspaceRoots: [root] }
+        case 'thread/unsubscribe': return {}
+        case 'thread/fork':
+          assert.equal(params.lastTurnId, 'last')
+          assert.equal(params.permissions, ':read-only')
+          assert.equal(params.ephemeral, false)
+          throw new Error('response lost')
+        default: assert.fail('unexpected method ' + method)
+      }
+    } }
+    await assert.rejects(() => createDesktopReviewThread({
+      session, repoRoot: root, workspaceRoot: root, review: { threadId: 'planning', compact: false },
+      name: 'Review', checkLaunch() {},
+    }), matching ? /fork result.*unconfirmed/ : /target workspace and project/)
+    assert.equal(calls.filter(method => method === 'thread/fork').length, matching ? 1 : 0)
+    assert.equal(calls.filter(method => method === 'thread/start').length, matching ? 1 : 0)
   }
 })

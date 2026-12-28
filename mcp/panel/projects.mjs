@@ -161,8 +161,16 @@ export function matchSourceRoot({ items, cwd, ledgerRootOf = panelLedgerRoot }) 
 }
 
 /** The source thread id, read from the request metadata and from nowhere else. */
-function threadIdOf(meta) {
-  const raw = meta !== null && typeof meta === 'object' ? (meta.threadId ?? meta.thread_id) : null
+export function threadIdOf(meta) {
+  if (!meta || typeof meta !== 'object') return null
+  let raw = meta.threadId ?? meta.thread_id
+  if (raw === undefined) {
+    let turn = meta['x-codex-turn-metadata']
+    if (typeof turn === 'string') {
+      try { turn = JSON.parse(turn) } catch { return null }
+    }
+    raw = turn?.thread_id
+  }
   return typeof raw === 'string' && raw.trim() !== '' ? raw : null
 }
 
