@@ -13,14 +13,11 @@
  * (theme attributes, status line).
  *
  * Contract it implements (spec「前后端对接格式」):
- * - `panel_projects` `{}` → `{items, selectedRoot, prefs}`; items are DSH `WorkspaceChoice` rows, one
- *   per root. The request metadata side of the contract belongs to the server; this page only
- *   reads the items. The single real session identity — when and only when exactly one item
- *   carries exactly one thread id — is the mount identity; global, unmatched and ambiguous
- *   sources mount with no session identity and stay unselected until an explicit pick.
+ * - `panel_projects` `{}` → `{items, selectedRoot, prefs}`. A real source chat takes
+ *   precedence over the remembered or first listed workspace.
  * - `panel_snapshot` `{workspaceId}` → `{workspaceId, frame, items, activity}`; the frame is the upstream
  *   `SuperworkerFrame` and is pushed through `port.watch` verbatim. Snapshots are read for the
- *   explicitly picked workspace only. Without a pick only the project list refreshes.
+ *   selected workspace only. With no workspace only the project list refreshes.
  * - `panel_query` / `panel_action` `{workspaceId, action, args}` → `{value}`; `action` is the
  *   upstream port's method name, `args` are its arguments besides session and workspace ids.
  *   Machine settings and the roster use an empty workspace id.
@@ -101,22 +98,30 @@ function sessionIdOf(items) {
 }
 
 /** The workspace list as the panel's `WorkspaceSource`: identity-stable snapshots, live updates. */
-function createWorkspacesStore(items) {
-  let snapshot = Object.freeze({ items: itemList(items) })
+function createWorkspacesStore(rememberPick) {
+  let snapshot = Object.freeze({ items: [] })
   const listeners = new Set()
   // WorkspaceChoice is a small, fixed-shape JSON record. MCP returns fresh objects every time.
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right)
+  function setItems(items, preferredId = snapshot.defaultWorkspaceId) {
+    const list = itemList(items)
+    const preferred = list.find(item => item.workspaceId === preferredId)
+    const defaultWorkspaceId = (preferred ?? list[0])?.workspaceId
+    if (defaultWorkspaceId === snapshot.defaultWorkspaceId && same(snapshot.items, list)) return
+    snapshot = Object.freeze({ items: list, defaultWorkspaceId })
+    for (const listener of [...listeners]) listener()
+  }
   return {
     getSnapshot: () => snapshot,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)
     },
-    setItems(items) {
-      const list = itemList(items)
-      if (same(snapshot.items, list)) return
-      snapshot = Object.freeze({ items: list })
-      for (const listener of [...listeners]) listener()
+    setItems,
+    onPick(workspaceId) {
+      if (!snapshot.items.some(item => item.workspaceId === workspaceId)) return
+      setItems(snapshot.items, workspaceId)
+      rememberPick(workspaceId)
     },
   }
 }
@@ -249,9 +254,9 @@ function createRuntime(deps) {
   let handle = null
 
   const locale = createLocaleSource(ui && ui.WORD_TABLES)
-  const workspaces = createWorkspacesStore([])
   const activity = createActivityStore()
   const prefs = createPrefsSource(ui && ui.DEFAULT_PREFS, (patch) => callTool('panel_prefs', { patch }))
+  const workspaces = createWorkspacesStore((id) => prefs.write('lastWorkspaceId', id))
 
   const visible = () => (typeof deps.visible === 'function' ? deps.visible() : true)
 
@@ -501,7 +506,7 @@ function createRuntime(deps) {
       const items = itemList(data.items)
       const sessionId = sessionIdOf(items)
       sourceWorkspace = sessionId ? items.find(item => item.sessionIds?.includes(sessionId)) : null
-      workspaces.setItems(items)
+      workspaces.setItems(items, data.prefs?.lastWorkspaceId)
       prefs.load(data.prefs)
       deps.setStatus?.(null)
       handle = deps.mountPanel({

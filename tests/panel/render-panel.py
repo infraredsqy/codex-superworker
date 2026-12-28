@@ -30,6 +30,9 @@ onmessage = async ({source, data}) => {
     const manual = window.manual && params.name === 'panel_snapshot'
     const answer = await window.bridgeCall(JSON.stringify({tool: params.name, arguments: params.arguments, scope: window.scope}))
     send({id, result: answer.result})
+    if (params.name === 'panel_prefs' && params.arguments.patch?.lastWorkspaceId) {
+      window.lastWorkspaceId = answer.result.structuredContent?.prefs?.lastWorkspaceId
+    }
     if (manual) window.refreshed = answer.result
   } else if (method === 'ui/resource-teardown') {
     send({id, result: {}})
@@ -160,26 +163,26 @@ def render_workspace_scope(page, setup, out, shots, bridge):
     option.click()
     name.filter(has_text=added["title"]).wait_for()
     assert panel.locator(".superworker-space-trigger").get_attribute("title") == added["root"]
+    page.wait_for_function("root => window.lastWorkspaceId === root", arg=added["root"])
     no_horizontal_overflow(panel, 440)
     capture(page, out, shots, "a-switched-bare-440.png")
     teardown(page, panel, "workspace scope")
+    return added["title"]
 
 
-def render_global_scope(page, setup, out, shots):
-    """The global seat: no preselection, no tab row (the nothing state), the unpicked word."""
+def render_global_scope(page, setup, out, shots, remembered):
+    """The global seat restores the last choice across page loads."""
     page.goto("https://host.invalid/")
     panel = mount(page, setup, "global")
     name = panel.locator(".superworker-space-name")
     name.wait_for(timeout=6000)
-    assert name.inner_text() == "选择工作区", f"the global seat stays unpicked: {name.inner_text()!r}"
-    panel.get_by_text("尚未选择工作区。").wait_for(timeout=8000)
-    assert panel.locator("#tab-nodes").count() == 0, "the nothing state takes the tab row away"
+    assert name.inner_text() == remembered
     page.set_viewport_size({"width": 1440, "height": 800})
     no_horizontal_overflow(panel, 1440)
     capture(page, out, shots, "global-1440-dark.png")
     switch_theme(page, panel, "light")
     capture(page, out, shots, "global-1440-light.png")
-    # A new host thread reuses the guide decision, but has no implicit workspace.
+    # A new panel keeps the guide decision and the saved workspace.
     assert not panel.get_by_text("跳过", exact=True).first.is_visible()
     panel.locator(".superworker-space-trigger").click()
     panel.locator('[id^="superworker-space-opt-"]', has_text=setup["titles"]["a"]).first.click()
@@ -275,9 +278,16 @@ def run(bridge, setup, out):
         page.route("**/*", lambda route: route.fulfill(body=HOST, content_type="text/html")
                    if route.request.url == "https://host.invalid/" else route.abort())
         page.expose_function("bridgeCall", lambda payload: rpc(bridge, {"action": "call", **json.loads(payload)}))
-        render_workspace_scope(page, setup, out, shots, bridge)
+        listing = rpc(bridge, {"action": "call", "scope": "global", "tool": "panel_projects",
+                               "arguments": {}})["result"]["structuredContent"]
+        page.goto("https://host.invalid/")
+        first = mount(page, setup, "global")
+        first.locator(".superworker-space-name").filter(has_text=listing["items"][0]["title"]).wait_for()
+        teardown(page, first, "first global open")
+
+        remembered = render_workspace_scope(page, setup, out, shots, bridge)
         assert rpc(bridge, {"action": "digest"})["ledger"] == setup["ledgerDigest"]
-        render_global_scope(page, setup, out, shots)
+        render_global_scope(page, setup, out, shots, remembered)
         render_model_picker(page, setup, out, shots)
         reply = rpc(bridge, {"action": "call", "scope": "a", "tool": "panel_query",
                              "arguments": {"workspaceId": "", "action": "readGlobalConfig", "args": []}})

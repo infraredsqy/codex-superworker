@@ -1,7 +1,7 @@
 // View runtime invariants, proven against the exact page script the browser runs. The
 // script is loaded DOM-free in a vm sandbox and driven with a scripted JSON-RPC host, a manual
 // clock and a mount recorder: the MCP Apps handshake, the preselect contract over
-// `panel_projects` items, the explicit-pick-only snapshot reads, merged manual/focus/restore
+// `panel_projects` items, workspace snapshot reads, merged manual/focus/restore
 // refreshes, stale answers dropped on a workspace switch, timeouts that recover, failure retries,
 // theme/language context switches, panel operations, and a teardown that leaves no timer,
 // callback, subscription or request behind.
@@ -163,8 +163,7 @@ async function boot({
     applyContext: (context) => applied.push({ ...context }),
     mountPanel: (props) => {
       mounts.push(props)
-      // Mimic the real panel's first channel: with a session identity its own workspace is read
-      // at once; without one nothing is read before the reader picks a workspace.
+      // Simulate the source-chat watch. The packed panel test exercises default selection.
       let off = null
       if (typeof props.sessionId === 'string' && props.sessionId.length > 0) {
         const item = props.workspaces.getSnapshot().items.find((it) => (it.sessionIds ?? []).includes(props.sessionId))
@@ -236,8 +235,8 @@ async function boot({
 
 /* ---- tests ---- */
 
-test('handshake mounts a writable Codex seat and reads no project before an explicit pick', async () => {
-  const rig = await boot()
+test('handshake mounts a writable Codex seat with no ledger reads when no projects exist', async () => {
+  const rig = await boot({ items: [] })
   const { runtime, host, mounts, applied, statuses } = rig
 
   const init = host.sent.find((message) => message.method === 'ui/initialize')
@@ -262,7 +261,7 @@ test('handshake mounts a writable Codex seat and reads no project before an expl
   assert.equal(typeof props.workspaces.subscribe, 'function')
   assert.ok(statuses.includes(null), 'the pre-mount status clears when the project list lands')
 
-  assert.equal(rig.snapshotCalls().length, 0, 'nothing is read before the reader picks a workspace')
+  assert.equal(rig.snapshotCalls().length, 0)
 
   // The empty-selection guard: even a forced watch on an empty root reads nothing.
   const seen = []
@@ -364,20 +363,15 @@ test('a workspace switch drops the previous project late success and late refusa
   runtime.destroy()
 })
 
-test('clearing the workspace stops ledger reads but the visible picker still discovers projects', async () => {
-  const rig = await boot()
+test('discovering the first workspace supplies a default to the already open panel', async () => {
+  const rig = await boot({ items: [] })
   const { runtime, schedule } = rig
-  const off = runtime.port.watch('', '/one', () => assert.fail('cleared workspace received a frame'))
-  runtime.requestRefresh()
-  off()
-  rig.answerSnapshot()
-  await flush()
+  assert.equal(runtime.workspaces.getSnapshot().defaultWorkspaceId, undefined)
   await schedule.advance(5000)
   const added = { workspaceId: 'w3', title: 'Three', path: '/three', sessionIds: [] }
-  rig.answerTool('panel_projects', {}, { structuredContent: { items: [...GLOBAL_ITEMS, added] } })
+  rig.answerTool('panel_projects', {}, { structuredContent: { items: [added] } })
   await flush()
-  assert.equal(runtime.workspaces.getSnapshot().items.at(-1).path, '/three')
-  assert.equal(rig.snapshotCalls().length, 1)
+  assert.equal(runtime.workspaces.getSnapshot().defaultWorkspaceId, 'w3')
   assert.equal(schedule.count(), 1)
   runtime.destroy()
   assert.equal(schedule.count(), 0)
@@ -710,11 +704,13 @@ test('machine config waits for submitted prefs and the latest acknowledged prefs
   runtime.destroy()
 })
 
-test('live snapshots refresh the picker while retaining the source chat and manual choice', async () => {
-  const rig = await boot({ items: PRESELECT_ITEMS })
+test('live snapshots retain the source chat and update the default if the remembered project is removed', async () => {
+  const rig = await boot({ projects: { items: PRESELECT_ITEMS, prefs: { lastWorkspaceId: 'w2' } } })
   const { runtime } = rig
   const workspaces = runtime.workspaces
   const listBefore = workspaces.getSnapshot()
+  assert.equal(listBefore.defaultWorkspaceId, 'w2')
+  assert.equal(rig.snapshotCalls()[0].params.arguments.workspaceId, 'w1', 'the source chat workspace prevails')
   const respond = (workspaceId, items) => rig.answerTool('panel_snapshot', { workspaceId }, {
     structuredContent: { workspaceId, items, frame: frameOf(items.find(it => it.workspaceId === workspaceId).path) },
   })
@@ -726,6 +722,7 @@ test('live snapshots refresh the picker while retaining the source chat and manu
   respond('w2', fresh)
   await flush()
   assert.equal(workspaces.getSnapshot().items.length, 3)
+  assert.equal(workspaces.getSnapshot().defaultWorkspaceId, 'w2')
   assert.equal(VIEW.sessionIdOf(workspaces.getSnapshot().items), 'thread-9')
   await rig.schedule.advance(5000)
   rig.answerTool('panel_snapshot', { workspaceId: 'w2' }, {
@@ -733,6 +730,7 @@ test('live snapshots refresh the picker while retaining the source chat and manu
   })
   await flush()
   assert.deepEqual(Array.from(workspaces.getSnapshot().items, it => it.path), ['/three'])
+  assert.equal(workspaces.getSnapshot().defaultWorkspaceId, 'w3')
   assert.equal(rig.mounts.length, 1)
   runtime.destroy()
 })

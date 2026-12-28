@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string')
@@ -10,6 +10,7 @@ const fields = {
   pinnedTabs: strings,
   mapStyle: value => value === 'glow' || value === 'plain',
   disabledPlugins: list => strings(list) && !list.includes('pipeline'),
+  lastWorkspaceId: value => typeof value === 'string' && isAbsolute(value),
 }
 
 // This is a Codex preference, separate from the Core settings shared by all three hosts.

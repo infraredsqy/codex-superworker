@@ -5,7 +5,7 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "dd38103038707c6da03979d5d2462c0ca8bebd77",
+    "commit": "e0d77d3434ec8804e6e03351fb9cff8dcb941703",
     "corePath": "packages/superworker-core",
     "standaloneUiPath": "lib/standalone-ui"
   },
@@ -1228,8 +1228,8 @@
     },
     {
       "path": "vendor/superworker-ui/superworker-ui.js",
-      "bytes": 1314657,
-      "sha256": "f3489b6d95980ebeb9b8cb3a6d2fc312be608a0ff9b1348c7eb7e20a04c1cbd4",
+      "bytes": 1314822,
+      "sha256": "8cbe98fbb78e58990b293bba543f35fe340a1e6d1d4bae0c3e9ec4aadcd380c4",
       "kind": "ui",
       "origin": "lib/standalone-ui/superworker-ui.js"
     },

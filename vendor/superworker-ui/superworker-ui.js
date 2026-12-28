@@ -28339,17 +28339,18 @@ var SuperworkerUI = (function(exports) {
 		const hasSession = sessionId !== void 0 && sessionId.length > 0;
 		const t = useT();
 		const workspaceStore = props.workspaces ?? NO_WORKSPACES;
-		const items = import_react.useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getSnapshot, workspaceStore.getSnapshot).items;
+		const workspaceList = import_react.useSyncExternalStore(workspaceStore.subscribe, workspaceStore.getSnapshot, workspaceStore.getSnapshot);
+		const items = workspaceList.items;
 		const mine = import_react.useMemo(() => workspaceOf(items, sessionId), [items, sessionId]);
 		const [pickedSpace, setPickedSpace] = import_react.useState(void 0);
 		const chosen = import_react.useMemo(() => {
-			if (pickedSpace === void 0) return mine;
 			if (pickedSpace === null) return void 0;
-			return items.find((item) => item.workspaceId === pickedSpace) ?? mine;
+			return items.find((item) => item.workspaceId === pickedSpace) ?? mine ?? items.find((item) => item.workspaceId === workspaceList.defaultWorkspaceId);
 		}, [
 			pickedSpace,
 			mine,
-			items
+			items,
+			workspaceList.defaultWorkspaceId
 		]);
 		const workspaceRoot = chosen?.path ?? "";
 		const pickedNone = pickedSpace === null && mine !== void 0;
@@ -28739,7 +28740,10 @@ var SuperworkerUI = (function(exports) {
 			items,
 			chosenId: chosen?.workspaceId ?? "",
 			sessionless: !hasSession,
-			onPick: (workspaceId) => setPickedSpace(workspaceId.length === 0 ? null : workspaceId)
+			onPick: (workspaceId) => {
+				setPickedSpace(workspaceId.length === 0 ? null : workspaceId);
+				workspaceStore.onPick?.(workspaceId);
+			}
 		}))), import_react.createElement("div", { className: "superworker-head-right" }, import_react.createElement(PanelDoors, {
 			updateNotice,
 			updateOpen,

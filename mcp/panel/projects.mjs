@@ -112,10 +112,7 @@ export function rootEntriesOf(projects) {
 }
 
 /**
- * The selector's choices out of a project listing: one item per distinct root — the first
- * spelling wins, junk (non-absolute) roots drop — sorted by title then path so the order does
- * not depend on page or project order. The shape is exactly the upstream `WorkspaceChoice`; no
- * extra field rides along, because the upstream seam consumes this list verbatim.
+ * Keep the desktop's project order so the first workspace is also meaningful without a chat.
  */
 export function buildWorkspaceItems(rootEntries) {
   const byKey = new Map()
@@ -132,10 +129,7 @@ export function buildWorkspaceItems(rootEntries) {
       sessionIds: [],
     })
   }
-  return [...byKey.values()].sort((a, b) => (
-    a.title < b.title ? -1 : a.title > b.title ? 1
-      : panelRootKey(a.path) < panelRootKey(b.path) ? -1 : 1
-  ))
+  return [...byKey.values()]
 }
 
 /**

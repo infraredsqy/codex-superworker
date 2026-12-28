@@ -83,7 +83,7 @@ function fakeReader({ failRoots = [] } = {}) {
 const listingOf = (data, next = null) => ({ data, ...(next ? { next } : {}) })
 const project = (name, roots, id = null) => ({ ...(id === null ? {} : { id }), name, roots: roots.map((path) => ({ path })) })
 
-test('one WorkspaceChoice per distinct root, exact four-field shape, sorted by title then path', async () => {
+test('one WorkspaceChoice per distinct root, in desktop project order', async () => {
   const session = fakeSession({ pages: [listingOf([
     project('Alpha', [rootA, rootB], 'p1'),
     project('Alpha', [rootC], 'p2'),
@@ -95,13 +95,13 @@ test('one WorkspaceChoice per distinct root, exact four-field shape, sorted by t
   assert.equal(answer.selectedRoot, null)
   assert.equal(answer.source, null)
   const paths = answer.items.map((item) => item.path)
-  assert.deepEqual(paths, [resolve(rootA), resolve(rootB), resolve(rootC), resolve(join(BASE, 'junk')), resolve(join(BASE, 'named-root'))])
+  assert.deepEqual(paths, [resolve(rootA), resolve(rootB), resolve(rootC), resolve(join(BASE, 'named-root')), resolve(join(BASE, 'junk'))])
   for (const item of answer.items) {
     assert.deepEqual(Object.keys(item), ['workspaceId', 'title', 'path', 'sessionIds'], 'items carry exactly the upstream WorkspaceChoice fields')
     assert.equal(item.workspaceId, item.path)
     assert.deepEqual(item.sessionIds, [])
   }
-  assert.deepEqual(answer.items.map((item) => item.title), ['Alpha', 'Alpha', 'Alpha', 'Junk', 'named-root'], 'same names keep distinct roots; a nameless project falls back to its basename')
+  assert.deepEqual(answer.items.map((item) => item.title), ['Alpha', 'Alpha', 'Alpha', 'named-root', 'Junk'], 'same names keep distinct roots; a nameless project falls back to its basename')
   const second = await panelProjects({ session })
   assert.deepEqual(second.items, answer.items, 'the same listing yields the same stable identities')
 })
