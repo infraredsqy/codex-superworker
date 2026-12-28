@@ -1,16 +1,18 @@
-/** Read the current Codex legs for the standalone UI, over the snapshot's existing connection. */
+/** Read the local Codex sessions for the panel over the snapshot's existing connection. */
 import { sameFilePath } from '../desktop/session.mjs'
 import { panelLedgerRoot } from './projects.mjs'
 
-// Match the panel's runSessionOf: newest run regardless of host, later entry wins ties.
-// A discussion or an old Codex attempt must never stand in for the current worker.
-function latestRun(raw) {
-  let note
-  try { note = JSON.parse(raw) } catch { return null }
-  if (!Array.isArray(note?.run)) return null
+function readNote(raw) {
+  try { return JSON.parse(raw) } catch { return null }
+}
+
+// Match the shared panel: compare timestamps within a note kind, later entry wins ties.
+function latestRef(note, kind) {
+  const refs = note?.[kind]
+  if (!Array.isArray(refs)) return null
   let latest = null
   let latestTime = -Infinity
-  for (const ref of note.run) {
+  for (const ref of refs) {
     if (typeof ref?.session !== 'string' || !ref.session) continue
     const time = Date.parse(ref.at)
     if (Number.isFinite(time)) {
@@ -29,11 +31,40 @@ function heldThreads({ reading, sessions }) {
     for (const hold of holds) {
       const node = typeof hold === 'string' ? hold : hold?.id
       if (!node) continue
-      const run = latestRun(sessions.notes?.[node + '.json'])
+      const run = latestRef(readNote(sessions.notes?.[node + '.json']), 'run')
       if (run?.host === 'codex') ids.add(run.session)
     }
   }
   return ids
+}
+
+const THREAD_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const THREAD_LIST_BATCH_SIZE = 100
+
+// Resolve the map's recorded targets against Codex's local index, including settled
+// nodes. Only the current activity reader needs to pull any conversation content.
+export async function readPanelSessionIds(session, { reading, sessions }) {
+  const candidates = new Set()
+  for (const [id, node] of Object.entries(reading.nodes ?? {})) {
+    const note = readNote(sessions.notes?.[id + '.json'])
+    const discussion = latestRef(note, 'discussion')
+    const run = latestRef(note, 'run')
+    for (const ref of [discussion, run, { session: node.session }]) {
+      if (typeof ref?.session !== 'string' || !THREAD_ID.test(ref.session)) continue
+      if (!ref.host || ref.host === 'codex') candidates.add(ref.session)
+    }
+  }
+  const ids = [...candidates]
+  const known = []
+  for (let offset = 0; offset < ids.length; offset += THREAD_LIST_BATCH_SIZE) {
+    const includedThreadIds = ids.slice(offset, offset + THREAD_LIST_BATCH_SIZE)
+    const page = await session.call('thread/list', { includedThreadIds, limit: includedThreadIds.length }, READ)
+      .catch(() => null)
+    for (const thread of page?.data ?? []) {
+      if (includedThreadIds.includes(thread.id)) known.push(thread.id)
+    }
+  }
+  return known
 }
 
 // Only display fields cross into the page. Leave reasoning, tool output, patches and

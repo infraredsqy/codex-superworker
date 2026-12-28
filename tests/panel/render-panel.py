@@ -17,6 +17,7 @@ HOST = """<!doctype html><meta charset="utf-8">
 <iframe sandbox="allow-scripts allow-forms" title="Panel"></iframe>
 <script>
 const frame = document.querySelector('iframe')
+window.openedLinks = []
 function send(body) { frame.contentWindow.postMessage({jsonrpc:'2.0', ...body}, '*') }
 onmessage = async ({source, data}) => {
   if (source !== frame.contentWindow || data.jsonrpc !== '2.0') return
@@ -25,7 +26,10 @@ onmessage = async ({source, data}) => {
     window.manual = params.active
   } else if (method === 'ui/initialize') {
     send({id, result: {protocolVersion:'2026-01-26', hostInfo:{name:'Lab Host',version:'1'},
-      hostCapabilities:{serverTools:{}}, hostContext:{theme:window.theme||'dark', locale:'zh-CN'}}})
+      hostCapabilities:{serverTools:{}, openLinks:{}}, hostContext:{theme:window.theme||'dark', locale:'zh-CN'}}})
+  } else if (method === 'ui/open-link') {
+    window.openedLinks.push(params.url)
+    send({id, result:{}})
   } else if (method === 'tools/call') {
     const manual = window.manual && params.name === 'panel_snapshot'
     const answer = await window.bridgeCall(JSON.stringify({tool: params.name, arguments: params.arguments, scope: window.scope}))
@@ -262,6 +266,22 @@ def render_current_run(page, setup, out, shots, bridge):
     panel.locator(".superworker-oplate-n").wait_for(state="detached", timeout=12000)
     panel.locator(".superworker-ofin-title, .superworker-oidle.is-done").first.wait_for()
     capture(page, out, shots, "current-done.png")
+
+    # Use the actual recorded chat after it leaves the activity list.
+    snapshot = rpc(bridge, {"action": "call", "scope": "b", "tool": "panel_snapshot",
+                            "arguments": {"workspaceId": setup["workspaces"]["b"]}})["result"]["structuredContent"]
+    note = json.loads(snapshot["frame"]["sessions"]["notes"][run["node"] + ".json"])
+    thread_id = note["run"][-1]["session"]
+    assert thread_id in snapshot["knownSessionIds"] and not snapshot["activity"], snapshot["activity"]
+    panel.get_by_text("概览", exact=True).click()
+    card = panel.locator(f'.superworker-mnode[data-id="{run["node"]}"][title*="长按进入这条会话"]')
+    card.click()
+    assert page.evaluate("window.openedLinks") == []
+    card.hover()
+    page.mouse.down()
+    page.wait_for_function("window.openedLinks.length === 1", timeout=2500)
+    page.mouse.up()
+    assert page.evaluate("window.openedLinks") == [f"codex://threads/{thread_id}"]
     teardown(page, panel, "current session")
 
 

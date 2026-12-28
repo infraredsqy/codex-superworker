@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-superworker",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "SuperWorker for Codex: plan, run, and advance multi-step .superworker/ agent pipelines across Codex, DSH, and Antigravity via one superworker MCP tool.",
   "author": {
     "name": "codex-superworker"

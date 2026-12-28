@@ -134,6 +134,7 @@ function isRecord(value) {
  * Event rows come on that same beat, without a second watch or streaming channel. */
 function createActivityStore() {
   const sessions = { ids: [], byId: {} }
+  const knownSessions = new Set()
   const empty = Object.freeze({})
   const listeners = new Set()
   let events = empty
@@ -146,14 +147,18 @@ function createActivityStore() {
       return () => listeners.delete(listener)
     },
   }
-  function replace(activity = []) {
+  function replace(activity = [], knownSessionIds = []) {
+    // Keep the set passed at mount alive as the selected workspace's frame changes.
+    knownSessions.clear()
+    for (const id of knownSessionIds) knownSessions.add(id)
+    for (const { row } of activity) knownSessions.add(row.id)
     if (!activity.length && !sessions.ids.length) return
     sessions.ids = activity.map(({ row }) => row.id)
     sessions.byId = Object.fromEntries(activity.map(({ row }) => [row.id, row]))
     events = Object.fromEntries(activity.map(({ row, events }) => [row.id, events]))
     for (const listener of listeners) listener()
   }
-  return { sessions, windows, replace }
+  return { sessions, knownSessions, windows, replace }
 }
 
 /** The panel reads and writes preferences through the host's settings document. */
@@ -252,6 +257,7 @@ function createRuntime(deps) {
   let sourceWorkspace = null
   let timer = null
   let handle = null
+  let canOpenLinks = false
 
   const locale = createLocaleSource(ui && ui.WORD_TABLES)
   const activity = createActivityStore()
@@ -322,6 +328,18 @@ function createRuntime(deps) {
     return data
   }
 
+  function openSession(threadId) {
+    if (closed || !activity.knownSessions.has(threadId)) return
+    deps.setStatus?.(null)
+    const failed = () => {
+      if (closed) return
+      deps.setStatus?.(locale.getSnapshot().active === 'zh'
+        ? 'Codex 未能打开这条聊天。' : 'Codex could not open this chat.')
+    }
+    void call('ui/open-link', { url: 'codex://threads/' + encodeURIComponent(threadId) })
+      .then(result => { if (result?.isError) failed() }, failed)
+  }
+
   /* ---- the tool reads ---- */
 
   function workspaceIdOf(root) {
@@ -363,7 +381,7 @@ function createRuntime(deps) {
     try {
       const value = await callPort('panel_action', workspaceId, action, args, actionTimeoutMs)
       if (value?.ok === true && typeof value.text === 'string') {
-        // Without a chat-navigation API a successful consultation stays on the panel.
+        // A newly created consultation may not be part of the current workspace snapshot yet.
         if (action.startsWith('consult') && !value.text) return { ...value, text: locale.getSnapshot().t('tour.stage.plus.toast') }
         return value
       }
@@ -465,7 +483,7 @@ function createRuntime(deps) {
     }
     if (current !== subscription) return
     current.inFlight = false
-    activity.replace(data?.activity)
+    activity.replace(data?.activity, data?.knownSessionIds)
     current.deliver?.(failure ?? data.frame)
     if (current === subscription && current.again) {
       current.again = false
@@ -515,6 +533,8 @@ function createRuntime(deps) {
         port,
         sessionId,
         sessions: activity.sessions,
+        knownSessions: activity.knownSessions,
+        openSession: canOpenLinks ? openSession : undefined,
         windows: activity.windows,
         prefs,
         workspaces,
@@ -542,6 +562,7 @@ function createRuntime(deps) {
         appCapabilities: {},
       })
       if (closed) return
+      canOpenLinks = info?.hostCapabilities?.openLinks != null
       hostContext(info && typeof info === 'object' ? info.hostContext : {})
       transport.send({ method: 'ui/notifications/initialized', params: {} })
       await loadProjects()

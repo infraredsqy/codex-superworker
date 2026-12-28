@@ -20,7 +20,7 @@ import { panelPrefs } from './panel/prefs.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
 import { openVerifiedDesktopClient, readDesktopBinding } from '../launcher/plugin-link.mjs'
 import { createPanelReader, panelProjects, panelSnapshot, withPanelSession } from './panel/reading.mjs'
-import { readPanelActivity } from './panel/activity.mjs'
+import { readPanelActivity, readPanelSessionIds } from './panel/activity.mjs'
 import { renderPanelDocument } from './panel/view/assemble.mjs'
 import { createToolHandler, engineResult, runStdio, toolError } from './shared/server.mjs'
 export { argvOf, isHelpOnly, toolError, validateToolArguments } from './shared/server.mjs'
@@ -70,7 +70,7 @@ const PANEL_PROJECTS_TOOL = {
 const PANEL_SNAPSHOT_TOOL = {
   name: 'panel_snapshot',
   title: 'SuperWorker Panel Snapshot',
-  description: 'Read a workspace ledger frame, its current Codex session activity and the desktop project list.',
+  description: 'Read a workspace ledger frame, its local Codex session links and activity, and the desktop project list.',
   inputSchema: {
     type: 'object',
     properties: { workspaceId: { type: 'string', description: 'A workspaceId exactly as a panel_projects item carried it.' } },
@@ -153,15 +153,18 @@ function createPanelExtensions({ desktop, vendorRoot, homeDir, ioFor, prefs }) {
         }
         panelReader ??= createPanelReader({ vendorRoot })
         // The picker and validation share one project/list. Only the selected
-        // ledger's current Codex workers need desktop reads after mount.
+        // ledger supplies candidate sessions.
         return withPanelSession({ open: openPanelSession }, async (session) => {
           const projects = await panelProjects({ session })
           if (!projects.ok) return toolError(projects.reason)
           const { items } = projects
           const answer = await panelSnapshot({ workspaceId, items, reader: panelReader })
           if (!answer.ok) return { ...toolError(answer.reason), structuredContent: { items } }
-          const activity = await readPanelActivity(session, answer.frame)
-          return { content: [], structuredContent: { workspaceId: answer.workspaceId, frame: answer.frame, items, activity } }
+          const [activity, knownSessionIds] = await Promise.all([
+            readPanelActivity(session, answer.frame),
+            readPanelSessionIds(session, answer.frame),
+          ])
+          return { content: [], structuredContent: { workspaceId: answer.workspaceId, frame: answer.frame, items, activity, knownSessionIds } }
         })
       }
       if (name === 'panel_prefs') {
