@@ -6,13 +6,15 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `mcp/dsh/door-record.mjs` | 门牌记录契约：两种门牌拼写的形状判定、扫描路（`SW_DSH_DOOR_FILE` / `SW_DSH_DOORS_DIR` / `DSH_HOME` / `SW_DOORS_DIR`，缺省 `<home>/.dsh/superworker/doors` 与 `<home>/.superworker/doors`）、进程活性过滤、按 `pid:port:token` 身份去重、「只有一个门牌」的选择（多个即歧义，绝不猜）。 |
+| `mcp/dsh/door-record.mjs` | 读取 DSH 专用目录和共享目录的门牌，按 `pid:port:token` 去重，供预检和派单共同判断哪些实例在线。 |
 | `mcp/dsh/loopback-door.mjs` | 环回请求缝：`node:http`、一请求一 socket（`agent:false`）、bearer 头、响应字节上限；故障按相位分级——`connect`（请求从未到达门牌，可证未派出）与 `sent`（字节已出门，结果只能算不明）。从不重试、从不跟随重定向、从不读代理变量。 |
 | `mcp/dsh/dsh-dispatch.mjs` | 适配器主体：`createDshDispatch(deps, options)`（`probe` / `preflight` / `dispatch` / `auditTrail`）与 `createDshExecutor(deps, options)`（管线执行器契约 `dispatch(request) → OpenedSession`）。 |
 
 运行时独立性：三份模块只 import Node 内建与彼此（相对路径），无子进程、无其他仓库检出、无 Python、无 DSH 服务依赖；打包件（`scripts/pack.mjs` 整目录携带 `mcp/`）之外没有任何仓库依赖。`deps` 全缝可注入，测试不需要真实机器。
 
 ## 接收契约（对齐 DSH `inbound-door`）
+
+Windows 可能将旧进程号分给其他程序。预检和派单都先查询候选门牌的 `/health`，只统计响应成功且进程号相符的实例。只有一个在线时直接使用它，旧门牌可以留在原处。确有多个在线实例时，可用 `SW_DSH_DOOR_FILE` 指定其中一份门牌。只有选中的实例会收到 `/open`。
 
 - `GET /health`、`GET /models`、`POST /open`，均带 `Authorization: Bearer <token>`；信封 `200 {ok:true, protocolVersion, …}` / `200 {ok:false, code, detail?}`。
 - `/open` 请求体 `{cwd, prompt, model?, effort?}`：cwd 必须是含 `.superworker/` 记录树的工区根（本适配器在本地预检同一门槛，`no-record-directory` 拒绝时不发任何网络请求）；prompt 是完整管线任务原文；model 是显式路由（宿主 `requireExplicitModel` 开启时必填）；effort 只与 model 绑定出现（无 model 的 effort 按 `verb-refused` 拒绝，不投递）。
@@ -22,7 +24,7 @@
 | outcome | 含义 | 典型 code |
 | --- | --- | --- |
 | `opened` | 宿主已开聊，回执含唯一 `sessionId`（`{sessionId, state, settled:false}`——仅接单回执，绝不宣称任务已结算；结算以管线记录为准） | — |
-| `not-dispatched` | 可证明没有任何请求出门：本地门槛、无活门牌、歧义、身份不符、门牌拒绝信封、4xx | `verb-refused` / `no-record-directory` / `door-offline` / `door-invalid-response` / `door-ambiguous` / `door-identity-changed` / `door-unauthorized` / `model-required` / `model-unknown` / `effort-unknown` / `door-refused` / `dsh-config-invalid` |
+| `not-dispatched` | 未发送开聊请求或宿主明确拒绝。只读探测可能已经发生 | `verb-refused` / `no-record-directory` / `door-offline` / `door-invalid-response` / `door-ambiguous` / `door-identity-changed` / `door-unauthorized` / `model-required` / `model-unknown` / `effort-unknown` / `door-refused` |
 | `unknown` | 请求可能已到达宿主、回执未完整回来：sent 相位超时/断连/响应过大、5xx、ok:true 缺 sessionId、非 JSON 回答 | `door-timeout` / `door-interrupted` / `door-response-too-large` / `door-error-answer` / `receipt-lost` / `door-invalid-answer` |
 
 **单次尝试**：`dispatch` 一次只发一枪。拒绝、故障、丢回执都不会触发重发，也不会改投其他宿主或模型；再次派发永远是调用方的显式新决定。选型判定只用目录能证明的事实：目录 `complete` 且整词（含缺省路由）无匹配 → `model-unknown` 拒绝；目录不完整或读不到 → 放行但答案带 `unconfirmed` 备注（不明不冒充通过）。effort 只在该模型条目列出的档位集合能证明时判定（`effort-unknown`），列不出则随行不判。
@@ -47,8 +49,7 @@
 # 工作树根；专项已进默认套件（package.json 的 npm test 含 tests/dsh/ 与 tests/dsh-entry.test.mjs）
 node --test --test-force-exit tests/dsh/
 node --test --test-force-exit tests/dsh-entry.test.mjs
-# 完整回归（SW_UPSTREAM_DIR 指向冻结同步源）
-$env:SW_UPSTREAM_DIR = (Resolve-Path '../dsh-superworker/.tmp/codex-p1-a-core').Path
+# 完整回归（默认使用同级的 DSH 和 Antigravity 仓库）
 npm test
 ```
 

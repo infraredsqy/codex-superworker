@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDshDispatch, defaultDshDeps } from '../../mcp/dsh/dsh-dispatch.mjs'
 import { doorRequest } from '../../mcp/dsh/loopback-door.mjs'
+import { createHostsProbe } from '../../mcp/hosts-probe.mjs'
 import { createDshDoorDouble, deadPid, doorRecord, mintToken, writeDoorFile } from './helpers/door-double.mjs'
 
 /** The rig: one temp root, one workspace with a record tree, one door double, both door files, one adapter. */
@@ -229,6 +230,21 @@ test('a rotated token surfacing at the catalog: /models answering 401 blocks the
   assert.equal(door.state.mintedCount, 0)
 })
 
+test('a recycled PID with a closed port does not hide the one answering DSH door', async (t) => {
+  const { adapter, workspace, legacy, unified, door, root } = await rig(t)
+  await writeDoorFile(legacy, doorRecord({ pid: process.pid, port: await closedPort(), token: mintToken() }), 'stale.json')
+  const probe = createHostsProbe({ homeDir: root, env: { SW_DSH_DOORS_DIR: legacy, SW_DOORS_DIR: unified }, resolveCodexExe: () => null })
+  const checks = await probe.preflight({ host: 'dsh', models: [goodSelection.model] })
+  assert.ok(checks.every(check => check.severity === 'ok'))
+  const planned = await adapter.preflight({ cwd: workspace, ...goodSelection })
+  assert.equal(planned.ok, true, JSON.stringify(planned.checks))
+  assert.equal(planned.door.port, door.state.port)
+  assert.equal(door.state.openCount, 0)
+  const verdict = await adapter.dispatch({ cwd: workspace, prompt: 'x', ...goodSelection })
+  assert.equal(verdict.outcome, 'opened')
+  assert.equal(door.state.openCount, 1)
+})
+
 test('ambiguity: two live confirmed instances refuse; the pinned record dispatches at exactly the pinned door', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'sw-dsh-ambiguous-'))
   const workspace = join(root, 'ws')
@@ -240,15 +256,22 @@ test('ambiguity: two live confirmed instances refuse; the pinned record dispatch
   const [portA, portB] = await Promise.all([first.listen(), second.listen()])
   await writeDoorFile(legacy, doorRecord({ spelling: 'legacy', pid: process.pid, port: portA, token: first.token, profile: 'first', startedAt: '2026-02-08T00:00:00.000Z' }))
   await writeDoorFile(unified, doorRecord({ spelling: 'unified', pid: process.pid, port: portB, token: second.token, profile: 'second', startedAt: '2026-02-08T01:00:00.000Z' }))
-  const ambiguousAdapter = createDshDispatch(defaultDshDeps(), { env: { SW_DSH_DOORS_DIR: legacy, SW_DOORS_DIR: unified }, homeDir: root })
+  const env = { SW_DSH_DOORS_DIR: legacy, SW_DOORS_DIR: unified }
+  const ambiguousAdapter = createDshDispatch(defaultDshDeps(), { env, homeDir: root })
+  const preflight = env => createHostsProbe({ env, homeDir: root, resolveCodexExe: () => null })
+    .preflight({ host: 'dsh', models: [goodSelection.model] })
   try {
     const verdict = await ambiguousAdapter.dispatch({ cwd: workspace, prompt: 'x', ...goodSelection })
     assert.equal(verdict.code, 'door-ambiguous')
     assert.equal(first.state.openCount, 0)
     assert.equal(second.state.openCount, 0, 'an ambiguous dispatch reaches no door at all')
+    assert.ok((await preflight(env)).some(check => check.severity === 'block' && check.check === 'door-ambiguous'))
     // The explicit pin breaks the tie — and only the pinned door is asked.
+    const pinnedEnv = { ...env, SW_DSH_DOOR_FILE: join(legacy, `${process.pid}.json`) }
+    const otherProbes = second.state.healthCount
+    assert.ok((await preflight(pinnedEnv)).every(check => check.severity === 'ok'))
     const pinned = createDshDispatch(defaultDshDeps(), {
-      env: { SW_DSH_DOOR_FILE: join(legacy, `${process.pid}.json`), SW_DSH_DOORS_DIR: legacy, SW_DOORS_DIR: unified },
+      env: pinnedEnv,
       homeDir: root,
       auditFile: join(root, 'audit.jsonl'),
     })
@@ -256,6 +279,7 @@ test('ambiguity: two live confirmed instances refuse; the pinned record dispatch
     assert.equal(pinnedVerdict.outcome, 'opened')
     assert.equal(pinnedVerdict.door.profile, 'first')
     assert.equal(first.state.mintedCount, 1)
+    assert.equal(second.state.healthCount, otherProbes)
     assert.equal(second.state.openCount, 0, 'the unpinned door is never re-targeted')
   } finally {
     first.close()

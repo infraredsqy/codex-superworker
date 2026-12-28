@@ -24,6 +24,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { chooseDoor, parseDoorHealth, pidIsAlive, validateDoorRecord } from './dsh/door-record.mjs'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 /** The vendored engine carries the one door-location reader (`SW_DOORS_DIR` and friends live there). */
@@ -81,16 +82,6 @@ async function readJsonFile(filePath) {
     return isRecordObject(parsed) ? parsed : null
   } catch {
     return null
-  }
-}
-
-function pidIsAlive(pid) {
-  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid < 1) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return error?.code === 'EPERM'
   }
 }
 
@@ -253,16 +244,8 @@ async function probeDoorCandidate(candidate, timeoutMs) {
     return null
   }
   if (health.status !== 200) return null
-  const body = (() => {
-    try {
-      const parsed = JSON.parse(health.text)
-      return isRecordObject(parsed) ? parsed : null
-    } catch {
-      return null
-    }
-  })()
-  if (body === null) return null
-  if (body.ok !== true || body.pid !== candidate.pid) return null
+  const { health: body } = parseDoorHealth(health.text, candidate.pid)
+  if (!body) return null
   const host = nonEmptyString(body.host) ?? candidate.namedHost
   if (host === null) return null
   const capabilities = Array.isArray(body.capabilities)
@@ -602,12 +585,15 @@ export function createHostsProbe({
       if (!byIdentity.has(key)) byIdentity.set(key, candidate)
     }
 
-    for (const file of await jsonFilesIn(globalDoorsDir(home, env))) {
-      add(doorCandidateOf(await readJsonFile(file), null, null))
-    }
     const explicitDshFile = nonEmptyString(env.SW_DSH_DOOR_FILE)
+    for (const file of await jsonFilesIn(globalDoorsDir(home, env))) {
+      const candidate = doorCandidateOf(await readJsonFile(file), null, null)
+      if (explicitDshFile && candidate?.namedHost === 'dsh') continue
+      add(candidate)
+    }
     if (explicitDshFile !== null) {
-      add(doorCandidateOf(await readJsonFile(explicitDshFile), 'superworker-dsh-door', 'dsh'))
+      const record = await readJsonFile(explicitDshFile)
+      if (validateDoorRecord(record, explicitDshFile).ok) add(doorCandidateOf(record, null, 'dsh'))
     } else {
       const explicitDshDir = nonEmptyString(env.SW_DSH_DOORS_DIR)
       const dshHome = nonEmptyString(env.DSH_HOME)
@@ -791,7 +777,12 @@ export function createHostsProbe({
       }
     }
     const discovered = await discover()
-    const target = discovered.find((entry) => entry.capability.host === host)
+    const targets = discovered.filter(entry => entry.capability.host === host)
+    if (host === 'dsh' && targets.length > 1) {
+      const choice = chooseDoor(targets.map(entry => entry.capability))
+      return [{ check: choice.code, severity: 'block', summary: choice.detail }]
+    }
+    const target = targets[0]
     if (target === null || target === undefined) {
       checks.push({
         check: 'host-unreachable',

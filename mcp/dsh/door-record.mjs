@@ -171,12 +171,24 @@ export async function discoverDshDoors(deps, env = process.env, homeDir) {
   return { ok: true, doors, config }
 }
 
-/**
- * The one door a dispatch may ride: exactly one live record — never a choice between instances.
- * Several live records at once are an ambiguity this adapter refuses (the caller may pin one file
- * with `SW_DSH_DOOR_FILE` to break it); none is offline. An adapter that guessed among instances
- * would be the re-target road this module exists to keep shut.
- */
+/** Planning and dispatch use the same /health envelope. A PID alone can be recycled. */
+export function parseDoorHealth(text, pid) {
+  let health
+  try {
+    health = JSON.parse(text)
+  } catch {
+    return { ok: false, code: 'door-invalid-response', detail: '/health answered a body that is not JSON' }
+  }
+  if (!isRecordObject(health) || health.ok !== true) {
+    return { ok: false, code: 'door-invalid-response', detail: '/health answered without the door envelope' }
+  }
+  if (health.pid !== pid) {
+    return { ok: false, code: 'door-identity-changed', detail: `/health named pid ${JSON.stringify(health.pid)} but the door record names pid ${pid} — nothing was dispatched` }
+  }
+  return { ok: true, health }
+}
+
+/** Count only doors that answered /health. SW_DSH_DOOR_FILE can select a specific instance. */
 export function chooseDoor(doors, config) {
   if (doors.length === 1) return { ok: true, door: doors[0] }
   if (doors.length === 0) {

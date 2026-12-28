@@ -27,7 +27,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { DEFAULT_HEALTH_TIMEOUT_MS, DEFAULT_MODELS_TIMEOUT_MS, DEFAULT_OPEN_TIMEOUT_MS, doorRequest, isConnectPhase } from './loopback-door.mjs'
-import { RECORD_DIR_NAME, chooseDoor, discoverDshDoors, pidIsAlive } from './door-record.mjs'
+import { RECORD_DIR_NAME, chooseDoor, discoverDshDoors, parseDoorHealth, pidIsAlive } from './door-record.mjs'
 
 /** The host word this adapter dispatches at — and at no other. */
 export const DISPATCH_HOST_WORD = 'dsh'
@@ -172,19 +172,14 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
     }
   }
 
-  /** The probe-confirmed door of this call: record shape, live pid, `/health` identity, the envelope's own facts. */
-  async function confirmedDoor(secrets) {
-    const found = await discoverDshDoors(deps, env, options.homeDir)
-    if (!found.ok) return refused('dsh-config-invalid', 'the DSH door discovery settings are unusable')
-    const chosen = chooseDoor(found.doors, found.config)
-    if (!chosen.ok) return refused(chosen.code, chosen.detail)
-    const door = chosen.door
+  async function checkDoor(door) {
     let answer
     try {
       answer = await deps.request({ address: door.host, port: door.port, path: '/health', method: 'GET', token: door.token, timeoutMs: healthTimeoutMs })
     } catch (error) {
-      if (isConnectPhase(error)) return refused('door-offline', `the door record at ${door.path} names pid ${door.pid} on port ${door.port}, which no listener took (${sanitizeDetail(error.message, secrets)}) — the record is stale; nothing was dispatched`)
-      return refused('door-offline', `the door at http://${door.host}:${door.port} did not answer /health (${sanitizeDetail(error.message, secrets)}) — nothing was dispatched`)
+      const detail = sanitizeDetail(error.message, [door.token])
+      if (isConnectPhase(error)) return refused('door-offline', `the door record at ${door.path} names pid ${door.pid} on port ${door.port}, which no listener took (${detail}) — the record is stale; nothing was dispatched`)
+      return refused('door-offline', `the door at http://${door.host}:${door.port} did not answer /health (${detail}) — nothing was dispatched`)
     }
     if (answer.status === 401 || answer.status === 403) {
       return refused('door-unauthorized', `the door refused /health with HTTP ${answer.status} — the token read from ${door.path} does not match the process holding the port (the record is stale)`)
@@ -192,19 +187,18 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
     if (answer.status !== 200) {
       return refused('door-invalid-response', `/health answered HTTP ${answer.status} at http://${door.host}:${door.port}`)
     }
-    let health
-    try {
-      health = JSON.parse(answer.text)
-    } catch {
-      return refused('door-invalid-response', '/health answered a body that is not JSON')
-    }
-    if (!isRecordObject(health) || health.ok !== true) {
-      return refused('door-invalid-response', '/health answered without the door envelope')
-    }
-    if (health.pid !== door.pid) {
-      return refused('door-identity-changed', `/health named pid ${JSON.stringify(health.pid)} but the door record at ${door.path} records pid ${door.pid} — the instance behind the door changed; nothing was dispatched`)
-    }
-    return { ok: true, door, health }
+    const result = parseDoorHealth(answer.text, door.pid)
+    return result.ok ? { ok: true, door, health: result.health } : refused(result.code, result.detail)
+  }
+
+  async function confirmedDoor() {
+    const { doors, config } = await discoverDshDoors(deps, env, options.homeDir)
+    const checks = await Promise.all(doors.map(checkDoor))
+    const live = checks.filter(check => check.ok)
+    // Keep the newest record's actual failure when none answered.
+    if (!live.length && checks.length) return checks[0]
+    const choice = chooseDoor(live.map(check => check.door), config)
+    return choice.ok ? live[0] : refused(choice.code, choice.detail)
   }
 
   /** The catalog reading behind a named model: the word is judged only when the catalog proves it. */
@@ -348,7 +342,7 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
     if (!workspace.ok) return finish(workspace, { request: { cwd, ...labels, ...(await requestFingerprintOf(prompt)) } })
 
     // The probe-confirmed door: discovery, then this door's own /health identity check.
-    const confirmed = await confirmedDoor(secrets)
+    const confirmed = await confirmedDoor()
     if (!confirmed.ok) return finish(confirmed, { request: { cwd, ...labels, ...(await requestFingerprintOf(prompt)) } })
     const { door, health } = confirmed
     secrets.push(door.token)
@@ -377,8 +371,7 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
 
   /** The read-only probe: the confirmed door and its own self-description, without any dispatch. */
   async function probe() {
-    const secrets = []
-    const confirmed = await confirmedDoor(secrets)
+    const confirmed = await confirmedDoor()
     if (!confirmed.ok) return confirmed
     const { door, health } = confirmed
     return {
@@ -414,7 +407,7 @@ export function createDshDispatch(deps = defaultDshDeps(), options = {}) {
     if (effort !== undefined && model === undefined) checks.push(refused('verb-refused', 'an effort names nothing without the model it is bound to'))
     if (checks.length > 0) return { ok: false, wouldOpen: false, checks, unconfirmed: [] }
     const secrets = []
-    const confirmed = await confirmedDoor(secrets)
+    const confirmed = await confirmedDoor()
     if (!confirmed.ok) return { ok: false, wouldOpen: false, checks: [confirmed], unconfirmed: [] }
     const { door, health } = confirmed
     secrets.push(door.token)
