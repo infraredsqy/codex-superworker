@@ -13,7 +13,7 @@ import {
   verifyWorktreeAssociation, resolveProject, projectIdForDispatch, resolveModel, resolveSkill, buildTurnInput,
   createDesktopThread, readServiceIdentity,
 } from '../../mcp/desktop/dispatch.mjs'
-import { connectDesktopSession } from '../../mcp/desktop/session.mjs'
+import { AppServerError, connectDesktopSession } from '../../mcp/desktop/session.mjs'
 import { createDesktopExecutor } from '../../mcp/desktop/executor.mjs'
 import { createDesktopReviewThread } from '../../mcp/desktop/review.mjs'
 import { openDesktopProject } from '../../launcher/plugin-link.mjs'
@@ -342,40 +342,53 @@ test('create omits all permission fields when no desktop selection is supplied',
   }
 })
 
-test('a review validates the source project and asks for a persistent fork at most once', async () => {
+test('review validates the source, resolves policy without thread/start, and only continues after a definite compact refusal', async () => {
   const root = trackWs(mkdtempSync(join(tmpdir(), 'swd-review-')))
   const project = fakeProject({ id: 'local-project', roots: [root] })
-  for (const matching of [false, true]) {
+  for (const scenario of ['wrong-project', 'lost-fork', 'wrong-sandbox', 'unsupported-compact', 'lost-compact']) {
     const calls = []
-    const session = { async call(method, params) {
+    const session = { on: () => () => {}, async call(method, params) {
       calls.push(method)
       switch (method) {
         case 'project/list': return { data: [project] }
-        case 'thread/read': return { thread: {
-          id: 'planning', cwd: root, ephemeral: false, projectId: matching ? project.id : 'other-project',
-        } }
+        case 'thread/read': return { thread: params.threadId === 'review-chat'
+          ? { id: 'review-chat', status: { type: 'idle' } }
+          : { id: 'planning', cwd: root, ephemeral: false, projectId: scenario === 'wrong-project' ? 'other-project' : project.id } }
         case 'thread/turns/list': return { data: [{ status: 'inProgress', id: 'active' }, { status: 'completed', id: 'last' }] }
         case 'account/read': throw new Error('no desktop mode choice')
-        case 'thread/start':
-          assert.equal(params.ephemeral, true)
-          return { thread: { id: 'settings-check', ephemeral: true, projectId: project.id },
-            cwd: root, model: 'gpt-6-luna', modelProvider: 'mock', reasoningEffort: 'low',
-            activePermissionProfile: { id: ':read-only' }, sandbox: { type: 'readOnly' },
-            approvalPolicy: 'on-request', approvalsReviewer: 'user', runtimeWorkspaceRoots: [root] }
-        case 'thread/unsubscribe': return {}
+        case 'config/read': return { config: { model: 'gpt-6-luna', model_provider: 'mock',
+          model_reasoning_effort: 'low', default_permissions: ':read-only', approvals_reviewer: 'auto_review' }, origins: {} }
+        case 'configRequirements/read': return { requirements: null }
+        case 'permissionProfile/list': return { data: [{ id: ':read-only', allowed: true }] }
         case 'thread/fork':
           assert.equal(params.lastTurnId, 'last')
           assert.equal(params.permissions, ':read-only')
           assert.equal(params.ephemeral, false)
-          throw new Error('response lost')
+          if (scenario === 'lost-fork') throw new Error('response lost')
+          return { thread: { id: 'review-chat', forkedFromId: 'planning', projectId: project.id, ephemeral: false },
+            cwd: root, model: 'gpt-6-luna', modelProvider: 'mock', reasoningEffort: 'low',
+            activePermissionProfile: { id: ':read-only', extends: null },
+            sandbox: { type: 'readOnly', networkAccess: scenario === 'wrong-sandbox' },
+            approvalPolicy: 'on-request', approvalsReviewer: 'guardian_subagent', runtimeWorkspaceRoots: [root + sep, root] }
+        case 'thread/name/set': return {}
+        case 'thread/compact/start':
+          throw new AppServerError(method, scenario === 'unsupported-compact' ? -32601 : 'timeout', 'lab failure')
         default: assert.fail('unexpected method ' + method)
       }
     } }
-    await assert.rejects(() => createDesktopReviewThread({
-      session, repoRoot: root, workspaceRoot: root, review: { threadId: 'planning', compact: false },
-      name: 'Review', checkLaunch() {},
-    }), matching ? /fork result.*unconfirmed/ : /target workspace and project/)
-    assert.equal(calls.filter(method => method === 'thread/fork').length, matching ? 1 : 0)
-    assert.equal(calls.filter(method => method === 'thread/start').length, matching ? 1 : 0)
+    const create = () => createDesktopReviewThread({
+      session, repoRoot: root, workspaceRoot: root, review: { threadId: 'planning', compact: true },
+      name: 'Review', timeoutMs: 2000, checkLaunch() {},
+    })
+    if (scenario === 'unsupported-compact') {
+      assert.equal((await create()).threadId, 'review-chat')
+    } else {
+      const errors = { 'wrong-project': /target workspace and project/, 'lost-fork': /fork result.*unconfirmed/,
+        'wrong-sandbox': /unexpected origin, workspace, model, or permissions/, 'lost-compact': /review chat review-chat was created/ }
+      await assert.rejects(create, errors[scenario])
+    }
+    assert.equal(calls.filter(method => method === 'thread/fork').length, scenario === 'wrong-project' ? 0 : 1)
+    assert.equal(calls.includes('thread/start') || calls.includes('thread/settings/update'), false)
+    assert.equal(calls.filter(method => method === 'thread/read').length, scenario === 'unsupported-compact' ? 2 : 1)
   }
 })

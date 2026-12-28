@@ -112,7 +112,7 @@ async function withDesktop(lab, { registerProject }, exercise) {
       const transport = await createProxyTransport({ exe, sock: launch.endpoints.sockPath, env })
       session = await connectDesktopSession({
         clientName: 'installed-lab', transport, expectedCodexHome: codexHome,
-        grants: ['project/create', 'mcpServerStatus/list', 'mcpServer/tool/call'],
+        grants: ['project/create', 'mcpServerStatus/list', 'mcpServer/tool/call', 'config/batchWrite'],
       })
       return session
     }
@@ -360,6 +360,16 @@ test('installed Codex forks the planning chat, then compacts and delivers a seco
       const marker = 'The plan is to preserve this acceptance criterion.'
       const verdict = 'The first review requires a follow-up.'
       const summary = marker + ' ' + verdict
+      const configPath = join(lab.codexHome, 'config.toml')
+      const setDefaultProfile = async value => {
+        await session.call('config/batchWrite', {
+          edits: [{ keyPath: 'default_permissions', value, mergeStrategy: 'upsert' }],
+          filePath: configPath, reloadUserConfig: true,
+        })
+        const config = readFileSync(configPath, 'utf8')
+        assert.doesNotMatch(config, /trust_level\s*=\s*["']trusted/)
+        return config
+      }
       const completed = async (id, input) => {
         const deadline = Date.now() + 15000
         while (Date.now() < deadline) {
@@ -417,6 +427,7 @@ test('installed Codex forks the planning chat, then compacts and delivers a seco
       mock.setScript({ mode: 'reply', text: 'Work delivered' })
       await finish(await advance())
 
+      const beforeFirstFork = await setDefaultProfile(':workspace')
       mock.setScript({ mode: 'reply', text: verdict })
       const first = await advance()
       const firstRequest = mock.requests.at(-1)
@@ -428,7 +439,9 @@ test('installed Codex forks the planning chat, then compacts and delivers a seco
       assert.ok(isInside(lab.codexHome, firstChat.path))
       const firstContext = readFileSync(firstChat.path, 'utf8').trim().split('\n').map(JSON.parse)
         .findLast(entry => entry.type === 'turn_context').payload
-      assert.equal(firstContext.active_permission_profile.id, ':read-only')
+      assert.equal(firstContext.active_permission_profile.id, ':workspace')
+      assert.equal(readFileSync(configPath, 'utf8'), beforeFirstFork, 'writable review dispatch must not trust the project')
+      await setDefaultProfile(':read-only')
       const fix = await add('Fix the first review finding')
       await call('dag', ['depend', fix, '--on', first.node])
       writeFileSync(join(workspace, '.superworker', 'nodes', first.node, 'report.md'), verdict, 'utf8')
@@ -438,6 +451,7 @@ test('installed Codex forks the planning chat, then compacts and delivers a seco
       assert.equal(fixed.node, fix)
       await finish(fixed)
 
+      const beforeSecondFork = readFileSync(configPath, 'utf8')
       const beforeSecond = mock.requests.length
       mock.setScript({ mode: 'handler', handler: (_, n) => reply(n === beforeSecond + 1 ? summary : 'Accepted') })
       const second = await advance()
@@ -446,6 +460,7 @@ test('installed Codex forks the planning chat, then compacts and delivers a seco
       assert.equal(secondChat.projectId, project.id)
       assert.equal(mock.requests.length - beforeSecond, 2, 'only the compaction and its following review call the model')
       assert.ok(JSON.stringify(mock.requests.at(-1).input).includes(summary))
+      assert.equal(readFileSync(configPath, 'utf8'), beforeSecondFork)
       await finish(second)
       assert.match(await call('cycle', ['list']), /installed-review[^\n]*archived/)
     })

@@ -1,8 +1,9 @@
 /** Match Codex Desktop's saved local new-chat selection at thread creation.
  * Nothing here writes desktop state, answers an approval, or changes an existing chat. */
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { sameFilePath } from './session.mjs'
 
 export const PERMISSION_READS = [
   'account/read', 'config/read', 'configRequirements/read', 'permissionProfile/list',
@@ -16,6 +17,9 @@ const modes = {
   'read-only': { permissions: ':read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' },
 }
 const sandboxModes = { ':danger-full-access': 'danger-full-access', ':workspace': 'workspace-write', ':read-only': 'read-only' }
+const sandboxTypes = { 'danger-full-access': 'dangerFullAccess', 'workspace-write': 'workspaceWrite', 'read-only': 'readOnly' }
+
+export const reviewerKey = reviewer => reviewer === 'auto_review' ? 'guardian_subagent' : reviewer
 
 // This is the only desktop-private format dependency. Desktop 26.1218 stores
 // per-owner preferences separately from the active renderer owner. Read both
@@ -69,42 +73,92 @@ function selectedSettings(choice, config) {
 function allowsPreset(req, settings, model) {
   const required = req?.autoReview?.requiredOnModels
   if (required?.length && (!model || required.includes(model.replace(/^[\w-]+\//, '')))) return false
-  const { permissions, approvalPolicy, approvalsReviewer } = settings
+  const { permissions, sandbox, approvalPolicy, approvalsReviewer } = settings
   if (req?.allowedPermissionProfiles && req.allowedPermissionProfiles[permissions] !== true) return false
   if (approvalPolicy === undefined) return true // Named profiles keep their own policy.
-  if (req?.allowedSandboxModes && !req.allowedSandboxModes.includes(sandboxModes[permissions])) return false
+  if (req?.allowedSandboxModes && !req.allowedSandboxModes.includes(sandboxModes[permissions] ?? sandbox)) return false
   if (req?.allowedApprovalPolicies && !req.allowedApprovalPolicies.includes(approvalPolicy)) return false
   const reviewers = req?.allowedApprovalsReviewers
-  return !reviewers || reviewers.includes(approvalsReviewer) ||
-    (approvalsReviewer === 'guardian_subagent' && reviewers.includes('auto_review'))
+  return !reviewers || reviewers.some(reviewer => reviewerKey(reviewer) === reviewerKey(approvalsReviewer))
+}
+
+async function profileAllowed(session, cwd, id) {
+  const cursors = new Set()
+  let cursor = null
+  do {
+    const page = await session.call('permissionProfile/list', { cwd, limit: 100, cursor })
+    const profile = page.data.find(entry => entry.id === id)
+    if (profile) return profile.allowed === true
+    cursor = page.nextCursor
+    if (cursors.has(cursor)) break
+    cursors.add(cursor)
+  } while (cursor)
+  return false
 }
 
 /** Return only thread/start fields. Missing or incompatible desktop state
  * leaves the shared service in charge, without blocking or resending a node. */
-export async function desktopThreadPermissions({ session, cwd, model }) {
+export async function desktopThreadPermissions({ session, cwd, model, configuration, requirements }) {
   try {
     const account = await session.call('account/read', { refreshToken: false })
     const choice = readSelection(session.codexHome, account)
     if (choice === undefined) return
-    const { config, origins } = await session.call('config/read', { cwd, includeLayers: true })
+    const { config, origins } = configuration ?? await session.call('config/read', { cwd, includeLayers: true })
     // Passing a preset at thread/start would override an explicit project policy.
     const policy = /^(?:profiles\.[^.]+\.)?(?:default_permissions|sandbox_mode|sandbox_workspace_write|permissions|approval_policy|approvals_reviewer)(?:\.|$)/
     if (Object.entries(origins).some(([key, origin]) => policy.test(key) && origin.name.type === 'project')) return
     const settings = selectedSettings(choice, config)
     if (!settings) return
-    const { requirements } = await session.call('configRequirements/read', {})
-    if (requirements === undefined || !allowsPreset(requirements, settings, model ?? config.model)) return
+    const managed = requirements === undefined ? (await session.call('configRequirements/read', {})).requirements : requirements
+    if (managed === undefined || !allowsPreset(managed, settings, model ?? config.model)) return
     if (process.platform === 'win32' && (await session.call('windowsSandbox/readiness', {})).status !== 'ready') return
-    let cursor = null
-    do {
-      const page = await session.call('permissionProfile/list', { cwd, limit: 100, cursor })
-      const profile = page.data.find(({ id }) => id === settings.permissions)
-      if (profile) return profile.allowed === true ? settings : undefined
-      cursor = page.nextCursor
-    } while (cursor)
+    if (await profileAllowed(session, cwd, settings.permissions)) return settings
   } catch {
     // The desktop database and experimental read methods vary by host version.
     // Never include configuration or account data in the delivery receipt.
     return
   }
+}
+
+/** Resolve the target's local Windows fork policy with read-only calls and explicit overrides. */
+export async function desktopReviewPermissions({ session, cwd, model, configuration }) {
+  const { config } = configuration
+  const { requirements } = await session.call('configRequirements/read', {})
+  if (requirements === undefined) return
+  const desktop = await desktopThreadPermissions({ session, cwd, model, configuration, requirements })
+  let permissions = desktop?.permissions ?? config.default_permissions
+  let sandbox = permissions == null ? config.sandbox_mode : undefined
+  const matchingTrust = new Set(Object.entries(config.projects ?? {})
+    .filter(([path]) => isAbsolute(path) && sameFilePath(path, cwd))
+    .map(([, project]) => project?.trust_level))
+  if (matchingTrust.size > 1) return
+  const [trust] = matchingTrust
+  if (permissions == null && (sandbox == null || sandbox === 'workspace-write')) {
+    const { status } = await session.call('windowsSandbox/readiness', {})
+    if (status !== 'ready' && status !== 'notConfigured') return
+    if (sandbox === 'workspace-write') {
+      if (status !== 'ready') sandbox = 'read-only'
+    } else {
+      permissions = status === 'ready' && (trust === 'trusted' || trust === 'untrusted') ? ':workspace' : ':read-only'
+    }
+  }
+  if (permissions == null && !Object.hasOwn(sandboxTypes, sandbox)) return
+  const settings = {
+    ...(permissions == null ? { sandbox } : { permissions }),
+    approvalPolicy: desktop?.approvalPolicy ?? config.approval_policy ?? (trust === 'untrusted' ? 'untrusted' : 'on-request'),
+    approvalsReviewer: desktop?.approvalsReviewer ?? config.approvals_reviewer ?? 'user',
+  }
+  if (!allowsPreset(requirements, settings, model)) return
+  if (permissions != null && !desktop && !await profileAllowed(session, cwd, permissions)) return
+
+  const type = sandboxTypes[sandboxModes[permissions] ?? sandbox]
+  // Named workspace permissions do not take the legacy sandbox_workspace_write extras.
+  const extras = sandbox === 'workspace-write' ? config.sandbox_workspace_write : undefined
+  const writableRoots = extras?.writable_roots ?? []
+  if (!Array.isArray(writableRoots) || writableRoots.some(root => typeof root !== 'string' || !isAbsolute(root))) return
+  const expectedSandbox = type === 'workspaceWrite' ? {
+    type, writableRoots, networkAccess: extras?.network_access ?? false,
+    excludeTmpdirEnvVar: extras?.exclude_tmpdir_env_var ?? false, excludeSlashTmp: extras?.exclude_slash_tmp ?? false,
+  } : type === 'readOnly' ? { type, networkAccess: false } : type ? { type } : null
+  return { settings, expectedSandbox, runtimeWorkspaceRoots: [cwd, ...writableRoots] }
 }

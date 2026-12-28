@@ -1,10 +1,10 @@
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { DesktopDispatchError, resolveProject, threadStartParams, verifyWorktreeAssociation } from './dispatch.mjs'
-import { desktopThreadPermissions } from './permissions.mjs'
-import { sameFilePath } from './session.mjs'
+import { defaultDesktopModel, DesktopDispatchError, resolveProject, verifyWorktreeAssociation } from './dispatch.mjs'
+import { desktopReviewPermissions, reviewerKey } from './permissions.mjs'
+import { AppServerError, MethodRefusedError, sameFilePath } from './session.mjs'
 
-export const REVIEW_METHODS = ['thread/fork', 'thread/compact/start', 'thread/unsubscribe']
+export const REVIEW_METHODS = ['thread/fork', 'thread/compact/start']
 
 async function latestCompletedTurn(session, threadId) {
   const cursors = new Set()
@@ -22,42 +22,43 @@ async function latestCompletedTurn(session, threadId) {
   throw new DesktopDispatchError('review-source', `planning or review chat ${threadId} has no completed turn to fork`)
 }
 
-const sandboxModes = { readOnly: 'read-only', workspaceWrite: 'workspace-write', dangerFullAccess: 'danger-full-access' }
+async function reviewSettings({ session, workspaceRoot, model, effort, modelProvider }) {
+  // thread/start may persist project trust even for an ephemeral chat. Read the target
+  // settings and explicitly override the source chat's policy in the fork request.
+  const configuration = await session.call('config/read', { cwd: workspaceRoot, includeLayers: true })
+  const { config } = configuration
+  const targetModel = model ?? config.model ?? await defaultDesktopModel(session)
+  const provider = modelProvider ?? config.model_provider ?? 'openai'
+  const reasoningEffort = effort ?? config.model_reasoning_effort ?? undefined
+  if (!targetModel || !provider) throw new DesktopDispatchError('review-policy', 'App Server did not identify the target review model route')
+  const policy = await desktopReviewPermissions({ session, cwd: workspaceRoot, model: targetModel, configuration })
+  if (!policy) throw new DesktopDispatchError('review-policy', 'App Server could not resolve the target review settings from read-only configuration')
+  return {
+    policy, reasoningEffort,
+    params: {
+      ...policy.settings, runtimeWorkspaceRoots: policy.runtimeWorkspaceRoots,
+      model: targetModel, modelProvider: provider,
+      ...(reasoningEffort === undefined ? {} : { config: { model_reasoning_effort: reasoningEffort } }),
+    },
+  }
+}
 
-async function reviewSettings({ session, projectId, workspaceRoot, model, effort, modelProvider }) {
-  const threadPermissions = await desktopThreadPermissions({ session, cwd: workspaceRoot, model })
-  const params = threadStartParams({ projectId, workspaceRoot, threadPermissions, model, effort, modelProvider, ephemeral: true })
-  // Ask Codex to resolve new-chat policy in the target checkout. Fork defaults come from the source
-  // or global config, so omission cannot express target policy. The ephemeral chat runs no turn.
-  const baseline = await session.call('thread/start', { ...params, config: { ...params.config, thread_unload_delay_secs: 0 } })
-  if (!baseline?.thread?.id || baseline.thread.ephemeral !== true) {
-    throw new DesktopDispatchError('review-policy', 'App Server could not confirm an ephemeral review settings check')
-  }
-  try {
-    const { activePermissionProfile, sandbox, approvalPolicy, approvalsReviewer, runtimeWorkspaceRoots } = baseline
-    const permissions = activePermissionProfile?.id
-    const legacy = sandboxModes[sandbox?.type]
-    if ((!permissions && !legacy) || !sandbox?.type || !approvalPolicy || !approvalsReviewer ||
-        !Array.isArray(runtimeWorkspaceRoots) || !baseline.model || !baseline.modelProvider ||
-        (model !== undefined && baseline.model !== model) ||
-        (modelProvider != null && baseline.modelProvider !== modelProvider) ||
-        (effort !== undefined && baseline.reasoningEffort !== effort) ||
-        (baseline.thread.projectId ?? null) !== projectId ||
-        typeof baseline.cwd !== 'string' || !sameFilePath(baseline.cwd, workspaceRoot)) {
-      throw new DesktopDispatchError('review-policy', 'App Server could not resolve the target review settings')
-    }
-    return {
-      baseline,
-      params: {
-        ...(permissions ? { permissions } : { sandbox: legacy }),
-        approvalPolicy, approvalsReviewer, runtimeWorkspaceRoots,
-        model: baseline.model, modelProvider: baseline.modelProvider,
-        ...(baseline.reasoningEffort == null ? {} : { config: { model_reasoning_effort: baseline.reasoningEffort } }),
-      },
-    }
-  } finally {
-    await session.call('thread/unsubscribe', { threadId: baseline.thread.id }, { timeoutMs: 2000 }).catch(() => {})
-  }
+function samePathSet(actual, expected) {
+  return Array.isArray(actual) &&
+    actual.every(path => typeof path === 'string' && isAbsolute(path) && expected.some(item => sameFilePath(path, item))) &&
+    expected.every(path => actual.some(item => sameFilePath(item, path)))
+}
+
+function sandboxMatches(actual, expected) {
+  if (!actual?.type) return false
+  if (expected === null) return true // App Server materializes a confirmed named profile.
+  if (actual.type !== expected.type) return false
+  if (expected.type === 'dangerFullAccess') return true
+  if ((actual.networkAccess ?? false) !== expected.networkAccess) return false
+  return expected.type !== 'workspaceWrite' ||
+    (samePathSet(actual.writableRoots, expected.writableRoots) &&
+      (actual.excludeTmpdirEnvVar ?? false) === expected.excludeTmpdirEnvVar &&
+      (actual.excludeSlashTmp ?? false) === expected.excludeSlashTmp)
 }
 
 /** Compaction acknowledges admission immediately. Wait for the compacted item and its completed turn. */
@@ -74,21 +75,33 @@ async function compactReview({ session, threadId, timeoutMs }) {
   const offTurn = session.on('turn/completed', event => {
     if (event?.threadId !== threadId) return
     const { id, status } = event.turn ?? {}
-    if (status === 'completed' && items.has(id)) compacted.resolve()
-    else if (started.has(id)) compacted.reject(new Error(`compaction ended with ${status} without a confirmed result`))
+    if (status === 'completed' && items.has(id)) compacted.resolve(null)
+    else if (started.has(id) || items.has(id)) compacted.resolve(`compaction ended with ${status} without a confirmed result`)
   })
   const offClose = session.transportRef?.onClose?.(() => compacted.reject(new Error('connection closed during compaction')))
   const timer = setTimeout(() => compacted.reject(new Error('compaction completion was not confirmed')), timeoutMs)
   compacted.promise.catch(() => {})
+  let warning
   try {
     await session.call('thread/compact/start', { threadId })
-    await compacted.promise
+    warning = await compacted.promise
+  } catch (error) {
+    if (!(error instanceof MethodRefusedError) &&
+        !(error instanceof AppServerError && [-32601, -32602].includes(error.appServerCode))) throw error
+    warning = error.message
   } finally {
     clearTimeout(timer)
     offClose?.()
     offTurn()
     offItem()
     offStart()
+  }
+  if (warning) {
+    const { thread } = await session.call('thread/read', { threadId, includeTurns: false })
+    if (thread?.id !== threadId || thread.status?.type !== 'idle') {
+      throw new Error(`${warning}; review chat is not confirmed idle`)
+    }
+    console.warn('[superworker] review chat %s continues without confirmed compaction: %s', threadId, warning)
   }
 }
 
@@ -102,12 +115,11 @@ export async function createDesktopReviewThread({
   ])
   if (source?.id !== sourceId || source.ephemeral !== false || !isAbsolute(source.cwd ?? '') ||
       !verifyWorktreeAssociation({ workspaceRoot: source.cwd, repoRoot, requireBacklink: true }).ok ||
-      !verifyWorktreeAssociation({ workspaceRoot, repoRoot, requireBacklink: true }).ok ||
       (source.projectId ?? null) !== projectId) {
     throw new DesktopDispatchError('review-source', `source chat ${sourceId} is not a persistent chat in the target workspace and project`)
   }
   const lastTurnId = await latestCompletedTurn(session, sourceId)
-  const settings = await reviewSettings({ session, projectId, workspaceRoot, model, effort, modelProvider })
+  const settings = await reviewSettings({ session, workspaceRoot, model, effort, modelProvider })
   checkLaunch()
   let threadId
   try {
@@ -115,27 +127,26 @@ export async function createDesktopReviewThread({
       ...settings.params, threadId: sourceId, lastTurnId, cwd: workspaceRoot, ephemeral: false, excludeTurns: true,
     })
     threadId = forked?.thread?.id
-    const { baseline } = settings
+    const { policy, params, reasoningEffort } = settings
     if (typeof threadId !== 'string' || threadId === '' || threadId === sourceId ||
         forked.thread.forkedFromId !== sourceId || forked.thread.ephemeral !== false ||
         (forked.thread.projectId ?? null) !== projectId ||
         typeof forked.cwd !== 'string' || !sameFilePath(forked.cwd, workspaceRoot) ||
-        !sameFilePath(forked.thread.cwd ?? '', workspaceRoot) ||
-        ['model', 'modelProvider', 'reasoningEffort', 'approvalPolicy', 'approvalsReviewer',
-          'activePermissionProfile', 'sandbox', 'runtimeWorkspaceRoots']
-          .some(key => !isDeepStrictEqual(forked[key], baseline[key]))) {
+        forked.model !== params.model || forked.modelProvider !== params.modelProvider ||
+        (reasoningEffort !== undefined && forked.reasoningEffort !== reasoningEffort) ||
+        !isDeepStrictEqual(forked.approvalPolicy, params.approvalPolicy) ||
+        reviewerKey(forked.approvalsReviewer) !== reviewerKey(params.approvalsReviewer) ||
+        (params.permissions !== undefined && forked.activePermissionProfile?.id !== params.permissions) ||
+        !sandboxMatches(forked.sandbox, policy.expectedSandbox) ||
+        !samePathSet(forked.runtimeWorkspaceRoots, policy.runtimeWorkspaceRoots)) {
       throw new Error('App Server returned a fork with unexpected origin, workspace, model, or permissions')
     }
     await session.call('thread/name/set', { threadId, name })
-    await session.call('thread/settings/update', {
-      threadId, model: baseline.model,
-      ...(baseline.reasoningEffort == null ? {} : { reasoningEffort: baseline.reasoningEffort }),
-    })
     if (compact) {
       checkLaunch()
       await compactReview({ session, threadId, timeoutMs })
     }
-    return { threadId, model: baseline.model, effort: baseline.reasoningEffort ?? undefined }
+    return { threadId, model: forked.model, effort: forked.reasoningEffort ?? undefined }
   } catch (error) {
     const detail = threadId && threadId !== sourceId
       ? `review chat ${threadId} was created`

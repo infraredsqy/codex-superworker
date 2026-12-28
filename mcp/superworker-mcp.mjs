@@ -293,9 +293,10 @@ export function createMcpHandler({
 
     const io = ioFor(engine, root, threadCwd)
     const bindsRoute = argv[0] === 'hold' || (argv[0] === 'cycle' && ['create', 'start', 'add'].includes(argv[1]))
-    const threadId = !helpOnly && bindsRoute && io.executor.reviewFork ? threadIdOf(meta) : null
-    if (threadId !== null && await matchesRouteWorkspace(threadId, root)) {
-      io.callerSession = threadId
+    const threadId = !helpOnly && bindsRoute ? threadIdOf(meta) : null
+    if (threadId !== null) {
+      io.callerSession = async () =>
+        io.executor.reviewFork && await matchesRouteWorkspace(threadId, root) ? threadId : undefined
       io.callerSessionHost = 'codex'
     }
     const outcome = await engine.answer(argv, io)

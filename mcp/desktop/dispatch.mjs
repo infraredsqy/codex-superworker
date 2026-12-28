@@ -153,26 +153,28 @@ function isDirExists(path) {
   try { return statSync(path).isDirectory() } catch { return false }
 }
 
-/**
- * Resolve the explicit model and effort against the served catalog. The model must be listed,
- * visible, and support the effort; nothing is ever substituted (no fallback model, no default
- * effort). `allowUnlisted` only relaxes *listing* for provider-local models a build may omit
- * from model/list — the effort check still applies and the caller still names the provider
- * explicitly.
- */
-export async function resolveModel({ session, model, effort, allowUnlisted = false }) {
-  if (typeof model !== 'string' || model.trim() === '') throw new DesktopDispatchError('model-mismatch', 'model must be a non-empty string')
-  const trimmedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
+async function findDesktopModel(session, matches) {
   let cursor = undefined
-  let entry = null
   for (let page = 0; page < 32; page += 1) {
     const answer = await session.call('model/list', cursor === undefined ? { limit: 200, includeHidden: true } : { limit: 200, includeHidden: true, cursor })
     const data = Array.isArray(answer?.data) ? answer.data : []
-    entry = data.find((item) => item !== null && typeof item === 'object' && item.id === model) ?? null
-    if (entry !== null) break
+    const entry = data.find(item => item !== null && typeof item === 'object' && matches(item))
+    if (entry !== undefined) return entry
     if (typeof answer?.nextCursor !== 'string' || answer.nextCursor === '') break
     cursor = answer.nextCursor
   }
+  return null
+}
+
+export async function defaultDesktopModel(session) {
+  return (await findDesktopModel(session, item => item.isDefault === true && !item.hidden))?.id
+}
+
+/** Validate the requested model and effort against the catalog. An unlisted model requires an explicit provider. */
+export async function resolveModel({ session, model, effort, allowUnlisted = false }) {
+  if (typeof model !== 'string' || model.trim() === '') throw new DesktopDispatchError('model-mismatch', 'model must be a non-empty string')
+  const trimmedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
+  const entry = await findDesktopModel(session, item => item.id === model)
   if (entry === null) {
     if (allowUnlisted) return { model, ...(trimmedEffort === undefined ? {} : { effort: trimmedEffort }), listed: false, entry: null }
     throw new DesktopDispatchError('model-not-listed', `model ${JSON.stringify(model)} is not in the served catalog; refusing without substitution`)
@@ -241,18 +243,6 @@ export async function readServiceIdentity(session) {
   return { pid }
 }
 
-export function threadStartParams({ projectId, workspaceRoot, threadPermissions, model, effort, modelProvider, ephemeral = false }) {
-  return {
-    ...threadPermissions,
-    ...(projectId == null ? {} : { projectId }),
-    cwd: resolve(workspaceRoot),
-    ephemeral,
-    ...(model === undefined ? {} : { model, allowProviderModelFallback: false }),
-    ...(modelProvider == null ? {} : { modelProvider }),
-    ...(effort === undefined ? {} : { config: { model_reasoning_effort: effort } }),
-  }
-}
-
 /**
  * Create the session with the strict creation parameters the experiments validated: persistent
  * (`ephemeral: false`), model fallback disabled, inherit host permissions and approval settings, the
@@ -278,9 +268,15 @@ export async function createDesktopThread({
   }
   const selectedModel = typeof model === 'string' && model.trim() !== '' ? model.trim() : undefined
   const selectedEffort = typeof effort === 'string' && effort.trim() !== '' ? effort.trim() : undefined
-  const started = await session.call('thread/start', threadStartParams({
-    projectId, workspaceRoot, threadPermissions, model: selectedModel, effort: selectedEffort, modelProvider,
-  }))
+  const started = await session.call('thread/start', {
+    ...threadPermissions,
+    ...(projectId === null ? {} : { projectId }),
+    cwd: resolve(workspaceRoot),
+    ephemeral: false,
+    ...(selectedModel === undefined ? {} : { model: selectedModel, allowProviderModelFallback: false }),
+    ...(modelProvider === null ? {} : { modelProvider }),
+    ...(selectedEffort === undefined ? {} : { config: { model_reasoning_effort: selectedEffort } }),
+  })
   const threadId = started?.thread?.id
   if (typeof threadId !== 'string' || threadId === '') {
     throw new DesktopDispatchError('bad-start', `thread/start answered no thread id: ${JSON.stringify(started)}`)

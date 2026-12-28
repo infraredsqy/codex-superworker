@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { desktopThreadPermissions, PERMISSION_READS } from '../../mcp/desktop/permissions.mjs'
+import { desktopReviewPermissions, desktopThreadPermissions, PERMISSION_READS } from '../../mcp/desktop/permissions.mjs'
 import { account, saveChoice } from './helpers/permission-state.mjs'
 
 const full = { permissions: ':danger-full-access', approvalPolicy: 'never', approvalsReviewer: 'user' }
@@ -111,4 +111,34 @@ test('project policies, unavailable presets and managed requirements remain with
     { autoReview: { requiredOnModels: ['luna'] } },
   ]) assert.equal(await read({ requirements }), undefined)
   if (process.platform === 'win32') assert.equal(await read({ status: 'notConfigured' }), undefined)
+})
+
+test('read-only review resolution distinguishes named profiles, legacy extra roots and Windows trust defaults', async t => {
+  const { cwd, home } = fixture(t)
+  const extras = { writable_roots: [join(home, 'scratch')], network_access: true }
+  async function policy(config, status = 'ready', requirements = null) {
+    const session = { async call(method) {
+      switch (method) {
+        case 'account/read': return {}
+        case 'configRequirements/read': return { requirements }
+        case 'windowsSandbox/readiness': return { status }
+        case 'permissionProfile/list': return { data: [':workspace', ':read-only'].map(id => ({ id, allowed: true })) }
+        default: assert.fail(`unexpected review settings call: ${method}`)
+      }
+    } }
+    return desktopReviewPermissions({ session, cwd, model: 'luna', configuration: { config, origins: {} } })
+  }
+  const named = await policy({ default_permissions: ':workspace', sandbox_workspace_write: extras })
+  assert.deepEqual(named.settings, normal)
+  assert.deepEqual(named.runtimeWorkspaceRoots, [cwd])
+  assert.equal(named.expectedSandbox.networkAccess, false)
+  const legacy = await policy({ sandbox_mode: 'workspace-write', sandbox_workspace_write: extras })
+  assert.equal(legacy.settings.sandbox, 'workspace-write')
+  assert.deepEqual(legacy.runtimeWorkspaceRoots, [cwd, ...extras.writable_roots])
+  assert.equal(legacy.expectedSandbox.networkAccess, true)
+  const trusted = { projects: { [cwd]: { trust_level: 'trusted' } } }
+  assert.deepEqual((await policy(trusted)).settings, normal)
+  assert.equal((await policy(trusted, 'notConfigured')).settings.permissions, ':read-only')
+  assert.equal(await policy(trusted, 'setupRequired'), undefined)
+  assert.equal(await policy(trusted, 'ready', { allowedApprovalPolicies: ['never'] }), undefined)
 })
