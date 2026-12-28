@@ -5,14 +5,14 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "145797427db491c0efe187e761fc7a21b1a20ec9",
+    "commit": "5030d8a011172e8746605ee5273444525ed1ad30",
     "corePath": "packages/superworker-core",
     "standaloneUiPath": "lib/standalone-ui"
   },
   "mcpUpstream": {
     "package": "antigravity-superworker",
     "version": "0.2.0-alpha.1",
-    "commit": "4b983b3504a29e25055c972f3ffcc0700d1bef76",
+    "commit": "b4af259ce8d4e3fff871eec9fd696ce8b163b6d2",
     "path": "mcp/shared",
     "themePath": "sidecars/superworker/ui-theme.mjs"
   },
@@ -1221,15 +1221,15 @@
     },
     {
       "path": "vendor/superworker-ui/superworker-ui.css",
-      "bytes": 373406,
-      "sha256": "aa1ced99fb99eebda1c033dc6d0f862ac00199d4d5abe185fe66e9865cd58ace",
+      "bytes": 373337,
+      "sha256": "5c2924c1b3b9fe54be4bb38a7e67adff8eefdd54f0bb5f74c4ce00eefb37743e",
       "kind": "ui",
       "origin": "lib/standalone-ui/superworker-ui.css"
     },
     {
       "path": "vendor/superworker-ui/superworker-ui.js",
       "bytes": 1317559,
-      "sha256": "997cd5c804c468e854e0e60d48aaf2109e39fa06c90e3cdeb93511b8aaa55e04",
+      "sha256": "824afb4f610e65a98047f6fccc80ae8394ea73eaf6ffdbcf48039dbc8f38d314",
       "kind": "ui",
       "origin": "lib/standalone-ui/superworker-ui.js"
     },
