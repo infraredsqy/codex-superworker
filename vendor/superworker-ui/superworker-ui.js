@@ -14817,6 +14817,12 @@ var SuperworkerUI = (function(exports) {
 		"tour.notice.title": "Before You Start",
 		"tour.notice.hint.lead": "* Click",
 		"tour.notice.hint.tail": "at top right anytime to reopen",
+		"tour.quota.stage.title": "Automated runs use more quota",
+		"tour.quota.stage.sub": "Superworker prioritizes automation and reliable delivery, best suited for ample quota.",
+		"tour.quota.title": "Tips for managing quota usage",
+		"tour.quota.b1": "Pick models per node: keep planning on stronger models and routine execution on lighter ones.",
+		"tour.quota.b2": "Enable only the plugins you need in Superworker settings to reduce usage.",
+		"tour.quota.b3": "Use cross-host interop to split work across platforms based on model strength and available quota.",
 		"update.pill.aria": "Plugin update available: {version}",
 		"update.available.title": "Update available",
 		"update.available.desc": "Compatible with the running DSH host. Open the Plugins detail page to update and hot-reload.",
@@ -15569,6 +15575,12 @@ var SuperworkerUI = (function(exports) {
 		"tour.notice.title": "运行前的小须知",
 		"tour.notice.hint.lead": "* 随时点右上角",
 		"tour.notice.hint.tail": "再次查看本须知",
+		"tour.quota.stage.title": "全自动推进会消耗更多额度",
+		"tour.quota.stage.sub": "超级工坊以自动化与稳定交付为目标，更适合额度充裕的场景。",
+		"tour.quota.title": "控制额度消耗的小技巧",
+		"tour.quota.b1": "按节点选择模型，把规划留给强模型，常规执行交给轻量模型。",
+		"tour.quota.b2": "「工坊配置」中可以按需启用插件从而减少消耗。",
+		"tour.quota.b3": "通过跨宿主协同，在不同平台间按模型强弱与可用额度分工协作。",
 		"update.pill.aria": "发现插件更新 {version}",
 		"update.available.title": "发现可用更新",
 		"update.available.desc": "已通过基座兼容性校验。可前往 DSH 插件详情页执行更新与热重载。",
@@ -27786,6 +27798,28 @@ var SuperworkerUI = (function(exports) {
 			onApply: props.onPick
 		}));
 	}
+	function TourSceneQuota(props) {
+		const t = useT();
+		return import_react.createElement("section", {
+			className: sceneClass("superworker-tour-quota", props.state),
+			"aria-hidden": "true"
+		}, import_react.createElement("div", { className: "superworker-tour-quota-glow" }), import_react.createElement("div", { className: "superworker-tour-quota-emblem" }, import_react.createElement("svg", {
+			viewBox: "0 0 24 24",
+			width: "24",
+			height: "24",
+			fill: "none",
+			stroke: "currentColor",
+			strokeWidth: "1.8",
+			strokeLinecap: "round",
+			strokeLinejoin: "round"
+		}, import_react.createElement("path", { d: "M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" }), import_react.createElement("path", { d: "M12 9v4.2" }), import_react.createElement("circle", {
+			cx: "12",
+			cy: "16.8",
+			r: "0.7",
+			fill: "currentColor",
+			stroke: "none"
+		}))), import_react.createElement("div", { className: "superworker-tour-quota-title" }, t("tour.quota.stage.title")), import_react.createElement("p", { className: "superworker-tour-quota-sub" }, t("tour.quota.stage.sub")));
+	}
 	function TourScenePlus(props) {
 		const t = useT();
 		return import_react.createElement("section", {
@@ -28067,7 +28101,7 @@ var SuperworkerUI = (function(exports) {
 	}
 	//#endregion
 	//#region src/client/views/tour.tsx
-	const SCREENS = 7;
+	const SCREENS = 8;
 	function TourDialog(props) {
 		const t = useT();
 		const { canStart, busy, onStart, onSkip } = props;
@@ -28081,7 +28115,7 @@ var SuperworkerUI = (function(exports) {
 		const start = import_react.useRef(null);
 		const go = import_react.useCallback((to) => {
 			setNav((now) => {
-				const step = Math.min(Math.max(to, 0), 6);
+				const step = Math.min(Math.max(to, 0), 7);
 				if (step === now.step) return now;
 				return {
 					step,
@@ -28091,7 +28125,7 @@ var SuperworkerUI = (function(exports) {
 			});
 		}, []);
 		const first = nav.step === 0;
-		const last = nav.step === 6;
+		const last = nav.step === 7;
 		import_react.useEffect(() => {
 			next.current?.focus();
 		}, []);
@@ -28131,10 +28165,10 @@ var SuperworkerUI = (function(exports) {
 		}), import_react.createElement(TourSceneWelcome, { state: sceneState(1) }), import_react.createElement(UsageNoticeStage, {
 			host,
 			state: sceneState(2)
-		}), import_react.createElement(TourScenePlus, { state: sceneState(3) }), import_react.createElement(TourSceneCurrent, { state: sceneState(4) }), import_react.createElement(TourSceneOverview, { state: sceneState(5) }), import_react.createElement(TourSceneGo, { state: sceneState(6) }))), import_react.createElement("div", {
+		}), import_react.createElement(TourSceneQuota, { state: sceneState(3) }), import_react.createElement(TourScenePlus, { state: sceneState(4) }), import_react.createElement(TourSceneCurrent, { state: sceneState(5) }), import_react.createElement(TourSceneOverview, { state: sceneState(6) }), import_react.createElement(TourSceneGo, { state: sceneState(7) }))), import_react.createElement("div", {
 			className: "superworker-tour-copy",
 			"aria-live": "polite"
-		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, ROUTE_SKILL), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, CONDUCT_SKILL), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(6)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
+		}, import_react.createElement("div", { className: words(0) }, import_react.createElement("h2", { id: "superworker-tour-title-0" }, t("tour.preset.title")), import_react.createElement("p", null, t("tour.preset.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.preset.hint"))), import_react.createElement("div", { className: words(1) }, import_react.createElement("h2", { id: "superworker-tour-title-1" }, t("tour.s1.title")), import_react.createElement("p", null, t("tour.s1.body1"), import_react.createElement("br", null), t("tour.s1.body2"))), import_react.createElement("div", { className: words(2) }, import_react.createElement("h2", { id: "superworker-tour-title-2" }, t("tour.notice.title")), import_react.createElement("p", null, t("notice.body")), import_react.createElement("span", { className: "superworker-tour-hint" }, t("tour.notice.hint.lead"), " ", import_react.createElement("b", null, "i"), " ", t("tour.notice.hint.tail"))), import_react.createElement("div", { className: words(3) }, import_react.createElement("h2", { id: "superworker-tour-title-3" }, t("tour.quota.title")), import_react.createElement("ul", { className: "superworker-tour-list superworker-tour-quota-list" }, import_react.createElement("li", null, t("tour.quota.b1")), import_react.createElement("li", null, t("tour.quota.b2")), import_react.createElement("li", null, t("tour.quota.b3")))), import_react.createElement("div", { className: words(4) }, import_react.createElement("h2", { id: "superworker-tour-title-4" }, t("tour.s2.title")), import_react.createElement("p", null, t("tour.s2.lead")), import_react.createElement("ul", { className: "superworker-tour-list" }, import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd" }, ROUTE_SKILL), " ", t("tour.s2.route")), import_react.createElement("li", null, import_react.createElement("span", { className: "superworker-tour-cmd is-conduct" }, CONDUCT_SKILL), " ", t("tour.s2.conduct")))), import_react.createElement("div", { className: words(5) }, import_react.createElement("h2", { id: "superworker-tour-title-5" }, t("tour.s3.title")), import_react.createElement("p", null, t("tour.s3.body"))), import_react.createElement("div", { className: words(6) }, import_react.createElement("h2", { id: "superworker-tour-title-6" }, t("tour.s4.title")), import_react.createElement("p", null, t("tour.s4.body"), import_react.createElement("span", { className: "superworker-tour-nw" }, t("tour.s4.name")), t("tour.s4.tail"))), import_react.createElement("div", { className: `${words(7)} superworker-tour-words--end` }, import_react.createElement("div", { className: "superworker-tour-words-main" }, import_react.createElement("h2", { id: "superworker-tour-title-7" }, t("tour.s5.title")), import_react.createElement("p", null, t("tour.s5.body1"), import_react.createElement("br", null), t("tour.s5.body2"))), import_react.createElement("button", {
 			type: "button",
 			className: "superworker-tour-btn is-primary",
 			ref: start,
@@ -28191,7 +28225,7 @@ var SuperworkerUI = (function(exports) {
 			ref: next,
 			disabled: last,
 			onClick: () => {
-				if (nav.step + 1 === 6) start.current?.focus();
+				if (nav.step + 1 === 7) start.current?.focus();
 				go(nav.step + 1);
 			}
 		}, import_react.createElement("svg", {
@@ -28219,7 +28253,7 @@ var SuperworkerUI = (function(exports) {
 		const guideRemembers = guideMemory === "answer" && preferences.writable;
 		const [guideReady, setGuideReady] = import_react.useState(false);
 		const storedCoreVersion = guideVersionOf(stored, CORE_GUIDE_ID);
-		const guideOpen = options.readonly !== true && (guideDoor || guideReady && guideMemory !== "pending" && (guideMemory === "default" || storedCoreVersion < 2) && coreGuideVersion < 2);
+		const guideOpen = options.readonly !== true && (guideDoor || guideReady && guideMemory !== "pending" && (guideMemory === "default" || storedCoreVersion < 3) && coreGuideVersion < 3);
 		import_react.useEffect(() => {
 			if (storedCoreVersion >= 1) clearLegacyGuideSeen();
 			if (guideReady || guideMemory === "pending") return;
@@ -28263,11 +28297,11 @@ var SuperworkerUI = (function(exports) {
 		]);
 		const closeGuide = import_react.useCallback(() => {
 			closeDoor();
-			setCoreGuideVersion(2);
+			setCoreGuideVersion(3);
 			clearLegacyGuideSeen();
 			if (guideRemembers) keep(PANEL_PREF_FIELDS.guideVersions, {
 				...stored.guideVersions,
-				[CORE_GUIDE_ID]: 2
+				[CORE_GUIDE_ID]: 3
 			});
 		}, [
 			closeDoor,
