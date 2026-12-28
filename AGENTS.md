@@ -6,6 +6,8 @@
 
 ## 给安装 Agent 的最短路径
 
+若当前目录含 `scripts/pack.mjs`，你拿到的是源码。先在此用 Node.js 26+ 运行 `npm run pack`，进入 `dist/codex-superworker`，再执行以下步骤。不要将源码根传给 `--from`。已拿到独立发布件时直接开始。
+
 1. 先完整阅读 [INSTALL.md](INSTALL.md) 和 [README.md](README.md)。只凭发布件目录与这两份文档即可完成安装、诊断、升级、恢复与卸载，不要依赖开发机路径、源码检出或上游仓库。
 2. 从**发布件根目录**运行以下命令（不要改写原桌面入口，也不要跳过预览）：
    - 无安装样例冒烟：`node diagnostics/diagnose.mjs --sample win32`

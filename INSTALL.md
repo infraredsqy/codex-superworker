@@ -2,6 +2,8 @@
 
 本文档是面向用户和**没有开发背景的安装 Agent** 的唯一详细指南。只需一份独立发布件目录和本文档，即可完成预检、安装、启动、诊断、验收、升级回滚与卸载恢复；不需要源码检出、上游仓库或开发机路径。
 
+> **从 GitHub 克隆或下载了源码？** 如果根目录有 `scripts/pack.mjs`，请使用 Node.js 26+ 在源码根运行 `npm run pack`，然后 `cd dist/codex-superworker`。打包使用仓库中已有的引擎和面板，无需下载依赖或同步其他仓库。安装器会复制整个输入目录，`--from .` 应指向打包目录。拿到独立发布件可跳过打包。
+>
 > **安装 Agent 必读**　所有命令都从**发布件根目录**（即包含 `plugin.json`、`install/`、`launcher/`、`diagnostics/` 的目录）执行。写入用户目录、替换文件、删除用户改动或影响桌面启动前，先向用户说明并等待确认。保留原桌面入口与用户权限，执行命令的审批由用户本人处理。
 
 ## 1. 先了解安全红线与人工介入点
@@ -41,7 +43,7 @@
 
 | 平台 | 默认安装根 / 自建入口 | 默认状态根（仅独立启动启动器时） | 已验证范围（实测层级） | 原生工具限制与已知边界 | 未知 / 待现场验收 |
 | --- | --- | --- | --- | --- | --- |
-| **Windows**（参考实现） | `%LOCALAPPDATA%\SuperWorker`，开始菜单 `SuperWorker Desktop.lnk` | `%LOCALAPPDATA%\superworker-desktop` | 日常桌面已验证退出后升级和自动重开、建聊、文件夹信任提示、权限继承、三宿主接力、面板首次引导及灵感写入。隔离安装验证了快捷方式创建和图标回读、真实 CLI 注册、升级恢复与卸载 | 本机实测共享聊天的 `codex_app` 为 `disabled`，普通入口能读回其他聊天。共享启动器通过 C# 辅助程序连接本机服务。一次性升级不支持 `--purge-drift` | 快捷方式双击、开始菜单和任务栏显示、托盘行为、从面板发起完整管线，以及不同权限下的审批与恢复 |
+| **Windows**（参考实现） | `%LOCALAPPDATA%\SuperWorker`，开始菜单 `SuperWorker Desktop.lnk` | `%LOCALAPPDATA%\superworker-desktop` | 日常桌面已验证退出后升级和自动重开、建聊、文件夹信任提示、权限继承、三宿主接力、面板首次引导、灵感写入、面板启动三节点管线和地图长按返回已有 Codex 聊天。隔离安装验证了快捷方式创建和图标回读、真实 CLI 注册、升级恢复与卸载 | 本机实测共享聊天的 `codex_app` 为 `disabled`，普通入口能读回其他聊天。共享启动器通过 C# 辅助程序连接本机服务。一次性升级不支持 `--purge-drift` | 快捷方式双击、开始菜单和任务栏显示、托盘行为以及不同权限下的审批与恢复 |
 | **macOS**（样例形态） | `~/Library/Application Support/SuperWorker`；`~/Applications/SuperWorker Desktop.app` | `$XDG_RUNTIME_DIR/superworker-desktop` 或 `~/Library/Application Support/superworker-desktop`（安装后为 `<安装根>/state`） | **仅模拟/单元测试**：应用包定位校验、直接子进程启动、自定义启动链、Unix 套接字端点形状、样例诊断记录。公共层测试不代表原生 GUI 可用 | **未交付** Windows 作业对象等价物（启动器被硬杀时可能留下服务进程，优雅退出会回收）；不支持 `open -a` 等分离式启动（启动器会拒绝非 `direct` 模式）；直连适配器尚未向启动器报告对端到达；**不支持** `--after-exit` / `--reopen-shared` / `--reopen-only`（报 `after-exit-unsupported`）；共享形态下原生工具预计受限但未做原生实机验证 | 全部原生桌面验收：应用激活与新启动区别、环境继承、关窗与退出应用、Dock/权限与更新、`codex_app` 行为 |
 | **Linux**（样例形态） | `${XDG_DATA_HOME:-~/.local/share}/superworker`；`${XDG_DATA_HOME:-~/.local/share}/applications/superworker-desktop.desktop` | `$XDG_RUNTIME_DIR/superworker-desktop` 或 `~/.local/state/superworker-desktop`（安装后为 `<安装根>/state`） | **WSL2 仅验证公共层与服务协议；原生桌面仅模拟/单元测试**：`.desktop` 解析与 `Exec` 引号回环校验、直接子进程启动、自定义启动链、样例诊断记录 | **未交付**作业对象等价物（硬杀启动器可能留下服务）；各桌面环境的单实例激活差异未实测；直连适配器尚未向启动器报告对端到达；**不支持** `--after-exit` / `--reopen-shared` / `--reopen-only`（报 `after-exit-unsupported`）；原生工具未做原生实机验证 | 全部原生 Linux GUI 验收：单实例激活、安装包限制、套接字访问权限、进程退出、`codex_app` 行为 |
 
@@ -51,7 +53,7 @@ Windows 的 [EXP3 实机接力](docs/desktop-session.md#exp3-实机接力)从聊
 
 在运行安装命令前，先确认发布件根目录包含以下运行时文件与目录：
 
-- 根文件：`plugin.json`、`mcp.json`、`sync-manifest.json`、`README.md`、`AGENTS.md`、`INSTALL.md`
+- 根文件：`plugin.json`、`mcp.json`、`sync-manifest.json`、`README.md`、`AGENTS.md`、`INSTALL.md`、`LICENSE`、`THIRD_PARTY_NOTICES.md`
 - 隐藏目录：`.agents/plugins/marketplace.json`
 - 运行时目录包括 `mcp/`、`vendor/superworker-core/`、`vendor/superworker-ui/`、`skills/`、`launcher/`、`install/`、`diagnostics/`、`docs/`。
 

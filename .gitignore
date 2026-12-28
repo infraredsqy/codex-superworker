@@ -1,3 +1,5 @@
 /dist/
+/.superworker/
+/node_modules/
 .tmp/
 *.log

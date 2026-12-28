@@ -10,6 +10,10 @@
 
 Codex 和 Antigravity 各自打包 Antigravity 仓库的 `mcp/shared/`。它负责 stdio、工具声明、命令参数转换和面板的台账读写。宿主入口各自解析工作区和派发请求。独立面板由 DSH 构建，DSH 直接注册原生工具，运行时无需 MCP。
 
+## 整线复审
+
+当前 Codex 适配器未接入从规划聊天派生整线验收会话的能力。由 Codex 驱动时，若开启 `review_auto`，预检会提示 `review-auto-fork-unavailable`，整线结束后跳过自动验收。单个节点的独立复审仍由 `node_review_rounds` 控制。需要整线验收时可在交付后另开聊天复核。
+
 ## Codex 的本机接入
 
 - Codex 在本地通过 `launcher/` 共享启动器与 `mcp/desktop/executor.mjs` 接入共享 App Server。

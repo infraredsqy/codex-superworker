@@ -121,7 +121,7 @@ function Open-LinkClient {
 }
 function Start-OfflinePeer {
     if (!$lab) {throw 'Only allowed in rehearsal'}
-    $wsModule=Join-Path $HOME 'dsh-superworker\node_modules\.pnpm\ws@8.22.0\node_modules\ws'
+    $wsModule=if ($env:SW_LAB_WS_MODULE) { $env:SW_LAB_WS_MODULE } else { 'ws' }
     $peerInfo=New-ChildInfo $expected @("$PSScriptRoot\desktop-surrogate.cjs",$wsModule,$codexHome)
     $peerInfo.Environment['CODEX_APP_SERVER_WS_URL']=$bridge.DesktopUrl
     $peerInfo.WorkingDirectory=$dir
@@ -191,8 +191,8 @@ $nonce=[guid]::NewGuid().ToString('N')
 $dir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "sw-$nonce"
 $socket=Join-Path $dir 'rpc.sock'
 if ([Text.Encoding]::UTF8.GetByteCount($socket) -ge 104) {throw 'Socket path too long'}
-$null=Get-ShortcutLaunch
 if (!$lab) {
+    $null=Get-ShortcutLaunch
     if ($env:CODEX_HOME -and $env:CODEX_HOME -ne $codexHome) {throw 'Nonstandard CODEX_HOME'}
     if ($env:CODEX_APP_SERVER_WS_URL -or $env:CODEX_ELECTRON_USER_DATA_PATH -or $env:CODEX_CLI_PATH) {throw 'Custom startup environment detected'}
     $current=@(Get-DailyDesktop)

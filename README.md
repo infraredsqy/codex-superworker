@@ -1,141 +1,83 @@
-# Codex SuperWorker
+# Codex SuperWorker · 超级工坊
 
-在 Codex 里用聊天或面板规划任务、查看进度，把节点交给 Codex、DSH 或 Antigravity。插件自带引擎、技能、面板、共享启动器、用户级安装器与只读诊断。只用 Codex 时，无需安装另外两个宿主或 Python。
+把一个长任务拆给多个 Codex 聊天，按依赖自动接力。你可以在一张地图上看进度，长按节点回到对应的聊天，也可以在中途调整后面的任务。
 
-> **想直接安装、诊断或卸载？** 无需了解开发细节，直接看唯一详细指南 [INSTALL.md](INSTALL.md)（Agent 入口路标见 [AGENTS.md](AGENTS.md)）。
+**Windows 桌面预览版** · [安装与恢复](INSTALL.md) · [面板说明](docs/panel.md) · [MIT](LICENSE)
 
-## 用户速览（安装前先看这 5 件事）
+![超级工坊地图。DSH 生成样本，Antigravity 追加标记，Codex 核验并输出回执。三个节点均已交付。](docs/assets/panel-map.png)
 
-1. **可以做什么**：在 Codex 里规划与推进管线，把节点交给 DSH、Antigravity 或 Codex，三个宿主严格对等、共享同一份 `.superworker/` 台账。每个节点消耗所选宿主的配额；分配给 Codex 的节点会在共享桌面创建聊天并发送首轮任务。
-2. **选哪个入口**　安装器保留原来的 Codex 快捷方式，在 Windows 开始菜单另建 **SuperWorker Desktop**。从共享入口启动可用面板，Codex 也能自动接单。当前 Windows 共享模式下，助手暂时无法用桌面原生工具读取或管理其他聊天。需要这些功能时，先确认手头任务已结束，完全退出后从原入口启动。普通入口仍可在聊天中规划和向 DSH、Antigravity 派单。
-3. **何时需要本人在场**：
-   - 安装、升级（含 Windows 一次性退出后升级/重开）、卸载前，确认预览列出的安装路径、权限影响、现有入口引用、配额影响与任何阻断原因（以及是否同意 `--purge-drift` 清理用户改动；`--after-exit` 不接受 `--purge-drift`）；
-   - 运行期间若宿主弹出执行审批，由你亲自决定接受或拒绝；
-   - 诊断报「进行中的轮次」时，单次快照无法区分正常推进、等待审批与已停滞——先回原聊天确认，**确认前不要中断、退出或重装**；
-   - 遇到真正的连接身份不匹配（`codexHome` 或服务 PID 不符）、版本变化、旧连接、切换中断或原入口变化时，决定重开、恢复或人工处理。
-4. **完整退出与升级有什么影响**：最小化、关窗留在托盘、连接暂断、派发端退出或 MCP 重启都**不会**结束本次共享服务。只有桌面主进程**真正退出**时，启动器才回收本次专属服务与连接桥——这**可能打断正在执行的任务**，重新打开后只能按可用历史核对，不能保证任务仍在运行。升级、卸载和恢复原入口必须等桌面完全退出后再进行；Windows 上如需“退出后自动完成一次升级并可选重开共享入口”，可显式选用 `--after-exit`（详见 [INSTALL.md](INSTALL.md) 第 9 节），期间如果你先手动重开了普通入口或共享入口，编排器会保留现有窗口、绝不强杀。另外，**确认安装版本/插件注册正常**与**确认实际连接建立**是两件事，升级或重开后应分别核对。
-5. **怎样用一句话委托 Agent 安装或升级**（复制下面这句话发给没有开发背景的 Agent）：
+*图中是一次三平台接力的已完成记录。只用 Codex 也能跑完整条管线。*
 
-> 请只使用当前发布件目录，先阅读 `AGENTS.md` 和 `INSTALL.md`。跑一次诊断样例冒烟和 `install/install.mjs preview --json`，把将创建或替换的文件与入口、权限影响、原入口校验、配额影响和所有阻断原因发给我，等我确认后再安装或升级。保留原桌面入口和当前运行的桌面进程。执行审批由我处理，派发回执不明时请保留证据供核对。
+## 可以怎么用
 
-## 平台与当前验证边界
+比如你想给一个项目加上批量导入。先让规划聊天读代码，和你定下验收标准。接下来，一个聊天实现解析器，另一个编写测试样本。两项都交付后，再开一个聊天做集成验证。你可以离开规划聊天，回来时从地图检查产物和剩余问题。
 
-- **Windows**　已实测退出后升级并自动重开、侧栏建聊、新聊天权限继承和[面板](docs/panel.md)写入灵感。三宿主 [EXP3 实机接力](docs/desktop-session.md#exp3-实机接力) 一次启动完成 9 个节点。从面板点「开始推进」也已跑通一条 3 节点跨宿主管线。直接双击快捷方式、托盘行为和新版运行卡片仍待现场验收。
-- **macOS / Linux**：仅完成公共层/样例形态的模拟与单元测试（WSL2 仅验证公共层与服务协议）；**未完成原生桌面验收，尚未交付硬杀启动器时的作业对象等价物，直连适配器尚未向启动器报告对端到达，且不支持 `--after-exit` / `--reopen-shared` / `--reopen-only`**。
+- **规划**　在聊天里讨论分工、依赖和验收条件，给每一步选择宿主和模型。
+- **执行**　就绪的节点可以并行。每个执行方负责自己的交付、结算和下一步接力。正在执行任务的宿主需要保持运行。
+- **跟进**　在面板上查看当前活动和历史交付，记录灵感、指令和问题，调整后续节点或重试失败的节点。
 
-完整平台矩阵、已知限制、实测诊断输出与恢复步骤见 [INSTALL.md](INSTALL.md)。
+## 安装
 
-## 对等宿主与管线推进
+需要 **Windows、Codex 桌面、支持本地插件的 Codex CLI、Node.js 26+ 和 PowerShell 7+**。当前通过 GitHub 源码分发。引擎、技能和面板已经随仓库提供，无需 `npm install`、Python 或另外两个宿主。
 
-三个宿主（DSH、Antigravity、Codex）直接读写同一份 `.superworker/` 台账，统一由随包 `superworker-core` 决定认领、预检、重试、交单、结算与接力。
+**交给 Agent 安装**，可以直接复制下面这段话。
 
-- **MCP 单一入口**：`superworker` 工具把 Core 的全部词直接透传给 `superworker-core`（含 `init`、`plan`、`dag`、`cycle`、`config`、`hold`、`dispatch`、`advance`、`handoff`、`settle`、`session`、`instruction`、`issue`、`spark`、`hosts`、`version`、`doctor` 等），不设命令白名单、不设 `authorize` / `delivery` / `docs` 额外参数，也不做 `settle` 隐式自动接力。
-- **模型与档位（三端对称）**：本机自派发（`host === drivingHost`）允许省略模型与档位，继承宿主默认配置；跨宿主入站门牌默认要求显式模型（可通过配置/环境变量 `SW_CODEX_REQUIRE_EXPLICIT_MODEL` 调整），档位始终可选。
-- **节点生命周期归 Core**：Core 的 `meta/sessions/<node>.json` 记录派发会话信息，Core 的 `started` 标记与 `relay-faults` 负责并发防重与故障留痕；Codex 不再维护平行的影子账本、额外交付令牌或独立恢复命令。
-- **接收其他宿主的工作**：从共享入口打开 Codex 后，DSH 或 Antigravity 可把已认领的 Codex 节点交给共享门牌，Codex 创建聊天并发送首轮。
-- **新聊天权限**：本机派单和跨宿主入站都跟随当前账号在 Codex **新聊天**中保存的本机权限选择。项目单独配置了权限、宿主有限制或无法确认选择时，沿用共享服务的生效配置。插件不修改用户设置，也不替用户审批。详见[权限继承](docs/permission-inheritance.md)。
-- **工作目录与项目**　首次派单时，插件可请 Codex 打开尚未添加的目录，桌面可能切换项目并询问是否信任该文件夹。希望无人值守时，可事先打开目标目录并处理信任提示。若未能及时归组，可在「最近」中查找聊天。关联工作树共用主仓库的 `.superworker/` 台账。
+> 请从 https://github.com/infraredsqy/codex-superworker 获取源码，先读 AGENTS.md、README.md 和 INSTALL.md。用 npm run pack 打包，在 dist/codex-superworker 中跑诊断样例和安装预览。把安装位置、入口变化、权限与配额影响和阻断项告诉我，等我确认后再安装。保留我原来的 Codex 入口、VPN 和代理设置，不要替我关掉桌面。
 
-详见[平等宿主接力约定](docs/cycle-advance-contract.md)和[技能说明](docs/host-differences.md)。
+**自己安装**，在 PowerShell 里准备独立发布件。
 
-## 安装与在 Codex 中显式引用 `sw-route`
-
-> 要使用面板和 Codex 自动接单，请按 [INSTALL.md](INSTALL.md) 安装。下面的命令只注册插件，跳过了共享入口和桌面绑定的安装。
-
-要求：Node.js 26+（实测 `v26.15.0`）；支持本地插件的 Codex CLI（实测 `codex-cli 0.180.0-alpha.5.1`）。仓库根（或在源码检出里用 `scripts/pack.mjs --out <目录>` 打出的独立目录）本身既是插件根，也是本地 marketplace 根。
-
-```pwsh
-# 把 <插件目录> 换成本仓库检出根或打包产物目录的绝对路径
-codex plugin marketplace add <插件目录>
-codex plugin add codex-superworker@superworker-local
-codex plugin list --marketplace superworker-local --json    # installed=true, enabled=true
+```powershell
+git clone https://github.com/infraredsqy/codex-superworker.git
+cd codex-superworker
+npm run pack
+cd dist/codex-superworker
+node diagnostics/diagnose.mjs --sample win32
 ```
 
-安装后 Codex 把插件技能列为带命名空间的名称 `codex-superworker:<技能名>`（例如 `codex-superworker:sw-route`），`skills/list` 返回的 `name` 与模型可见提示词里的技能清单都是这个名称。
+下载源码 ZIP 后解压也可以，从源码根执行 `npm run pack` 这一步。已有独立发布件时，直接在发布件目录跑最后一条命令。**样例不会安装插件**。接下来按 [INSTALL.md 第 4 节](INSTALL.md#4-预检零写入)预览自己的启动入口，核对后安装。升级、恢复和卸载也见这份指南。
 
-**显式引用 sw-route 的可复现方法**：
+### 启动时选哪个入口
 
-1. 在 Codex 对话输入框键入 `$` 调出技能选择器（或 `/skills` 列表），选择 `codex-superworker:sw-route`；它会插入带插件前缀的完整名称 `$codex-superworker:sw-route`。请保留这个限定名；上游 DSH 的 `/sw-route` 斜杠写法在 Codex 里不适用。
-2. 后面写规划请求，例如：`$codex-superworker:sw-route 查看当前依赖图，然后把这几件事整理成一条线（先给我方案确认）`。
-3. `sw-route` 与其他宿主运行同一份上游技能语义，通过 `superworker` 工具直接操作台账与推进管线。
+安装器保留原入口，在开始菜单另建 **SuperWorker Desktop**。这个入口让插件和桌面连接同一个本机 Codex App Server。两种入口的区别如下。
 
-在源码检出根运行 `npm run test:installed` 与 `npm run test:desktop:lab` 可在隔离 `CODEX_HOME` 与模拟模型下验证插件安装、共享启动器、权限继承与真实 App Server 派发端到端。
+| 入口 | 可以做什么 | 已知限制 |
+| --- | --- | --- |
+| **SuperWorker Desktop** | 打开面板、在 Codex 自动建聊执行节点、跨平台接力 | 当前实测版本的 `codex_app` 不可用，助手无法通过这组原生工具读取或管理其他聊天 |
+| **原来的 Codex** | 使用原生桌面工具，在聊天中规划任务，给 DSH 或 Antigravity 派单 | 没有共享连接，面板和 Codex 自动接单不可用 |
 
-## 单一 `superworker` 工具
+第一次切换入口时，先确认手头任务已经结束，再**完全退出** Codex，等它退出后再打开另一个入口。关闭窗口可能只会最小化到托盘。共享服务随桌面主进程退出，退出可能打断正在执行的任务。
 
-把命令的第一个词放在 `word`，子命令和各个参数依次放在 `args`，用 `cwd` 指定工作区绝对路径。含空格的正文保留为一个参数。传 `help: true` 查看帮助。
+## 跑第一条管线
 
-```json
-{"word":"config","args":["describe","code","test_tier","doc_sync"],"cwd":"C:/path/to/project"}
-```
+1. 从 **SuperWorker Desktop** 打开 Codex，打开目标项目。首次打开目录可能出现文件夹信任提示。
+2. 在「更多」或聊天侧栏的「更多」里打开 **SuperWorker**，核对顶部工作区。点「开启新规划」，或在项目聊天里输入 `$`，选择 `codex-superworker:sw-route`，接着说你要做什么。
+3. 确认计划、模型和复审轮数后，点「开始推进」。插件会为节点创建新聊天并发送首轮任务。到「当前」看进度，到「概览 → 地图」点开详情。长按有对应 Codex 聊天的节点可直接回到原聊天。
 
-## SuperWorker 面板
+可以先试一个容易核对结果的小任务。
 
-从共享入口启动 Codex，在桌面「更多」或聊天侧栏的「更多」中打开 SuperWorker。聊天入口优先打开聊天所在的工作区。全局入口恢复上次手动选择的工作区，或者打开 Codex 项目列表里的第一个工作区。**操作前看一眼顶部的工作区**，手动选择优先。
+> 在当前项目里规划两个依次执行的节点。第一步在 demo 目录写三行示例数据，第二步读取文件，核对行数并生成验收报告。都用 Codex。先给我看计划和模型选择，等我确认再启动。
 
-- **管理台账**　浏览地图和节点详情，记录、完成或搁置灵感，新增、归档或撤回指令，调整项目、管线和节点配置。
-- **模型与配置**　设置里的全局默认和模型名册供本机各项目共用。选择 Codex 模型时可一并设置思考强度。首次引导、地图样式、固定标签和插件开关只保存在本机 Codex 偏好中。
-- **开始工作**　新规划、开节点、推进和重试可能创建聊天并发送首轮请求，消耗目标模型的额度。批量执行前建议核对节点选型、复审轮数和并发数。执行审批沿用各宿主设置。
+**权限与用量**　新聊天沿用你在 Codex 保存的[权限选择](docs/permission-inheritance.md)，项目和宿主策略仍然生效。插件不会替你授权。出现审批时请回到原聊天处理。每个节点使用所选平台的额度，启动前请核对模型、并发和复审轮数。若派单结果不明，先检查目标聊天与台账再重试。
 
-面板可见时会定期刷新，也可点「重新读一遍」。「当前」页显示所选项目正在由 Codex 执行的节点和最近动态。地图上长按有对应 Codex 聊天的节点，可以打开已有聊天。其他宿主的聊天请到对应宿主查看。若首轮回执不明，先核对聊天和台账再决定是否重试。入口深链有时只会打开插件详情页。更多细节见[面板说明](docs/panel.md)。
+## 和其他平台一起用
 
-## 同步、校验、打包
+在同一台电脑上，给需要的宿主安装对应插件，打开同一个项目。三端共用项目里的 `.superworker/` 台账，按[同一套规则](docs/host-principles.md)接力。只需要启动参与工作的宿主。
 
-> **以下命令仅在源码检出根执行**：`scripts/pack.mjs` 产物只含安装与运行时文件，不含 `scripts/`、`tests/`、`package.json`。在打包出的独立目录里请只按上面的安装步骤使用 Codex 插件；发布件的加载与调用验证由隔离测试自行打包完成。
+| 宿主 | 接单准备 |
+| --- | --- |
+| Codex | 从共享入口启动。插件能请求打开新目录，建议先处理文件夹信任提示 |
+| [DeepSeek Harness](https://github.com/infraredsqy/dsh-superworker) | 启用对应插件并保持服务在线，无需事先创建工作区 |
+| [Antigravity](https://github.com/infraredsqy/antigravity-superworker) | 启用对应插件，先在 Antigravity 中打开目标工作区 |
 
-同步和跨仓测试读取两个上游。DSH 提供已构建的 Core、插件、技能和独立面板，Antigravity 提供共享 MCP 代码和主题适配。校验、打包和插件运行均可脱离上游仓库。开发者可在源码仓使用 `$sync-codex` 检查两边的变化并同步。
+跨平台派单时为目标节点选好模型。各平台的聊天留在各自的宿主中。Windows 上已验证[九节点三平台接力](docs/desktop-session.md#exp3-实机接力)和[面板启动三节点管线](docs/panel.md#验证)。
 
-```pwsh
-$dsh = 'C:/path/to/dsh-superworker'
-$ag = 'C:/path/to/antigravity-superworker'
-$out = 'C:/path/to/isolated/codex-superworker'
-npm --prefix $dsh run bundle:standalone-ui                    # 在 DSH 构建独立面板
-node scripts/sync.mjs --upstream $dsh --mcp-upstream $ag --lang zh
-node scripts/sync.mjs --upstream $dsh --mcp-upstream $ag --lang zh --check
-node scripts/verify.mjs                                        # 离线核对 sync-manifest.json
-node scripts/pack.mjs --out $out                               # 打独立发布目录
-```
+## 当前边界
 
-- 默认读取同级 `../dsh-superworker` 与 `../antigravity-superworker`。可用 `SW_UPSTREAM_DIR` 和 `SW_MCP_UPSTREAM_DIR` 指定路径，命令行选项优先。`--lang zh|en` 默认 `zh`，`--root <dir>` 可把生成物写到别处做对照。
-- `sync-manifest.json` 记录两边的版本和提交，以及每个文件的来源、大小与 SHA-256。相同输入产生逐字节一致的输出。`verify` 会列出缺失、改动和多余的文件。
-- `vendor/superworker-core/`、`vendor/superworker-ui/`、`skills/`、`mcp/shared/` 和清单由脚本生成。共享 MCP 在 AG 源仓维护，Codex 的工作区解析、权限和派发留在本仓。
-- **文件安全**：`pack.mjs` 与 `sync.mjs` 在写入或清空前校验目标根与受管目录的归属与规范路径；遇到软链接目标、外来文件或陌生顶层目录一律拒绝并原样保留。
+- Codex 暂未接入从规划聊天派生的整线自动验收。开启此项时预检会提示跳过，节点独立复审仍可用。详见[宿主差异](docs/host-differences.md)。
+- macOS 和 Linux 只做过公共层与样例测试，尚未完成原生桌面适配。Windows 实测版本、诊断方法和限制见[平台矩阵](INSTALL.md#2-平台支持矩阵与已知限制)。
 
-## 测试
+## 开发与验证
 
-> **以下命令仅在源码检出根执行**：`npm test` 与 `npm run test:installed` 依赖源码检出里的 `package.json`、`tests/` 与 `scripts/`。
+在源码根运行 `npm run verify` 检查随仓库提供的文件，`npm run test:desktop` 运行桌面单元测试。完整的 `npm test` 还包括与两个上游仓库的对照测试。详见[开发说明](docs/development.md)、[接力约定](docs/cycle-advance-contract.md)和[安装器设计](docs/install.md)。
 
-```pwsh
-npm test                 # 快档：同步与溯源、MCP 透传与规划、宿主模型发现、DSH/AG/Codex 派发与工作树回归（进程内替身）
-npm run test:desktop     # 桌面库快档（launcher / session / dispatch / inbound-door）
-npm run test:desktop:lab # 隔离真实 Codex App Server 实验（权限继承 / 桌面交付 / 启动器）
-npm run test:panel       # 面板快档（已并入 npm test）：项目选择、台账帧、页面运行时、真实 stdio 协议面
-npm run test:panel:lab   # 面板真实 CLI lab（单列）：打包注册 + 真实共享 App Server，派单使用本机模拟模型
-npm run test:panel:render # 面板离线渲染（单列）：Chrome 沙箱 iframe × 亮暗 × 1440/440，另需 Python/Playwright
-npm run test:peers       # 可选跨仓联调：需同级 dsh-superworker 与 antigravity-superworker 及已构建的 Core，六个方向共享临时台账
-npm run test:installed   # Windows 隔离安装、启动、插件缓存派单和卸载（替身桌面与模拟模型）
-```
-
-`npm test` 不启动 Codex、不联网、不改用户配置；测试样本都在系统临时目录生成并在结束时清理。
-
-面板重型档（`test:panel:lab`、`test:panel:render`）另需真实 Codex CLI、EXP3 工作区或 Python/Playwright，前置与证据边界见 [docs/panel.md](docs/panel.md)。
-
-桌面共享启动器（`launcher/`）、安装器全档（`install/`）与环境诊断（`diagnostics/`）的专项不在 `npm test` 内，单独复跑命令见 [docs/desktop-launcher.md](docs/desktop-launcher.md)、[docs/install.md](docs/install.md) 与 [diagnostics/README.md](diagnostics/README.md)。
-
-## 目录
-
-`scripts/pack.mjs` 产物（发布件）目前携带以下安装与运行时文件：
-
-- `plugin.json`、`mcp.json`、`.agents/plugins/marketplace.json` 包含插件清单、MCP 服务声明与本地 marketplace。模型使用 `superworker` 工具，面板另有仅向应用开放的工具。
-- `mcp/superworker-mcp.mjs` 透传 Core 全部词，`mcp/cycle-advance.mjs` 按宿主路由派发，`mcp/dsh/`、`mcp/antigravity-dispatch.mjs`、`mcp/desktop/` 分别负责三个宿主的轻量执行器。`mcp/hosts-probe.mjs` 提供宿主发现和模型查询，`mcp/panel/` 承载[原生面板](docs/panel.md)。见 [DSH 派单](docs/dsh-dispatch.md)、[Antigravity 派单](docs/antigravity-dispatch.md) 和 [桌面交付](docs/desktop-session.md)。
-- `vendor/superworker-core/`、`vendor/superworker-ui/`、`skills/`、`mcp/shared/`、`sync-manifest.json` 包含两处上游的同步产物和来源记录。
-- `launcher/`：随桌面启停的共享启动器（单实例锁、私有目录、插件连接层状态门、跨平台公共件与 Windows/macOS/Linux 平台适配，见 [docs/desktop-launcher.md](docs/desktop-launcher.md)）。
-- `install/`：用户级可逆安装器（`preview` / `install` / `upgrade` / `uninstall` / `recover`、Windows 一次性 `--after-exit` / `--reopen-shared` / `--reopen-only` 编排器与三平台入口适配，见 [docs/install.md](docs/install.md)）。
-- `diagnostics/`：只读环境诊断 CLI（九态词汇表、活跃轮次保守提示、无安装样例冒烟与 JSON 输出，复跑命令见 [diagnostics/README.md](diagnostics/README.md)）。
-- `AGENTS.md`：Agent 入口路标；`INSTALL.md`：唯一详细安装与恢复指南；`docs/`：专题工程说明；`README.md`：本说明。
-
-以下仅源码检出提供，不随 `scripts/pack.mjs` 发布件分发：
-
-- `scripts/sync.mjs`、`scripts/verify.mjs`、`scripts/pack.mjs`、`scripts/lib/sync-core.mjs`：同步、校验、打包脚本。
-- `tests/`：可复跑测试；`package.json`：`sync`/`verify`/`pack`/`test`/`test:desktop`/`test:desktop:lab`/`test:panel`/`test:panel:lab`/`test:panel:render`/`test:peers`/`test:installed` 脚本。
-- `design/`、`experiments/`：工程设计与兼容性探针实验区，不随发布件分发。
+[MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)

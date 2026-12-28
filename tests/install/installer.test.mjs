@@ -111,6 +111,9 @@ test('verifyArtifact: a clean artifact is accepted with its identity; non-artifa
   const good = verifiedArtifact
   assert.equal(good.version, pluginVersion)
   assert.equal(typeof good.digest, 'string')
+  assert.ok(good.files['LICENSE'])
+  assert.ok(good.files['THIRD_PARTY_NOTICES.md'])
+  assert.match(verifyArtifact(resolve(import.meta.dirname, '../..')).reason, /npm run pack.*dist\/codex-superworker/)
   assert.ok(good.files['launcher/desktop-launcher.mjs'])
   assert.ok(good.files['install/install.mjs'])
   assert.ok(good.files['mcp/shared/server.mjs'])

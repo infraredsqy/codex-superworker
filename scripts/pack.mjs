@@ -18,10 +18,10 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync,
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { REPO_ROOT, verifyManifest } from './lib/sync-core.mjs'
 
-const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md', 'AGENTS.md', 'INSTALL.md']
+const RUNTIME_FILES = ['plugin.json', 'mcp.json', '.agents/plugins/marketplace.json', 'sync-manifest.json', 'README.md', 'AGENTS.md', 'INSTALL.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md']
 const RUNTIME_DIRS = ['mcp', 'vendor/superworker-core', 'vendor/superworker-ui', 'skills', 'docs', 'launcher', 'install', 'diagnostics']
 /** The top-level entries a pack output owns (files and the roots of the copied trees). */
-const OUTPUT_OWNED_TOP = ['plugin.json', 'mcp.json', 'README.md', 'AGENTS.md', 'INSTALL.md', 'sync-manifest.json', '.agents', ...RUNTIME_DIRS]
+const OUTPUT_OWNED_TOP = [...RUNTIME_FILES.filter(name => !name.includes('/')), '.agents', ...RUNTIME_DIRS]
 /** The top-level names those entries cover: their first path segment, directories included. */
 const OUTPUT_OWNED_TOP_NAMES = new Set(OUTPUT_OWNED_TOP.map((name) => name.split('/')[0]))
 

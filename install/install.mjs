@@ -158,6 +158,10 @@ export function verifyManagedOutput(dir) {
  * and the upgrade switch compare.
  */
 export function verifyArtifact(dir) {
+  // Installation copies the entire input tree, including any checkout metadata.
+  if (existsSync(join(dir, 'scripts', 'pack.mjs'))) {
+    return { ok: false, reason: 'This is a source checkout. Run npm run pack, then use dist/codex-superworker as the release directory (--from).' }
+  }
   return verifyBuild(dir)
 }
 
