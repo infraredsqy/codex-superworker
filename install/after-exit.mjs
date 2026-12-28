@@ -774,9 +774,10 @@ export async function runAfterExitWorker(plan, {
       throw Object.assign(new Error(`after-exit lock already exists (${plan.paths.lockFile}); duplicate trigger refused so upgrade/reopen runs at most once`), { code: 'duplicate-trigger' })
     }
 
+    let reviewedFiles = plan.reviewedFiles
     const confirmFiles = ({ skipManifest = false } = {}) => {
       const skipPaths = skipManifest ? [join(plan.root, MANIFEST_NAME)] : []
-      const res = verifyFilesFn(plan.reviewedFiles, { skipPaths, platform })
+      const res = verifyFilesFn(reviewedFiles, { skipPaths, platform })
       if (!res.ok) throw Object.assign(new Error(res.reason), { code: 'reviewed-file-changed' })
     }
 
@@ -918,6 +919,7 @@ export async function runAfterExitWorker(plan, {
           from: plan.from,
           root: plan.root,
           purgeDrift: false, // hard rule: never auto-clear user drift
+          shell,
           codexExe: plan.codex.exe,
           codexHome: plan.codex.codexHome,
           env,
@@ -954,6 +956,14 @@ export async function runAfterExitWorker(plan, {
         })
       }
       outcomes.install = result.action === 'already-current' ? 'already-current' : 'upgraded'
+      // The installer can update the shared .lnk icon. Match both sides of that
+      // specific write so unrelated changes still stop the one-shot reopen.
+      const change = result.iconChange
+      if (change && plan.sharedEntryPath && isSamePath(change.path, plan.sharedEntryPath, platform)) {
+        reviewedFiles = reviewedFiles.map(file =>
+          isSamePath(file.path, change.path, platform) && file.sha256 === change.before
+            ? { ...file, sha256: change.after } : file)
+      }
       manifest = readManifestFn(plan.root)
       if (!manifest || manifest.artifactDigest !== plan.targetDigest) {
         outcomes.install = 'failed'

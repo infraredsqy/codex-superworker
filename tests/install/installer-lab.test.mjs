@@ -25,7 +25,7 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveCodexExe } from '../../launcher/platforms/common.mjs'
 import { makeLabEnv } from '../desktop/helpers/lab.mjs'
 import { PLUGIN_ID } from '../../install/install.mjs'
@@ -255,6 +255,29 @@ test('installer lab: real CLI install/upgrade/uninstall cycle against a real Cod
   assert.equal(reinstalled.status, 0, reinstalled.stderr || reinstalled.stdout)
   assert.equal(parseCliJson(reinstalled.stdout).action, 'installed')
   assert.equal(existsSync(entryPath), true)
+
+  // A real icon change rewrites the .lnk during upgrade. Exercise the final file
+  // check on the packed worker, substituting only the desktop and its connection.
+  createShortcut(originalEntry, process.execPath, '', base, originalIconLocation)
+  const { buildAfterExitPlan, runAfterExitWorker } = await import(pathToFileURL(join(artifactV2, 'install', 'after-exit.mjs')))
+  const plan = await buildAfterExitPlan({
+    from: artifactV2, root, entryShortcut: originalEntry, entryExe: process.execPath,
+    desktopLoopbackProxy: true, codexExe, codexHome, env, stateDir: join(base, 'after-exit'),
+    desktopPid: 4242, desktopStart: '134427312063573161', reopenShared: true,
+  })
+  const opened = []
+  const result = await runAfterExitWorker(plan, { seams: {
+    env,
+    inspectDesktop: () => ({ ok: true, alive: true }),
+    waitForExit: async () => ({ ok: true, exited: true }),
+    inspectActive: () => ({ active: false }),
+    openSharedEntry: path => opened.push(path),
+    waitForLaunchRecord: async () => ({ ok: true, state: 'open' }),
+    runDiagnostic: () => ({ ok: true, connection: 'shared-service-available' }),
+  } })
+  assert.equal(result.state, 'completed', result.note)
+  assert.deepEqual(opened, [entryPath])
+  assert.equal(readShortcutIcon(entryPath), originalIconLocation)
 
   // Edit only this lab's own shortcut. Both the launcher and reinstall must refuse a changed
   // argument before invoking the target or disclosing the new proxy in diagnostics.

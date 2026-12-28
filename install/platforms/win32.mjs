@@ -134,20 +134,25 @@ export function refreshEntryIcon(record, { entry, env, shell, log }) {
       record.iconLocation
         ? `if ($sc.IconLocation -ne $icon -and $sc.IconLocation -ne ${psQuote(record.iconLocation)}) { return }`
         : 'if ($sc.IconLocation -ne $icon -and $sc.IconLocation -notin @("", ",0")) { return }',
+      '$before = $after = $null',
       'if ($sc.IconLocation -ne $icon) {',
       '  $file = $icon.Substring(0, $icon.LastIndexOf(","))',
       '  if ($file -like "*.ico") { [Drawing.Icon]::new($file).Dispose() }',
       '  $sc.IconLocation = $icon',
       '  if ($sc.IconLocation -ne $icon) { throw "shortcut icon was rejected" }',
+      '  $before = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash',
       '  $sc.Save()',
+      '  $after = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash',
       '}',
       '$readBack = $ws.CreateShortcut($path)',
       'if ($readBack.IconLocation -ne $icon) { throw "shortcut icon did not read back" }',
-      '[pscustomobject]@{ iconLocation = $readBack.IconLocation } | ConvertTo-Json -Compress',
+      'if ($readBack.TargetPath -ne $sc.TargetPath -or $readBack.Arguments -ne $sc.Arguments -or $readBack.WorkingDirectory -ne $sc.WorkingDirectory) { throw "shortcut launch settings changed" }',
+      '[pscustomobject]@{ iconLocation = $readBack.IconLocation; before = $before; after = $after } | ConvertTo-Json -Compress',
     ].join('\n')
     try {
       const [written] = parseShortcutJson(runShell(shell, command, 'set the Start Menu shortcut icon').stdout)
       if (written) record.iconLocation = written.iconLocation
+      if (written?.before && written.after) return { path: record.path, before: written.before, after: written.after }
       return
     } catch {
       log('[install] could not apply a shortcut icon')

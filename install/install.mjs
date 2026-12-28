@@ -541,18 +541,20 @@ function pinLegacyConfig(root, pins) {
 async function finishUpgrade({ root, manifest, pins, env, shell, runCodex, log }) {
   pinLegacyConfig(root, pins)
   manifest.registration = await refreshRegistration({ manifest, root, env, runCodex, log })
+  let iconChange
   try {
     const config = JSON.parse(readFileSync(join(root, CONFIG_DIR, LAUNCHER_CONFIG_NAME), 'utf8'))
     if (config.platform === 'win32') {
       const entryPlatform = await loadEntryPlatform('win32')
       for (const record of manifest.entries) {
-        entryPlatform.refreshEntryIcon(record, { entry: config.entry, env, shell, log })
+        iconChange = entryPlatform.refreshEntryIcon(record, { entry: config.entry, env, shell, log }) ?? iconChange
       }
     }
   } catch {
     log('[install] could not refresh the shortcut icon')
   }
   writeInstallManifest(root, manifest)
+  return iconChange
 }
 
 /**
@@ -1158,13 +1160,13 @@ export async function upgradeProduct({
   maybeCrash('switch-old')
   renameSync(staging, app)
   maybeCrash('switch-new')
-  await finishUpgrade({ root: rootPath, manifest: newManifest, pins, env, shell, runCodex, log })
+  const iconChange = await finishUpgrade({ root: rootPath, manifest: newManifest, pins, env, shell, runCodex, log })
   maybeCrash('manifest')
   rmSync(backup, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 })
   maybeCrash('cleanup')
   rmSync(journalPathOf(rootPath), { force: true })
   log(`[upgrade] switched ${manifest.version} -> ${artifact.version}`)
-  return { ok: true, action: 'upgraded', from: manifest.version, to: artifact.version, registration: newManifest.registration, purgedDrift: purgeDrift === true && drifted.length > 0 ? drifted : [] }
+  return { ok: true, action: 'upgraded', from: manifest.version, to: artifact.version, registration: newManifest.registration, iconChange, purgedDrift: purgeDrift === true && drifted.length > 0 ? drifted : [] }
 }
 
 /**
