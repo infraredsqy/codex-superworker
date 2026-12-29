@@ -5,14 +5,14 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "e81d6fe58ee59bda15bb16b7bf26bf9e580e2cd8",
+    "commit": "499f17f3004dbc0dbcde505d263c132fb5288803",
     "corePath": "packages/superworker-core",
     "standaloneUiPath": "lib/standalone-ui"
   },
   "mcpUpstream": {
     "package": "antigravity-superworker",
-    "version": "0.2.0-alpha.1",
-    "commit": "d6b68ce634064cdf1259f64a87b6923244c80193",
+    "version": "0.2.1-rc.1",
+    "commit": "3b89444ada4625915dfea244a176f4c731fb95b5",
     "path": "mcp/shared",
     "themePath": "sidecars/superworker/ui-theme.mjs"
   },
