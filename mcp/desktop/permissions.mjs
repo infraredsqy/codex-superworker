@@ -17,7 +17,6 @@ const modes = {
   'read-only': { permissions: ':read-only', approvalPolicy: 'on-request', approvalsReviewer: 'user' },
 }
 const sandboxModes = { ':danger-full-access': 'danger-full-access', ':workspace': 'workspace-write', ':read-only': 'read-only' }
-const sandboxTypes = { 'danger-full-access': 'dangerFullAccess', 'workspace-write': 'workspaceWrite', 'read-only': 'readOnly' }
 
 export const reviewerKey = reviewer => reviewer === 'auto_review' ? 'guardian_subagent' : reviewer
 
@@ -128,11 +127,19 @@ export async function desktopReviewPermissions({ session, cwd, model, configurat
   const desktop = await desktopThreadPermissions({ session, cwd, model, configuration, requirements })
   let permissions = desktop?.permissions ?? config.default_permissions
   let sandbox = permissions == null ? config.sandbox_mode : undefined
-  const matchingTrust = new Set(Object.entries(config.projects ?? {})
-    .filter(([path]) => isAbsolute(path) && sameFilePath(path, cwd))
-    .map(([, project]) => project?.trust_level))
-  if (matchingTrust.size > 1) return
-  const [trust] = matchingTrust
+  const isNamedProfile = desktop !== undefined && desktop.approvalPolicy === undefined
+  const needsTrust = !isNamedProfile && (
+    (permissions == null && sandbox == null) ||
+    (desktop?.approvalPolicy === undefined && config.approval_policy === undefined)
+  )
+  let trust
+  if (needsTrust) {
+    const matchingTrust = new Set(Object.entries(config.projects ?? {})
+      .filter(([path]) => isAbsolute(path) && sameFilePath(path, cwd))
+      .map(([, project]) => project?.trust_level))
+    if (matchingTrust.size > 1) return
+    ;[trust] = matchingTrust
+  }
   if (permissions == null && (sandbox == null || sandbox === 'workspace-write')) {
     const { status } = await session.call('windowsSandbox/readiness', {})
     if (status !== 'ready' && status !== 'notConfigured') return
@@ -142,23 +149,21 @@ export async function desktopReviewPermissions({ session, cwd, model, configurat
       permissions = status === 'ready' && (trust === 'trusted' || trust === 'untrusted') ? ':workspace' : ':read-only'
     }
   }
-  if (permissions == null && !Object.hasOwn(sandboxTypes, sandbox)) return
-  const settings = {
+  if (permissions == null && !['danger-full-access', 'workspace-write', 'read-only'].includes(sandbox)) return
+  // Named custom profiles keep their own approval policy and reviewer.
+  const settings = isNamedProfile ? { permissions } : {
     ...(permissions == null ? { sandbox } : { permissions }),
-    approvalPolicy: desktop?.approvalPolicy ?? config.approval_policy ?? (trust === 'untrusted' ? 'untrusted' : 'on-request'),
+    approvalPolicy: desktop?.approvalPolicy ?? config.approval_policy ??
+      (trust === 'untrusted' ? 'untrusted' : permissions === ':danger-full-access' ? 'never' : 'on-request'),
     approvalsReviewer: desktop?.approvalsReviewer ?? config.approvals_reviewer ?? 'user',
   }
   if (!allowsPreset(requirements, settings, model)) return
   if (permissions != null && !desktop && !await profileAllowed(session, cwd, permissions)) return
 
-  const type = sandboxTypes[sandboxModes[permissions] ?? sandbox]
   // Named workspace permissions do not take the legacy sandbox_workspace_write extras.
   const extras = sandbox === 'workspace-write' ? config.sandbox_workspace_write : undefined
-  const writableRoots = extras?.writable_roots ?? []
-  if (!Array.isArray(writableRoots) || writableRoots.some(root => typeof root !== 'string' || !isAbsolute(root))) return
-  const expectedSandbox = type === 'workspaceWrite' ? {
-    type, writableRoots, networkAccess: extras?.network_access ?? false,
-    excludeTmpdirEnvVar: extras?.exclude_tmpdir_env_var ?? false, excludeSlashTmp: extras?.exclude_slash_tmp ?? false,
-  } : type === 'readOnly' ? { type, networkAccess: false } : type ? { type } : null
-  return { settings, expectedSandbox, runtimeWorkspaceRoots: [cwd, ...writableRoots] }
+  const writableRoots = Array.isArray(extras?.writable_roots)
+    ? extras.writable_roots.filter(root => typeof root === 'string' && isAbsolute(root))
+    : []
+  return { settings, runtimeWorkspaceRoots: [cwd, ...writableRoots] }
 }

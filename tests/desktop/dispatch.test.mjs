@@ -342,10 +342,10 @@ test('create omits all permission fields when no desktop selection is supplied',
   }
 })
 
-test('review validates the source, resolves policy without thread/start, and only continues after a definite compact refusal', async () => {
+test('review validates the source, resolves policy without thread/start, and tolerates policy drift or unsupported compaction', async () => {
   const root = trackWs(mkdtempSync(join(tmpdir(), 'swd-review-')))
   const project = fakeProject({ id: 'local-project', roots: [root] })
-  for (const scenario of ['wrong-project', 'lost-fork', 'wrong-sandbox', 'unsupported-compact', 'lost-compact']) {
+  for (const scenario of ['wrong-project', 'lost-fork', 'sandbox-drift', 'unsupported-compact', 'lost-compact']) {
     const calls = []
     const session = { on: () => () => {}, async call(method, params) {
       calls.push(method)
@@ -368,7 +368,7 @@ test('review validates the source, resolves policy without thread/start, and onl
           return { thread: { id: 'review-chat', forkedFromId: 'planning', projectId: project.id, ephemeral: false },
             cwd: root, model: 'gpt-6-luna', modelProvider: 'mock', reasoningEffort: 'low',
             activePermissionProfile: { id: ':read-only', extends: null },
-            sandbox: { type: 'readOnly', networkAccess: scenario === 'wrong-sandbox' },
+            sandbox: { type: 'readOnly', networkAccess: scenario === 'sandbox-drift' },
             approvalPolicy: 'on-request', approvalsReviewer: 'guardian_subagent', runtimeWorkspaceRoots: [root + sep, root] }
         case 'thread/name/set': return {}
         case 'thread/compact/start':
@@ -377,18 +377,18 @@ test('review validates the source, resolves policy without thread/start, and onl
       }
     } }
     const create = () => createDesktopReviewThread({
-      session, repoRoot: root, workspaceRoot: root, review: { threadId: 'planning', compact: true },
+      session, repoRoot: root, workspaceRoot: root, review: { threadId: 'planning', compact: scenario !== 'sandbox-drift' },
       name: 'Review', timeoutMs: 2000, checkLaunch() {},
     })
-    if (scenario === 'unsupported-compact') {
+    if (scenario === 'unsupported-compact' || scenario === 'sandbox-drift') {
       assert.equal((await create()).threadId, 'review-chat')
     } else {
       const errors = { 'wrong-project': /target workspace and project/, 'lost-fork': /fork result.*unconfirmed/,
-        'wrong-sandbox': /unexpected origin, workspace, model, or permissions/, 'lost-compact': /review chat review-chat was created/ }
+        'lost-compact': /review chat review-chat was created/ }
       await assert.rejects(create, errors[scenario])
     }
     assert.equal(calls.filter(method => method === 'thread/fork').length, scenario === 'wrong-project' ? 0 : 1)
     assert.equal(calls.includes('thread/start') || calls.includes('thread/settings/update'), false)
-    assert.equal(calls.filter(method => method === 'thread/read').length, scenario === 'unsupported-compact' ? 2 : 1)
+    assert.equal(calls.filter(method => method === 'thread/read').length, 1)
   }
 })

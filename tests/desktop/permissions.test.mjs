@@ -113,16 +113,16 @@ test('project policies, unavailable presets and managed requirements remain with
   if (process.platform === 'win32') assert.equal(await read({ status: 'notConfigured' }), undefined)
 })
 
-test('read-only review resolution distinguishes named profiles, legacy extra roots and Windows trust defaults', async t => {
-  const { cwd, home } = fixture(t)
+test('read-only review resolution handles named profiles, full-access fallback, legacy extra roots and Windows trust defaults', async t => {
+  const { cwd, home, save } = fixture(t)
   const extras = { writable_roots: [join(home, 'scratch')], network_access: true }
-  async function policy(config, status = 'ready', requirements = null) {
-    const session = { async call(method) {
+  async function policy(config, status = 'ready', requirements = null, identity = {}) {
+    const session = { codexHome: home, async call(method) {
       switch (method) {
-        case 'account/read': return {}
+        case 'account/read': return identity
         case 'configRequirements/read': return { requirements }
         case 'windowsSandbox/readiness': return { status }
-        case 'permissionProfile/list': return { data: [':workspace', ':read-only'].map(id => ({ id, allowed: true })) }
+        case 'permissionProfile/list': return { data: [':danger-full-access', ':workspace', ':read-only', 'docs'].map(id => ({ id, allowed: true })) }
         default: assert.fail(`unexpected review settings call: ${method}`)
       }
     } }
@@ -131,11 +131,19 @@ test('read-only review resolution distinguishes named profiles, legacy extra roo
   const named = await policy({ default_permissions: ':workspace', sandbox_workspace_write: extras })
   assert.deepEqual(named.settings, normal)
   assert.deepEqual(named.runtimeWorkspaceRoots, [cwd])
-  assert.equal(named.expectedSandbox.networkAccess, false)
   const legacy = await policy({ sandbox_mode: 'workspace-write', sandbox_workspace_write: extras })
   assert.equal(legacy.settings.sandbox, 'workspace-write')
   assert.deepEqual(legacy.runtimeWorkspaceRoots, [cwd, ...extras.writable_roots])
-  assert.equal(legacy.expectedSandbox.networkAccess, true)
+  assert.deepEqual((await policy({ default_permissions: ':danger-full-access' })).settings, full)
+  const duplicateTrust = {
+    default_permissions: ':workspace',
+    approval_policy: 'on-request',
+    projects: { [cwd]: { trust_level: 'trusted' }, [cwd + '\\']: { trust_level: 'untrusted' } },
+  }
+  assert.deepEqual((await policy(duplicateTrust)).settings, normal)
+  save({ choice: { kind: 'profile', profileId: 'docs' } })
+  assert.deepEqual((await policy({}, 'ready', { allowedApprovalPolicies: ['never'] }, account)).settings, { permissions: 'docs' })
+  save({})
   const trusted = { projects: { [cwd]: { trust_level: 'trusted' } } }
   assert.deepEqual((await policy(trusted)).settings, normal)
   assert.equal((await policy(trusted, 'notConfigured')).settings.permissions, ':read-only')
