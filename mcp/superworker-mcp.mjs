@@ -19,6 +19,7 @@ import { panelOperation, panelTools } from './panel/operations.mjs'
 import { panelPrefs } from './panel/prefs.mjs'
 import { createHostsProbe } from './hosts-probe.mjs'
 import { openVerifiedDesktopClient, readDesktopBinding } from '../launcher/plugin-link.mjs'
+import { sameFilePath } from './desktop/session.mjs'
 import { createPanelReader, panelProjects, panelSnapshot, withPanelSession } from './panel/reading.mjs'
 import { readPanelActivity, readPanelSessionIds } from './panel/activity.mjs'
 import { renderPanelDocument } from './panel/view/assemble.mjs'
@@ -271,6 +272,7 @@ export function createMcpHandler({
   const metadata = readPluginMetadata()
   const serverInfo = { name: 'codex-superworker', version: metadata.version }
   const prefs = panelPrefs(homeDir)
+  const openRouteSession = createPanelSessionOpener({ desktop })
   const extensions = createPanelExtensions({ desktop, vendorRoot, homeDir, ioFor, prefs })
   return createToolHandler({ serverInfo, vendorRoot, callTool, extensions })
 
@@ -290,13 +292,29 @@ export function createMcpHandler({
     }
 
     const io = ioFor(engine, root, threadCwd)
-    const threadId = !helpOnly ? threadIdOf(meta) : null
-    if (threadId !== null && io.executor.reviewFork) {
-      io.callerSession = threadId
+    const bindsRoute = argv[0] === 'hold' || (argv[0] === 'cycle' && ['create', 'start', 'add'].includes(argv[1]))
+    const threadId = !helpOnly && bindsRoute ? threadIdOf(meta) : null
+    if (threadId !== null) {
+      io.callerSession = async () =>
+        io.executor.reviewFork && await matchesRouteWorkspace(threadId, root) ? threadId : undefined
       io.callerSessionHost = 'codex'
     }
     const outcome = await engine.answer(argv, io)
     return engineResult(outcome, engine, argv)
+  }
+
+  async function matchesRouteWorkspace(threadId, root) {
+    try {
+      return await withPanelSession({ open: openRouteSession }, async session => {
+        if (!session.shared) return false
+        const { thread } = await session.call('thread/read', { threadId, includeTurns: false }, { timeoutMs: 3000 })
+        return thread?.id === threadId && thread.ephemeral === false && typeof thread.cwd === 'string' &&
+          isAbsolute(thread.cwd) && sameFilePath(panelLedgerRoot(thread.cwd).root, root)
+      })
+    } catch {
+      // Planning and record writes still work when the source chat cannot be verified.
+      return false
+    }
   }
 
   function ioFor(engine, root, threadCwd) {

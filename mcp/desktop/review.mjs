@@ -1,7 +1,8 @@
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { defaultDesktopModel, DesktopDispatchError, verifyWorktreeAssociation } from './dispatch.mjs'
-import { desktopReviewPermissions } from './permissions.mjs'
-import { SessionClosedError, sameFilePath } from './session.mjs'
+import { desktopReviewPermissions, reviewerKey } from './permissions.mjs'
+import { AppServerError, SessionClosedError, sameFilePath } from './session.mjs'
 
 export const REVIEW_METHODS = ['thread/fork', 'thread/compact/start']
 
@@ -33,13 +34,31 @@ async function reviewSettings({ session, workspaceRoot, model, effort, modelProv
   const policy = await desktopReviewPermissions({ session, cwd: workspaceRoot, model: targetModel, configuration })
   if (!policy) throw new DesktopDispatchError('review-policy', 'App Server could not resolve the target review settings from read-only configuration')
   return {
-    policy,
+    policy, reasoningEffort,
     params: {
       ...policy.settings, runtimeWorkspaceRoots: policy.runtimeWorkspaceRoots,
       model: targetModel, modelProvider: provider,
       ...(reasoningEffort === undefined ? {} : { config: { model_reasoning_effort: reasoningEffort } }),
     },
   }
+}
+
+function samePathSet(actual, expected) {
+  return Array.isArray(actual) &&
+    actual.every(path => typeof path === 'string' && isAbsolute(path) && expected.some(item => sameFilePath(path, item))) &&
+    expected.every(path => actual.some(item => sameFilePath(item, path)))
+}
+
+function sandboxMatches(actual, expected) {
+  if (!actual?.type) return false
+  if (expected === null) return true // App Server materializes a confirmed named profile.
+  if (actual.type !== expected.type) return false
+  if (expected.type === 'dangerFullAccess') return true
+  if ((actual.networkAccess ?? false) !== expected.networkAccess) return false
+  return expected.type !== 'workspaceWrite' ||
+    (samePathSet(actual.writableRoots, expected.writableRoots) &&
+      (actual.excludeTmpdirEnvVar ?? false) === expected.excludeTmpdirEnvVar &&
+      (actual.excludeSlashTmp ?? false) === expected.excludeSlashTmp)
 }
 
 /** Compaction acknowledges admission immediately. Wait for the compacted item and its completed turn. */
@@ -60,14 +79,20 @@ async function compactReview({ session, threadId, timeoutMs }) {
     else if (started.has(id) || items.has(id)) compacted.resolve(`compaction ended with ${status} without a confirmed result`)
   })
   const offClose = session.transportRef?.onClose?.(() => compacted.reject(new SessionClosedError('connection closed during compaction')))
-  const timer = setTimeout(() => compacted.reject(new Error('compaction completion was not confirmed')), timeoutMs)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    compacted.reject(new Error('compaction completion was not confirmed'))
+  }, timeoutMs)
   compacted.promise.catch(() => {})
   let warning
   try {
     await session.call('thread/compact/start', { threadId })
     warning = await compacted.promise
   } catch (error) {
-    if (session.closed || error instanceof SessionClosedError) throw error
+    // Only continue when compaction definitely refused or ended; timeouts may leave the chat busy.
+    if (timedOut || session.closed || error instanceof SessionClosedError ||
+        (error instanceof AppServerError && error.appServerCode === 'timeout')) throw error
     warning = error instanceof Error ? error.message : String(error)
   } finally {
     clearTimeout(timer)
@@ -90,6 +115,7 @@ export async function createDesktopReviewThread({
       !verifyWorktreeAssociation({ workspaceRoot: source.cwd, repoRoot, requireBacklink: true }).ok) {
     throw new DesktopDispatchError('review-source', `source chat ${sourceId} is not a persistent chat in the target workspace`)
   }
+  const sourceProjectId = source.projectId ?? null
   const lastTurnId = await latestCompletedTurn(session, sourceId)
   const settings = await reviewSettings({ session, workspaceRoot, model, effort, modelProvider })
   checkLaunch()
@@ -99,16 +125,19 @@ export async function createDesktopReviewThread({
       ...settings.params, threadId: sourceId, lastTurnId, cwd: workspaceRoot, ephemeral: false, excludeTurns: true,
     })
     threadId = forked?.thread?.id
-    const { params } = settings
+    const { policy, params, reasoningEffort } = settings
     if (typeof threadId !== 'string' || threadId === '' || threadId === sourceId ||
         forked.thread.forkedFromId !== sourceId || forked.thread.ephemeral !== false ||
-        typeof forked.cwd !== 'string' || !sameFilePath(forked.cwd, workspaceRoot)) {
-      throw new Error('App Server returned a fork with unexpected origin or workspace')
-    }
-    if ((params.model !== undefined && forked.model !== params.model) ||
+        (forked.thread.projectId ?? null) !== sourceProjectId ||
+        typeof forked.cwd !== 'string' || !sameFilePath(forked.cwd, workspaceRoot) ||
+        forked.model !== params.model || forked.modelProvider !== params.modelProvider ||
+        (reasoningEffort !== undefined && forked.reasoningEffort !== reasoningEffort) ||
+        (params.approvalPolicy !== undefined && !isDeepStrictEqual(forked.approvalPolicy, params.approvalPolicy)) ||
+        (params.approvalsReviewer !== undefined && reviewerKey(forked.approvalsReviewer) !== reviewerKey(params.approvalsReviewer)) ||
         (params.permissions !== undefined && forked.activePermissionProfile?.id !== params.permissions) ||
-        (params.approvalPolicy !== undefined && forked.approvalPolicy !== params.approvalPolicy)) {
-      console.warn('[superworker] review chat %s forked with adjusted model or permissions', threadId)
+        !sandboxMatches(forked.sandbox, policy.expectedSandbox) ||
+        !samePathSet(forked.runtimeWorkspaceRoots, policy.runtimeWorkspaceRoots)) {
+      throw new Error('App Server returned a fork with unexpected origin, workspace, model, or permissions')
     }
     await session.call('thread/name/set', { threadId, name })
     if (compact) {

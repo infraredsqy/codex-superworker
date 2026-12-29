@@ -342,15 +342,19 @@ test('create omits all permission fields when no desktop selection is supplied',
   }
 })
 
-test('review resolves policy without thread/start, ignores projectId drift, and continues after compaction errors', async () => {
+test('review resolves policy without thread/start, rejects receipt drift, and only continues after definite compact failures', async () => {
   const root = trackWs(mkdtempSync(join(tmpdir(), 'swd-review-')))
-  for (const scenario of ['other-project', 'lost-fork', 'sandbox-drift', 'unsupported-compact', 'failed-compact', 'closed-compact']) {
+  const scenarios = [
+    'other-project', 'jumped-project', 'lost-fork', 'sandbox-drift',
+    'unsupported-compact', 'failed-compact', 'timeout-compact', 'active-timeout-compact', 'closed-compact',
+  ]
+  for (const scenario of scenarios) {
     const calls = []
     const session = { closed: false, on: () => () => {}, async call(method, params) {
       calls.push(method)
       switch (method) {
         case 'thread/read': return { thread: { id: 'planning', cwd: root, ephemeral: false,
-          projectId: scenario === 'other-project' ? 'other-project' : null } }
+          projectId: scenario === 'other-project' || scenario === 'jumped-project' ? 'other-project' : null } }
         case 'thread/turns/list': return { data: [{ status: 'inProgress', id: 'active' }, { status: 'completed', id: 'last' }] }
         case 'account/read': throw new Error('no desktop mode choice')
         case 'config/read': return { config: { model: 'gpt-6-luna', model_provider: 'mock',
@@ -363,25 +367,30 @@ test('review resolves policy without thread/start, ignores projectId drift, and 
           assert.equal(params.ephemeral, false)
           if (scenario === 'lost-fork') throw new Error('response lost')
           return { thread: { id: 'review-chat', forkedFromId: 'planning',
-            projectId: scenario === 'other-project' ? 'other-project' : null, ephemeral: false },
+            projectId: scenario === 'other-project' ? 'other-project' : scenario === 'jumped-project' ? 'wrong-project' : null,
+            ephemeral: false },
             cwd: root, model: 'gpt-6-luna', modelProvider: 'mock', reasoningEffort: 'low',
             activePermissionProfile: { id: ':read-only', extends: null },
             sandbox: { type: 'readOnly', networkAccess: scenario === 'sandbox-drift' },
             approvalPolicy: 'on-request', approvalsReviewer: 'guardian_subagent', runtimeWorkspaceRoots: [root + sep, root] }
         case 'thread/name/set': return {}
         case 'thread/compact/start':
+          if (scenario === 'active-timeout-compact') return {}
           if (scenario === 'closed-compact') throw new SessionClosedError('transport closed')
-          throw new AppServerError(method, scenario === 'unsupported-compact' ? -32601 : 'timeout', 'lab failure')
+          throw new AppServerError(method, scenario === 'unsupported-compact' ? -32601 : scenario === 'failed-compact' ? -32000 : 'timeout', 'lab failure')
         default: assert.fail('unexpected method ' + method)
       }
     } }
     const create = () => createDesktopReviewThread({
-      session, repoRoot: root, workspaceRoot: root, review: { threadId: 'planning', compact: scenario !== 'sandbox-drift' },
-      name: 'Review', timeoutMs: 2000, checkLaunch() {},
+      session, repoRoot: root, workspaceRoot: root,
+      review: { threadId: 'planning', compact: scenario.endsWith('-compact') },
+      name: 'Review', timeoutMs: scenario === 'active-timeout-compact' ? 30 : 2000, checkLaunch() {},
     })
     if (scenario === 'lost-fork') {
       await assert.rejects(create, /fork result.*unconfirmed/)
-    } else if (scenario === 'closed-compact') {
+    } else if (scenario === 'jumped-project' || scenario === 'sandbox-drift') {
+      await assert.rejects(create, /unexpected origin, workspace, model, or permissions/)
+    } else if (scenario === 'timeout-compact' || scenario === 'active-timeout-compact' || scenario === 'closed-compact') {
       await assert.rejects(create, /review chat review-chat was created/)
     } else {
       assert.equal((await create()).threadId, 'review-chat')
