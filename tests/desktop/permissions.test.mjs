@@ -134,7 +134,8 @@ test('read-only review resolution handles named profiles, full-access fallback, 
   const legacy = await policy({ sandbox_mode: 'workspace-write', sandbox_workspace_write: extras })
   assert.equal(legacy.settings.sandbox, 'workspace-write')
   assert.deepEqual(legacy.runtimeWorkspaceRoots, [cwd, ...extras.writable_roots])
-  assert.deepEqual((await policy({ default_permissions: ':danger-full-access' })).settings, full)
+  assert.deepEqual((await policy({ default_permissions: ':danger-full-access' })).settings,
+    { ...full, approvalPolicy: 'on-request' })
   const duplicateTrust = {
     default_permissions: ':workspace',
     approval_policy: 'on-request',

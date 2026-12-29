@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
-import { defaultDesktopModel, DesktopDispatchError, resolveProject, verifyWorktreeAssociation } from './dispatch.mjs'
+import { defaultDesktopModel, DesktopDispatchError, verifyWorktreeAssociation } from './dispatch.mjs'
 import { desktopReviewPermissions } from './permissions.mjs'
-import { AppServerError, MethodRefusedError, sameFilePath } from './session.mjs'
+import { SessionClosedError, sameFilePath } from './session.mjs'
 
 export const REVIEW_METHODS = ['thread/fork', 'thread/compact/start']
 
@@ -59,19 +59,16 @@ async function compactReview({ session, threadId, timeoutMs }) {
     if (status === 'completed' && items.has(id)) compacted.resolve(null)
     else if (started.has(id) || items.has(id)) compacted.resolve(`compaction ended with ${status} without a confirmed result`)
   })
-  const offClose = session.transportRef?.onClose?.(() => compacted.reject(new Error('connection closed during compaction')))
+  const offClose = session.transportRef?.onClose?.(() => compacted.reject(new SessionClosedError('connection closed during compaction')))
   const timer = setTimeout(() => compacted.reject(new Error('compaction completion was not confirmed')), timeoutMs)
   compacted.promise.catch(() => {})
   let warning
-  let checkIdle = false
   try {
     await session.call('thread/compact/start', { threadId })
     warning = await compacted.promise
-    checkIdle = Boolean(warning)
   } catch (error) {
-    if (!(error instanceof MethodRefusedError) &&
-        !(error instanceof AppServerError && [-32601, -32602].includes(error.appServerCode))) throw error
-    warning = error.message
+    if (session.closed || error instanceof SessionClosedError) throw error
+    warning = error instanceof Error ? error.message : String(error)
   } finally {
     clearTimeout(timer)
     offClose?.()
@@ -80,12 +77,6 @@ async function compactReview({ session, threadId, timeoutMs }) {
     offStart()
   }
   if (warning) {
-    if (checkIdle) {
-      const { thread } = await session.call('thread/read', { threadId, includeTurns: false })
-      if (thread?.id !== threadId || thread.status?.type !== 'idle') {
-        throw new Error(`${warning}; review chat is not confirmed idle`)
-      }
-    }
     console.warn('[superworker] review chat %s continues without confirmed compaction: %s', threadId, warning)
   }
 }
@@ -94,14 +85,10 @@ export async function createDesktopReviewThread({
   session, repoRoot, workspaceRoot, review, model, effort, modelProvider, name, timeoutMs, checkLaunch,
 }) {
   const { threadId: sourceId, compact } = review
-  const [{ thread: source }, { projectId }] = await Promise.all([
-    session.call('thread/read', { threadId: sourceId, includeTurns: false }),
-    resolveProject({ session, workspaceRoot, repoRoot }),
-  ])
+  const { thread: source } = await session.call('thread/read', { threadId: sourceId, includeTurns: false })
   if (source?.id !== sourceId || source.ephemeral !== false || !isAbsolute(source.cwd ?? '') ||
-      !verifyWorktreeAssociation({ workspaceRoot: source.cwd, repoRoot }).ok ||
-      (source.projectId ?? null) !== projectId) {
-    throw new DesktopDispatchError('review-source', `source chat ${sourceId} is not a persistent chat in the target workspace and project`)
+      !verifyWorktreeAssociation({ workspaceRoot: source.cwd, repoRoot, requireBacklink: true }).ok) {
+    throw new DesktopDispatchError('review-source', `source chat ${sourceId} is not a persistent chat in the target workspace`)
   }
   const lastTurnId = await latestCompletedTurn(session, sourceId)
   const settings = await reviewSettings({ session, workspaceRoot, model, effort, modelProvider })
@@ -115,7 +102,6 @@ export async function createDesktopReviewThread({
     const { params } = settings
     if (typeof threadId !== 'string' || threadId === '' || threadId === sourceId ||
         forked.thread.forkedFromId !== sourceId || forked.thread.ephemeral !== false ||
-        (forked.thread.projectId ?? null) !== projectId ||
         typeof forked.cwd !== 'string' || !sameFilePath(forked.cwd, workspaceRoot)) {
       throw new Error('App Server returned a fork with unexpected origin or workspace')
     }

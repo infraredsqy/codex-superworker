@@ -153,8 +153,7 @@ export async function desktopReviewPermissions({ session, cwd, model, configurat
   // Named custom profiles keep their own approval policy and reviewer.
   const settings = isNamedProfile ? { permissions } : {
     ...(permissions == null ? { sandbox } : { permissions }),
-    approvalPolicy: desktop?.approvalPolicy ?? config.approval_policy ??
-      (trust === 'untrusted' ? 'untrusted' : permissions === ':danger-full-access' ? 'never' : 'on-request'),
+    approvalPolicy: desktop?.approvalPolicy ?? config.approval_policy ?? (trust === 'untrusted' ? 'untrusted' : 'on-request'),
     approvalsReviewer: desktop?.approvalsReviewer ?? config.approvals_reviewer ?? 'user',
   }
   if (!allowsPreset(requirements, settings, model)) return
