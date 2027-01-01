@@ -5,14 +5,14 @@
   "upstream": {
     "package": "superworker-core",
     "version": "0.0.0",
-    "commit": "499f17f3004dbc0dbcde505d263c132fb5288803",
+    "commit": "43044a04b71fe8a0570e364c05e787f3dc6bed9e",
     "corePath": "packages/superworker-core",
     "standaloneUiPath": "lib/standalone-ui"
   },
   "mcpUpstream": {
     "package": "antigravity-superworker",
     "version": "0.2.1-rc.1",
-    "commit": "3b89444ada4625915dfea244a176f4c731fb95b5",
+    "commit": "0a5247e5806abfa3f2e78c81a24880231f311e6a",
     "path": "mcp/shared",
     "themePath": "sidecars/superworker/ui-theme.mjs"
   },
@@ -101,8 +101,8 @@
     },
     {
       "path": "skills/sw-conduct/SKILL.md",
-      "bytes": 15926,
-      "sha256": "11b6047430e3ed1adb62d55cf1ad6d3570608697e34844cb88d10f1e9fcde87f",
+      "bytes": 20629,
+      "sha256": "38a3b7243df4a56a0f8930f20cc3eaa04880ea0eac1f1467f49c5c72337a40f6",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md"
     },
@@ -143,15 +143,15 @@
     },
     {
       "path": "skills/sw-conduct/docs/conduct-state.md",
-      "bytes": 24123,
-      "sha256": "ea08d7da778b85d936cd23861353e5830c5b6e34c2bb38f90dc95411757c28e9",
+      "bytes": 24261,
+      "sha256": "4368f66f2115ef10d8e3cff6f63b88e11f4468f1c280508000dd9391640ee022",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md"
     },
     {
       "path": "skills/sw-conduct/docs/git-and-worktree.md",
-      "bytes": 7374,
-      "sha256": "2a92e4818c3f45c543ab22bd988157983f13359da978381101b898e1fb0da913",
+      "bytes": 12061,
+      "sha256": "8f0d6c7ec0d87d3fb0431d08a678962efacaba9922dc07044b1e396b4886c495",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md"
     },
@@ -276,8 +276,8 @@
     },
     {
       "path": "skills/sw-route/SKILL.md",
-      "bytes": 10867,
-      "sha256": "2da675d79e0b48c0166b7f0745a432cf5e90b9a2a3fa7084a696fba44d847d98",
+      "bytes": 11171,
+      "sha256": "95913da45ea6731710154767b5eae7d8b5ee5f2d7a57555dbfc6766561659a26",
       "kind": "skill",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md"
     },
@@ -367,15 +367,15 @@
     },
     {
       "path": "vendor/superworker-core/dist/index.d.mts",
-      "bytes": 182196,
-      "sha256": "4305a8d2f9a89642a98ac617e0e21bed5f9568880ccb66aa879efe2f49ad7c5c",
+      "bytes": 182437,
+      "sha256": "97b49323675c04b96b4fdcae68e8b1d2ee00dec24ded18ff8eadf0ac834453c6",
       "kind": "vendored",
       "origin": "packages/superworker-core/dist/index.d.mts"
     },
     {
       "path": "vendor/superworker-core/dist/index.mjs",
-      "bytes": 783048,
-      "sha256": "4bc3861a17734d3c2ccd405a73701135cc853a729e9f6edd19a12e103107e856",
+      "bytes": 783634,
+      "sha256": "1b29a4fb7a46ef5571f38249d48ddff647346d20e85bba1fcccff0e7d392f22e",
       "kind": "vendored",
       "origin": "packages/superworker-core/dist/index.mjs"
     },
@@ -752,8 +752,8 @@
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/SKILL.md",
-      "bytes": 16956,
-      "sha256": "278dbe89690f9f30b85701035786012c0079b923f8ce5085eb90463d314a4a22",
+      "bytes": 21972,
+      "sha256": "5e43071a73e9c54842f1d3fd96d6f31449e049bece665298fcbbee38230fe041",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/SKILL.md"
     },
@@ -794,15 +794,15 @@
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md",
-      "bytes": 25451,
-      "sha256": "f69fbcd74e945f2602d42f568e2e6a0544a3a1273a7c6a9f3c3ebe2e89e87822",
+      "bytes": 25566,
+      "sha256": "964c045c3199e030c9ce7bfd2f4a705d74c095bc2eec128772d7c98125943c99",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/conduct-state.md"
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md",
-      "bytes": 7978,
-      "sha256": "bc766d194b724033fce523895923d2c143e3400094e56649e9abaf1b96949b0b",
+      "bytes": 12944,
+      "sha256": "7678335dc0ffb249f329ff9e9f6f68bc654ba45a12d8b8eb45ba2dfb0b9884a6",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-conduct/docs/git-and-worktree.md"
     },
@@ -857,8 +857,8 @@
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/en/sw-route/SKILL.md",
-      "bytes": 11730,
-      "sha256": "e6ae26407c0173ca584c56be485b8b8970b9d6ba7d844c2cbad2a4e0fbf84c5a",
+      "bytes": 12075,
+      "sha256": "a59ddf13560cc962537b4e0e98dc117c8dc799918151df2bb5fdf75a8a16a18d",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/en/sw-route/SKILL.md"
     },
@@ -906,8 +906,8 @@
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md",
-      "bytes": 15984,
-      "sha256": "a7126d8f8067b23012c97b0e6a42110118927972de749a505d727b7286df4ba0",
+      "bytes": 20687,
+      "sha256": "1eaceb4bd79b64326fec1092d649767a6b3271d843586ff214ac8720f1fc5aa4",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/SKILL.md"
     },
@@ -948,15 +948,15 @@
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md",
-      "bytes": 24123,
-      "sha256": "ea08d7da778b85d936cd23861353e5830c5b6e34c2bb38f90dc95411757c28e9",
+      "bytes": 24261,
+      "sha256": "4368f66f2115ef10d8e3cff6f63b88e11f4468f1c280508000dd9391640ee022",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/conduct-state.md"
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md",
-      "bytes": 7374,
-      "sha256": "2a92e4818c3f45c543ab22bd988157983f13359da978381101b898e1fb0da913",
+      "bytes": 12061,
+      "sha256": "8f0d6c7ec0d87d3fb0431d08a678962efacaba9922dc07044b1e396b4886c495",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-conduct/docs/git-and-worktree.md"
     },
@@ -1011,8 +1011,8 @@
     },
     {
       "path": "vendor/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md",
-      "bytes": 10907,
-      "sha256": "794cd06a9afce6318e5b12963bcfd8ab948a42d496a79068b315f2b3a3223b32",
+      "bytes": 11211,
+      "sha256": "03b818969e72f2114ebffa86a2929e5c7c6828d26c0fa18519c4cf690d257477",
       "kind": "vendored",
       "origin": "packages/superworker-core/plugins/pipeline/skills/zh/sw-route/SKILL.md"
     },
